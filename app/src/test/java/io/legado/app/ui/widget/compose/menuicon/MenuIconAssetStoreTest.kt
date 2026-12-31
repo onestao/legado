@@ -1,5 +1,6 @@
 package io.legado.app.ui.widget.compose.menuicon
 
+import android.app.Application
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
@@ -15,7 +16,14 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+// Exercise the real SDK XML parser instead of AGP's mockable android.jar.
+// The bounded raster/decoder seams and actual executor assertions remain intact.
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, manifest = Config.NONE, sdk = [28])
 class MenuIconAssetStoreTest {
     @get:Rule val temporary = TemporaryFolder()
     private val png = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3)

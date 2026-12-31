@@ -16,14 +16,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 5
+          fetch-depth: 6
           persist-credentials: false
       - name: Verify immutable candidate scope
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = a5c4951b4cd87721965063d49d2baab2bbd43c7c
+          test "$(git rev-parse HEAD^)" = fcd7fcac17cee403677d7e1f5d4ef44b60af1a1e
+          # Reuse only the previous actual AndroidTest compile evidence, not old unit outcomes.
+          git diff --exit-code HEAD^ HEAD -- app/src/main app/src/androidTest app/build.gradle gradle
+          printf "%s\n" "AndroidTest sources unchanged from R4 actual successful compile 52928225537"
 
           mkdir -p menu-icon-infra-results
           git rev-parse HEAD HEAD^{tree} > menu-icon-infra-results/identity.txt
@@ -87,9 +90,10 @@ jobs:
           ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
         run: |
           set -euo pipefail
-          # Candidate pure compile and existing plugin API tests, no release/signing keys.
-          # Include actual migrated-path unit tests in the same Gradle invocation.
-          # Additional theme tests are added after peer source review.
+          # Production and AndroidTest sources are byte-identical to R4, whose
+          # complete App + AndroidTest compile succeeded in run 52928225537.
+          # R5 only repairs the JVM test fixture. Recompile App + run all focused
+          # tests; do not rebuild unchanged AndroidTest Kotlin/Java again.
           IDENTITY=(-Pabi=x86_64 -PRELEASE_STORE_FILE=ci-debug.keystore -PRELEASE_STORE_PASSWORD=legado-ci-debug -PRELEASE_KEY_ALIAS=legado-ci-debug -PRELEASE_KEY_PASSWORD=legado-ci-debug)
           NATIVE=(-PnativeQaResources=true "-Porg.gradle.java.installations.paths=$NATIVE_QA_JAVA_HOME")
           # Prior exact source failed at JVM backend GC overhead limit in unchanged theme.
@@ -115,7 +119,7 @@ jobs:
           TEST_HEAP_MIB=$(( HEAP_MIB > 4096 ? HEAP_MIB-512 : HEAP_MIB ))
           TEST_JVM="-Dorg.gradle.jvmargs=-XX:+UseParallelGC -Xmx${TEST_HEAP_MIB}m -Xms256m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"
           set +e
-          bash ./gradlew :app:checkAppDebugAarMetadata :app:checkAppDebugDuplicateClasses :app:processAppDebugMainManifest :app:compileAppDebugKotlin :app:compileAppDebugJavaWithJavac :app:compileAppDebugAndroidTestKotlin :app:compileAppDebugAndroidTestJavaWithJavac "${IDENTITY[@]}" "${NATIVE[@]}" "${COMMON[@]}" "$COMPILE_JVM" 2>&1 | tee menu-icon-infra-results/compile.log
+          bash ./gradlew :app:checkAppDebugAarMetadata :app:checkAppDebugDuplicateClasses :app:processAppDebugMainManifest :app:compileAppDebugKotlin :app:compileAppDebugJavaWithJavac "${IDENTITY[@]}" "${NATIVE[@]}" "${COMMON[@]}" "$COMPILE_JVM" 2>&1 | tee menu-icon-infra-results/compile.log
           status=${PIPESTATUS[0]}
           set -e
           if (( status != 0 )); then exit "$status"; fi

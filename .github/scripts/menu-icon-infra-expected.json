@@ -10,8 +10,8 @@
   "app/src/test/java/io/legado/app/ui/widget/compose/menuicon/MenuIconPolicyTest.kt": "8422e58a30f2fe48947b18861d3727ded41698bf",
   "app/src/test/java/io/legado/app/ui/widget/compose/menuicon/MenuIconViewNativeTest.kt": "a9d8d2b0e201c256559ec6045f6067be6b14b9d1",
   "app/src/main/java/io/legado/app/ui/widget/compose/menuicon/MenuIconAssetStore.kt": "13159b4e59517c22fd68cdb7cc91ddb94510b37a",
-  "app/src/test/java/io/legado/app/ui/widget/compose/menuicon/MenuIconAssetStoreTest.kt": "1e5005bec5ed6a6be0d9514dee39d1323b0e9f64",
+  "app/src/test/java/io/legado/app/ui/widget/compose/menuicon/MenuIconAssetStoreTest.kt": "60750330f2dbb942c22f8cd03f40e8d017a909cc",
   "app/src/test/java/io/legado/app/ui/widget/compose/menuicon/MenuIconAssetCoilIntegrationTest.kt": "b78119aded7fc5cff293051be31090711176ed08",
-  ".github/workflows/menu-icon-infra.yml": "38f4fc4aa6aed0852da3925dcf4fbef7a0749784",
+  ".github/workflows/menu-icon-infra.yml": "68efed79f08a87af837fcf6d5cbf79dafec43ec1",
   "app/src/main/java/io/legado/app/ui/widget/compose/menuicon/BoundedLegacyMenuGifDecoder.kt": "943f2dc32fc85767987935928021ba6ca0b268c0"
 }
