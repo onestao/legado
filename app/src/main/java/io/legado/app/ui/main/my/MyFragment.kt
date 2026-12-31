@@ -6,6 +6,17 @@ import android.content.res.XmlResourceParser
 import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalFocusManager
+import top.yukonga.miuix.kmp.basic.TopAppBarState
+import io.legado.app.ui.main.MainPageRenderLease
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
@@ -148,6 +159,16 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
 
     private val binding by viewBinding(FragmentMyConfigBinding::bind)
     private val searchQueryState = mutableStateOf("")
+    private var renderRoot: View? = null
+    private var renderObserver: AutoCloseable? = null
+    private var renderLease: MainPageRenderLease? = null
+    private val presentedLease = mutableStateOf<MainPageRenderLease?>(null)
+    private var mountedBody: ComposeView? = null
+    private lateinit var presentation: MyPagePresentation
+    private lateinit var topState: TopAppBarState
+    private var measuredTopLimit = -Float.MAX_VALUE
+    private var webActionDialog: ComposeActionListDialog? = null
+    private val webPreferenceOwner = MyWebPreferenceActionOwner()
     private val webServiceState = mutableStateOf(
         MyWebServiceUiState(checked = false, summary = "")
     )
@@ -162,14 +183,41 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
         // resource shell during an in-place preview, without creating a second toolbar.
         binding.root.findViewById<View>(R.id.title_bar)?.visibility = View.GONE
         binding.root.findViewById<View>(R.id.search_view)?.visibility = View.GONE
-        requireContext().putPrefBoolean(PreferKey.webService, WebService.isRun)
+        webPreferenceOwner.synchronize { requireContext().putPrefBoolean(PreferKey.webService, WebService.isRun) }
         searchQueryState.value = savedInstanceState?.getString("mySettingsSearchQuery") ?: searchQueryState.value
-        installComposeContent()
+        presentation = MyPagePresentation(
+            searchQueryState.value,
+            savedInstanceState?.takeIf { it.containsKey("mySettingsListIndex") }?.let {
+                MyPagePresentation.Position(it.getInt("mySettingsListIndex"),
+                    it.getInt("mySettingsListOffset"), it.getString("mySettingsListKey"))
+            }
+        )
+        measuredTopLimit = savedInstanceState?.getFloat("mySettingsTopLimit", -Float.MAX_VALUE)
+            ?: -Float.MAX_VALUE
+        topState = TopAppBarState(
+            measuredTopLimit,
+            savedInstanceState?.getFloat("mySettingsTopOffset") ?: 0f,
+            savedInstanceState?.getFloat("mySettingsTopContent") ?: 0f
+        )
         updateSettingsState()
+        renderRoot = view
+        renderObserver = (activity as? MainActivity)?.observeMainPageRenderLease(
+            view, viewLifecycleOwner, ::onRenderLeaseChanged
+        )
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("mySettingsSearchQuery", searchQueryState.value)
+        if (::presentation.isInitialized) presentation.position?.let {
+            outState.putInt("mySettingsListIndex", it.index)
+            outState.putInt("mySettingsListOffset", it.offset)
+            outState.putString("mySettingsListKey", it.key)
+        }
+        if (::topState.isInitialized) {
+            outState.putFloat("mySettingsTopLimit", topState.heightOffsetLimit)
+            outState.putFloat("mySettingsTopOffset", topState.heightOffset)
+            outState.putFloat("mySettingsTopContent", topState.contentOffset)
+        }
         super.onSaveInstanceState(outState)
     }
 
@@ -196,10 +244,15 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
     override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {
         when (key) {
             PreferKey.webService -> {
-                if (requireContext().getPrefBoolean(PreferKey.webService)) {
-                    WebService.start(requireContext())
-                } else {
-                    WebService.stop(requireContext())
+                // SharedPreferences applies our main-thread explicit write synchronously.
+                // The explicit action already owns service dispatch; external pref edits
+                // still follow the original listener policy.
+                webPreferenceOwner.preferenceChanged {
+                    if (requireContext().getPrefBoolean(PreferKey.webService)) {
+                        WebService.start(requireContext())
+                    } else {
+                        WebService.stop(requireContext())
+                    }
                 }
                 updateWebServiceState()
             }
@@ -210,8 +263,69 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
         }
     }
 
+    private fun isCurrent(lease: MainPageRenderLease, interactive: Boolean = false): Boolean {
+        val root = renderRoot ?: return false
+        val host = activity as? MainActivity ?: return false
+        return view === root && host.isMainPageRenderLeaseCurrent(root, lease, interactive)
+    }
+
+    private fun onRenderLeaseChanged(next: MainPageRenderLease?) {
+        val previous = renderLease
+        if (previous == next) return
+        renderLease = next
+        if (previous?.interactive == true && previous.interactionGeneration != next?.interactionGeneration) {
+            clearOwnedSearchFocus()
+        }
+        if (next == null) {
+            webActionDialog?.dismissAllowingStateLoss()
+            webActionDialog = null
+            presentedLease.value = null
+            retireComposeContent()
+            return
+        }
+        if (!isCurrent(next)) return
+        presentedLease.value = next
+        if (mountedBody == null) installComposeContent()
+        mountedBody?.apply {
+            importantForAccessibility = if (next.interactive) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            descendantFocusability = if (next.interactive) ViewGroup.FOCUS_AFTER_DESCENDANTS
+                else ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        }
+    }
+
+    private fun clearOwnedSearchFocus() {
+        val body = mountedBody ?: return
+        if (body.hasFocus()) {
+            body.clearFocus()
+            (body.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+                ?.hideSoftInputFromWindow(body.windowToken, 0)
+        }
+    }
+
+    private fun retireComposeContent() {
+        val actual = mountedBody ?: return
+        mountedBody = null
+        // Removing the actual host before disposal prevents a still-attached
+        // ComposeView from recreating its composition after a viewport exit.
+        (actual.parent as? ViewGroup)?.removeView(actual)
+        actual.disposeComposition()
+    }
+
+    override fun onDestroyView() {
+        renderObserver?.close()
+        renderObserver = null
+        renderLease = null
+        renderRoot = null
+        presentedLease.value = null
+        webActionDialog?.dismissAllowingStateLoss()
+        webActionDialog = null
+        retireComposeContent()
+        super.onDestroyView()
+    }
+
     private fun installComposeContent() {
-        binding.preFragment.removeAllViews()
+        check(mountedBody == null)
         val composeView = ComposeView(requireContext()).apply {
             id = R.id.settings_overview_content_compose
             layoutParams = ViewGroup.LayoutParams(
@@ -220,47 +334,81 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
             )
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
+                val lease = presentedLease.value ?: return@setContent
                 LegadoComposeTheme {
                     val palette = rememberAppManagementPalette()
-                    val scroll = if (useMiuixChrome() && !AppConfig.isEInkMode) MiuixScrollBehavior() else null
+                    val canInteract = remember(lease) { { isCurrent(lease, true) } }
+                    val scroll = if (useMiuixChrome() && !AppConfig.isEInkMode)
+                        MiuixScrollBehavior(state = topState, canScroll = canInteract) else null
+                    val focusManager = LocalFocusManager.current
+                    LaunchedEffect(lease.interactionGeneration) {
+                        if (!canInteract()) focusManager.clearFocus(force = true)
+                    }
+                    // Same authored header/body and one actual native scroll state.
+                    // A later foreground slot may move this owner; it must not clone it.
                     Column(Modifier.fillMaxSize().background(palette.settings.page).statusBarsPadding()
-                        .then(scroll?.let { Modifier.nestedScroll(it.nestedScrollConnection) } ?: Modifier)) {
+                        .then(scroll?.let { Modifier.nestedScroll(it.nestedScrollConnection) } ?: Modifier)
+                        .then(if (lease.interactive) Modifier else Modifier.pointerInput(lease.interactionGeneration) {
+                            awaitPointerEventScope {
+                                while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                            }
+                        })
+                        .onGloballyPositioned {
+                            if (scroll != null && isCurrent(lease)) {
+                                val limit = topState.heightOffsetLimit
+                                myMeasuredTopOffset(measuredTopLimit, topState.heightOffset, limit)
+                                    ?.let { topState.heightOffset = it }
+                                measuredTopLimit = limit
+                            }
+                        }) {
                         AppChromeTopBar(
                             title = stringResource(R.string.my), color = palette.settings.page,
                             contentColor = palette.settings.primaryText, palette = palette, onBack = null,
                             largeTitle = true, miuixScrollBehavior = scroll
                         ) {
-                            AppChromeIconAction(R.drawable.ic_help, stringResource(R.string.help),
-                                palette.settings.primaryText, onClick = { showHelp("appHelp") })
+                            key(lease.interactionGeneration) {
+                                AppChromeIconAction(R.drawable.ic_help, stringResource(R.string.help),
+                                    palette.settings.primaryText,
+                                    onClick = { if (canInteract()) showHelp("appHelp") })
+                            }
                         }
-                        AppChromeSearch(query = searchQueryState.value, hint = stringResource(R.string.search),
-                            palette = palette, onQueryChange = ::applySearchQuery,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
+                        // A superseded focus/IME owner must not survive even if
+                        // false→true interaction revocation occurs before recomposition.
+                        key(lease.interactionGeneration) {
+                            AppChromeSearch(query = searchQueryState.value, hint = stringResource(R.string.search),
+                                palette = palette, onQueryChange = { if (canInteract()) applySearchQuery(it) },
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                                    .focusProperties { canFocus = lease.interactive })
+                        }
                         Box(Modifier.weight(1f)) {
-                        MySettingsScreen(
-                    sections = sections,
-                    subSearchItems = subSearchItems,
-                    searchQuery = searchQueryState.value,
-                    themeModeLabel = "",
-                    webServiceState = webServiceState.value,
-                    autoTaskServiceState = autoTaskServiceState.value,
-                    onThemeModeClick = { openAppearance(PreferKey.themeMode) },
-                    onWebServiceCheckedChange = ::setWebServiceEnabled,
-                    onWebServiceClick = ::handleWebServiceClick,
-                    onAutoTaskServiceCheckedChange = ::setAutoTaskServiceEnabled,
-                    onAutoTaskServiceClick = ::handleAutoTaskServiceClick,
-                    onRowClick = ::handleRowClick
-                        )
+                            MySettingsScreen(
+                                sections = sections,
+                                subSearchItems = subSearchItems,
+                                searchQuery = searchQueryState.value,
+                                themeModeLabel = "",
+                                presentation = presentation,
+                                interactive = lease.interactive,
+                                interactionGeneration = lease.interactionGeneration,
+                                webServiceState = webServiceState.value,
+                                autoTaskServiceState = autoTaskServiceState.value,
+                                onThemeModeClick = { if (canInteract()) openAppearance(PreferKey.themeMode) },
+                                onWebServiceCheckedChange = { if (canInteract()) setWebServiceEnabled(it) },
+                                onWebServiceClick = { if (canInteract()) handleWebServiceClick(lease) },
+                                onAutoTaskServiceCheckedChange = { if (canInteract()) setAutoTaskServiceEnabled(it) },
+                                onAutoTaskServiceClick = { if (canInteract()) handleAutoTaskServiceClick() },
+                                onRowClick = { key, target -> if (canInteract()) handleRowClick(key, target) }
+                            )
                         }
                     }
                 }
             }
         }
+        mountedBody = composeView
         binding.preFragment.addView(composeView)
     }
 
     private fun applySearchQuery(query: String) {
-        searchQueryState.value = query
+        if (presentation.changeQuery(query)) searchQueryState.value = query
     }
 
     private fun updateSettingsState() {
@@ -288,18 +436,19 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
     }
 
     private fun setWebServiceEnabled(enabled: Boolean) {
-        requireContext().putPrefBoolean(PreferKey.webService, enabled)
-        if (enabled) {
-            WebService.start(requireContext())
-        } else {
-            WebService.stop(requireContext())
-        }
+        webPreferenceOwner.explicit(
+            write = { requireContext().putPrefBoolean(PreferKey.webService, enabled) },
+            dispatch = {
+                if (enabled) WebService.start(requireContext())
+                else WebService.stop(requireContext())
+            }
+        )
         updateWebServiceState()
     }
 
-    private fun handleWebServiceClick() {
+    private fun handleWebServiceClick(lease: MainPageRenderLease) {
         if (WebService.isRun) {
-            showWebServiceActions()
+            showWebServiceActions(lease)
         } else {
             setWebServiceEnabled(true)
         }
@@ -319,25 +468,29 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
         setAutoTaskServiceEnabled(!requireContext().getPrefBoolean(PreferKey.autoTaskService))
     }
 
-    private fun showWebServiceActions() {
+    private fun showWebServiceActions(lease: MainPageRenderLease) {
         val url = WebService.hostAddress.takeIf { WebService.isRun } ?: return
-        showDialogFragment(
-            ComposeActionListDialog.create(
-                title = getString(R.string.web_service),
-                labels = listOf(
-                    getString(R.string.copy_text),
-                    getString(R.string.open_in_browser)
-                ),
-                descriptions = listOf(url, url),
-                negativeText = getString(R.string.cancel),
-                onSelected = { index ->
+        webActionDialog?.dismissAllowingStateLoss()
+        lateinit var dialog: ComposeActionListDialog
+        dialog = ComposeActionListDialog.create(
+            title = getString(R.string.web_service),
+            labels = listOf(getString(R.string.copy_text), getString(R.string.open_in_browser)),
+            descriptions = listOf(url, url),
+            negativeText = getString(R.string.cancel),
+            onSelected = { index ->
+                // The explicit modal owns its action while that same page is
+                // still rendered; own overlay focus isn't another page.
+                if (webActionDialog === dialog && isCurrent(lease)) {
+                    webActionDialog = null
                     when (index) {
                         0 -> requireContext().sendToClip(url)
                         1 -> requireContext().openUrl(url)
                     }
                 }
-            )
+            }
         )
+        webActionDialog = dialog
+        showDialogFragment(dialog)
     }
 
     private fun handleRowClick(key: String, searchTarget: MySettingsSubSearchItem?) {

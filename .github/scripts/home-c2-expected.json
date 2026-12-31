@@ -1,0 +1,14 @@
+{
+  ".github/scripts/home-c2-suites.json": "4e2e644d6f2e7ec96c6eea8405c5b26aedfaeb76",
+  "app/src/main/java/io/legado/app/ui/main/bookshelf/style2/BookshelfFragment2.kt": "ecb0fbcebdc760eb584f6a7775da778c78c41992",
+  "app/src/main/java/io/legado/app/ui/main/bookshelf/style2/ShelfBodyMount.kt": "0d2a3f80b2216659992bd6be2bbb5a2bf86a379a",
+  "app/src/main/java/io/legado/app/ui/main/bookshelf/style2/ShelfPagePresentation.kt": "c7e3f02d7c9b896ece0364bf1919edc259540594",
+  "app/src/main/java/io/legado/app/ui/main/my/MyFragment.kt": "29d87423d49d363c78912594d9229c1229c38428",
+  "app/src/main/java/io/legado/app/ui/main/my/MyPagePresentation.kt": "e74e8690e2be67098b0cbb1e44e2d3518a55163a",
+  "app/src/main/java/io/legado/app/ui/main/my/MyRetainedList.kt": "c2440e0d9f7326ff81caa14e28d4f4ca5ab3dd6a",
+  "app/src/main/java/io/legado/app/ui/main/my/MySettingsScreen.kt": "8ef7c0ff2e92d1e3a50ec1545bf15d33eb7b0faf",
+  "app/src/test/java/io/legado/app/ui/main/MainPageRenderOwnerNativeTest.kt": "3559bc7ea5c0cfd4641563349103b5281ccf5fe6",
+  "app/src/test/java/io/legado/app/ui/main/bookshelf/style2/ShelfBodyMountNativeTest.kt": "81f50d5f66c59c0f060b54733989ab78a9d96c94",
+  "app/src/test/java/io/legado/app/ui/main/bookshelf/style2/ShelfPagePresentationTest.kt": "eb53c3b3c93ab799ed83845a472d20e425e12c2c",
+  "app/src/test/java/io/legado/app/ui/main/my/MyPagePresentationTest.kt": "520b021da547d96f659cd5b793b5cb246387d1db"
+}

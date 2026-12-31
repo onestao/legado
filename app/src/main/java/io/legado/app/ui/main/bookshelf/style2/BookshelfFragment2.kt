@@ -1,8 +1,8 @@
 package io.legado.app.ui.main.bookshelf.style2
 
 import android.annotation.SuppressLint
-import android.graphics.Rect
 import android.os.Bundle
+import android.view.MenuItem
 import android.view.View
 import androidx.appcompat.widget.SearchView
 import androidx.compose.foundation.layout.Box
@@ -11,15 +11,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
@@ -28,12 +29,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.unit.dp
 import androidx.core.view.isGone
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
-import androidx.recyclerview.widget.RecyclerView
 import io.legado.app.R
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.EventBus
@@ -45,11 +44,11 @@ import io.legado.app.data.entities.BookGroup
 import io.legado.app.databinding.FragmentBookshelf2Binding
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.accentColor
-import io.legado.app.lib.theme.primaryColor
 import io.legado.app.ui.book.group.GroupEditDialog
 import io.legado.app.ui.book.info.BookInfoNavigator
 import io.legado.app.ui.book.search.SearchActivity
 import io.legado.app.ui.main.MainActivity
+import io.legado.app.ui.main.MainPageRenderLease
 import io.legado.app.ui.main.bookshelf.BaseBookshelfFragment
 import io.legado.app.ui.main.bookshelf.compose.BookshelfBookItemUi
 import io.legado.app.ui.main.bookshelf.compose.BookshelfFolderItemUi
@@ -65,16 +64,15 @@ import io.legado.app.ui.widget.compose.ComposeLazyListFastScroller
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.ui.main.bookshelf.compose.BookshelfContentState
 import io.legado.app.ui.main.bookshelf.compose.DailyPageLayoutPolicy
-import io.legado.app.utils.applyMainBottomBarPadding
 import io.legado.app.utils.cnCompare
 import io.legado.app.utils.dpToPx
 import io.legado.app.utils.flowWithLifecycleAndDatabaseChangeFirst
 import io.legado.app.utils.observeEvent
-import io.legado.app.utils.setEdgeEffectColor
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.startActivity
 import io.legado.app.utils.startActivityForBook
 import io.legado.app.utils.viewbindingdelegate.viewBinding
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Job
@@ -84,6 +82,8 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.math.max
 
@@ -116,38 +116,198 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
     override var onlyUpdateRead = false
     private var bookshelfMargin by mutableIntStateOf(AppConfig.bookshelfMargin)
     private var itemCount = 0
-    private var totalRows = 0
     private val useComposeGrid get() = bookshelfLayout >= 2
-    private val useComposeList get() = bookshelfLayout < 2
-    private val useComposeBookshelf get() = true
-    private data class ComposeScrollPosition(val index: Int, val offset: Int)
-    private val composeScrollPositions = mutableMapOf<Long, ComposeScrollPosition>()
+    // Data prefetch and model are independent of actual presentation admission.
+    private val queryOwner = ShelfPageQueryOwner()
+    private val positions = ShelfPositionMemory()
+    private var cacheRestoreJob: Job? = null
+    private var composeSnapshotReady by mutableStateOf(false)
+    private var nativeTitle: String? = null
+    private var nativeRefreshAllowed = true
+    private var homeHost: MainActivity? = null
+    private var pageRoot: View? = null
+    private var pageViewGeneration = 0L
+    private var pageReceipt: MainPageRenderLease? = null
+    private var pageSubscription: AutoCloseable? = null
+    private var bodyMount: ShelfBodyMount? = null
+    private val bodyMounted get() = bodyMount?.mounted == true
+    private var bodyPresentationGeneration = 0L
+    private var bodyInteractionAllowed by mutableStateOf(false)
+    private var cacheRestoreKey: String? = null
+    private var cacheRestoreTicket: ShelfPageQueryOwner.Ticket? = null
+    private var overflowInstalled = false
+    private data class PositionReader(val scope: ShelfPositionScope, val position: () -> ShelfPosition)
+    private var activePositionReader: PositionReader? = null
+
+    private companion object {
+        // Existing style2 cache writes use the same temporary path per key.
+        // Serialize those actual writes process-wide; only latest queued write
+        // for a key can begin, including Activity recreation.
+        val snapshotWrites = ShelfSnapshotWriteTickets()
+        val snapshotWriteMutex = Mutex()
+    }
     private var composeItems by mutableStateOf<List<BookshelfItemUi>>(emptyList())
     private var composeQueryLoaded by mutableStateOf(false)
     private var composeQueryFailed by mutableStateOf(false)
     private var composeGroupId by mutableStateOf(BookGroup.IdRoot)
-    private var composeDataVersion by mutableStateOf(0)
     private var composeCanScrollBackward by mutableStateOf(false)
-    private var composePendingScrollRestoreGroupId by mutableStateOf<Long?>(null)
-    private var composeScrollToTopTick by mutableStateOf(0)
+    private var composeScrollCommand by mutableIntStateOf(0)
     private var composeListItemStyle by mutableIntStateOf(AppConfig.bookshelfListItemStyle)
     private var composeListIntroLines by mutableIntStateOf(AppConfig.bookshelfListIntroLines)
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
+        pageRoot = view
+        pageViewGeneration++
+        homeHost = activity as? MainActivity
+        pageReceipt = null
+        overflowInstalled = false
+        val currentLayout = AppConfig.bookshelfLayout.coerceIn(0, 6)
+        if (bookshelfLayout != currentLayout) {
+            positions.clear()
+            composeItems = emptyList()
+            shelfDisplays = emptyList()
+            books = emptyList()
+            composeSnapshotReady = false
+        }
+        bookshelfLayout = currentLayout
+        bookshelfMargin = AppConfig.bookshelfMargin
+        composeListItemStyle = AppConfig.bookshelfListItemStyle
+        composeListIntroLines = AppConfig.bookshelfListIntroLines
+        savedInstanceState?.takeIf { it.containsKey("shelf2_group") }?.let { state ->
+            val restoredGroup = state.getLong("shelf2_group")
+            if (groupId != restoredGroup) {
+                groupId = restoredGroup
+                composeGroupId = restoredGroup
+                composeItems = emptyList()
+                shelfDisplays = emptyList()
+                books = emptyList()
+                composeSnapshotReady = false
+            }
+            if (state.getInt("shelf2_layout", -1) == bookshelfLayout &&
+                state.containsKey("shelf2_position_index")) {
+                positions.restore(positionScope(), ShelfPosition(
+                    state.getString("shelf2_position_key"),
+                    state.getInt("shelf2_position_index").coerceAtLeast(0),
+                    state.getInt("shelf2_position_offset").coerceAtLeast(0)
+                ))
+            }
+        }
+        composeGroupId = groupId
+        // Keep the exact XML body and layout params; never allocate a hidden
+        // composition merely because ViewPager retains the root.
+        bodyMount = ShelfBodyMount(binding.composeBookshelf)
         setSupportToolbar(binding.titleBar.toolbar)
-        installModernBookshelfOverflow(binding.titleBar.toolbar)
         initRecyclerView()
-        initComposeBookshelf()
         initBookGroupData()
         initBooksData()
         rootBackViewReady = true
-        (activity as? MainActivity)?.refreshMainRootBack()
+        homeHost?.refreshMainRootBack()
+        val generation = pageViewGeneration
+        val host = homeHost
+        if (host == null) {
+            bodyInteractionAllowed = true
+            mountBody(generation, null)
+            publishNativeChrome()
+        } else {
+            val handle = host.observeMainPageRenderLease(view, viewLifecycleOwner) { next ->
+                if (pageRoot !== view || pageViewGeneration != generation) return@observeMainPageRenderLease
+                val previous = pageReceipt
+                pageReceipt = next
+                bodyInteractionAllowed = next?.interactive == true
+                val changed = previous?.generation != next?.generation || previous?.authority !== next?.authority
+                if (!changed) {
+                    if (!bodyInteractionAllowed && canRender() && binding.refreshLayout.isRefreshing) {
+                        binding.refreshLayout.isRefreshing = false
+                    }
+                    return@observeMainPageRenderLease
+                }
+                if (next == null) {
+                    releaseBody()
+                    dismissBookshelfTransientUi()
+                } else {
+                    if (bodyMounted) releaseBody()
+                    mountBody(generation, next)
+                    publishNativeChrome()
+                }
+            }
+            if (pageRoot !== view || pageViewGeneration != generation) handle.close()
+            else pageSubscription = handle
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        activePositionReader?.let { positions.save(it.scope, it.position()) }
+        val scope = positionScope()
+        outState.putLong("shelf2_group", scope.groupId)
+        outState.putInt("shelf2_layout", scope.layout)
+        positions.savedPosition(scope)?.let {
+            outState.putString("shelf2_position_key", it.key)
+            outState.putInt("shelf2_position_index", it.index)
+            outState.putInt("shelf2_position_offset", it.offset)
+        }
+        super.onSaveInstanceState(outState)
     }
 
     override fun onDestroyView() {
         rootBackViewReady = false
-        (activity as? MainActivity)?.refreshMainRootBack()
+        queryOwner.invalidate()
+        booksFlowJob?.cancel()
+        booksFlowJob = null
+        cacheRestoreJob?.cancel()
+        cacheRestoreJob = null
+        pageSubscription?.close()
+        pageSubscription = null
+        releaseBody()
+        dismissBookshelfTransientUi()
+        pageReceipt = null
+        pageRoot = null
+        pageViewGeneration++
+        bodyMount = null
+        bodyInteractionAllowed = false
+        homeHost?.refreshMainRootBack()
+        homeHost = null
         super.onDestroyView()
+    }
+
+    private fun canRender(): Boolean {
+        val root = pageRoot ?: return false
+        val host = homeHost ?: return true
+        val current = pageReceipt ?: return false
+        return host.isMainPageRenderLeaseCurrent(root, current)
+    }
+
+    private fun renderCurrent(generation: Long, presentation: Long, mountedReceipt: MainPageRenderLease?): Boolean {
+        if (!bodyMounted || generation != pageViewGeneration ||
+            presentation != bodyPresentationGeneration || pageRoot == null) return false
+        val host = homeHost ?: return mountedReceipt == null
+        val current = pageReceipt ?: return false
+        if (mountedReceipt == null || current.generation != mountedReceipt.generation ||
+            current.authority !== mountedReceipt.authority) return false
+        return host.isMainPageRenderLeaseCurrent(requireNotNull(pageRoot), mountedReceipt)
+    }
+
+    private fun canInteract(): Boolean {
+        val root = pageRoot ?: return false
+        val host = homeHost ?: return true
+        val current = pageReceipt ?: return false
+        return host.isMainPageRenderLeaseCurrent(root, current, requireInteraction = true)
+    }
+
+    private fun interactCurrent(generation: Long, presentation: Long, mountedReceipt: MainPageRenderLease?): Boolean =
+        renderCurrent(generation, presentation, mountedReceipt) && canInteract()
+
+    private fun exactInteraction(
+        generation: Long,
+        presentation: Long,
+        captured: MainPageRenderLease?,
+        scope: ShelfPositionScope,
+        query: ShelfPageQueryOwner.Ticket?
+    ): Boolean {
+        if (generation != pageViewGeneration || presentation != bodyPresentationGeneration ||
+            !bodyMounted || pageRoot == null || scope != positionScope() || queryOwner.current !== query) return false
+        val host = homeHost ?: return captured == null
+        return captured != null &&
+            host.isMainPageRenderLeaseCurrent(requireNotNull(pageRoot), captured, requireInteraction = true)
     }
 
     private fun initRecyclerView() {
@@ -155,96 +315,153 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
         binding.refreshLayout.setProgressViewOffset(true, (-28).dpToPx(), 56.dpToPx())
         bindRefreshScrollCallback()
         binding.refreshLayout.setOnRefreshListener {
+            if (!canInteract()) {
+                // This callback can only be a retiring native gesture; it
+                // cannot start an actual update after interaction revocation.
+                if (canRender()) binding.refreshLayout.isRefreshing = false
+                return@setOnRefreshListener
+            }
             binding.refreshLayout.isRefreshing = false
             activityViewModel.upToc(books, onlyUpdateRead)
         }
         binding.rvBookshelf.isGone = true
-        binding.composeBookshelf.isGone = false
-        if (!useComposeBookshelf) {
-            /**
-             * 采用 layoutManager?.onRestoreInstanceState(layoutState)
-             * 恢复滚动位置
-             * **/
-        }
     }
 
     private fun bindRefreshScrollCallback() {
         binding.refreshLayout.setOnChildScrollUpCallback { _, _ ->
-            composeCanScrollBackward
+            !canInteract() || composeCanScrollBackward
         }
     }
 
-    private fun initComposeBookshelf() {
-        binding.composeBookshelf.setViewCompositionStrategy(
-            ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
-        )
-        binding.composeBookshelf.setContent {
+    private fun publishNativeChrome() {
+        if (!canRender()) return
+        nativeTitle?.let { binding.titleBar.title = it }
+        if (!binding.tvEmptyMsg.isGone) binding.tvEmptyMsg.isGone = true
+        // style2's actual Compose body owns empty/loading state.
+        if (binding.refreshLayout.isEnabled != nativeRefreshAllowed) {
+            binding.refreshLayout.isEnabled = nativeRefreshAllowed
+        }
+    }
+
+    private fun updateNativeRefreshModel() {
+        itemCount = getItemCount()
+        nativeRefreshAllowed = enableRefresh && itemCount > 0
+        publishNativeChrome()
+    }
+
+    private fun mountBody(generation: Long, receipt: MainPageRenderLease?) {
+        if (!canRender() || bodyMounted || generation != pageViewGeneration) return
+        val mount = bodyMount ?: return
+        val presentation = ++bodyPresentationGeneration
+        mount.mount {
             LegadoComposeTheme {
-                if (useComposeGrid) {
-                    BookshelfGridContent()
-                } else {
-                    BookshelfListContent()
+                val scope = ShelfPositionScope(composeGroupId, bookshelfLayout)
+                // Do not reset retained scroll to zero while only a partial
+                // root folder list or a still-loading query is present.
+                val keys = remember(composeItems) { composeItems.map { it.key } }
+                val command = composeScrollCommand // also observe a pending command while waiting for data
+                key(scope) {
+                    val latch = remember { ShelfInitialPositionLatch() }
+                    val initial = latch.resolve(positions.resolve(scope, keys,
+                        composeSnapshotReady || composeQueryLoaded || composeQueryFailed))
+                    if (initial == null) {
+                        Box(Modifier.fillMaxSize()) {
+                            val bottomBarPadding = with(LocalDensity.current) {
+                                resources.getDimensionPixelSize(R.dimen.main_content_bottom_bar_padding).toDp()
+                            }
+                            BookshelfContentState(
+                                state = DailyPageLayoutPolicy.contentState(0, false, false),
+                                filtered = groupId != BookGroup.IdRoot,
+                                onSearch = {
+                                    if (interactCurrent(generation, presentation, receipt)) SearchActivity.start(requireContext(), key = null)
+                                },
+                                onRetry = { if (interactCurrent(generation, presentation, receipt)) initBooksData() },
+                                modifier = Modifier.align(Alignment.Center).padding(bottom = bottomBarPadding)
+                            )
+                        }
+                    } else if (useComposeGrid) {
+                        BookshelfGridContent(scope, initial, generation, presentation, receipt, command)
+                    } else {
+                        BookshelfListContent(scope, initial, generation, presentation, receipt, command)
+                    }
                 }
             }
         }
+        if (!overflowInstalled) {
+            overflowInstalled = true
+            installModernBookshelfOverflow(binding.titleBar.toolbar)
+        }
+    }
+
+    private fun saveAndReleasePositionReader() {
+        activePositionReader?.let { positions.save(it.scope, it.position()) }
+        activePositionReader = null
+    }
+
+    private fun releaseBody() {
+        if (!bodyMounted) return
+        // Capture actual layout state before any model/group mutation or
+        // composition disposal. The old effect may not publish over this.
+        saveAndReleasePositionReader()
+        bodyPresentationGeneration++
+        bodyMount?.release()
+        if (pageRoot != null && binding.refreshLayout.isRefreshing) binding.refreshLayout.isRefreshing = false
+        composeCanScrollBackward = false
+    }
+
+    private fun positionScope() = ShelfPositionScope(groupId, bookshelfLayout)
+
+    private fun capturePosition(index: Int, offset: Int, key: String?): ShelfPosition =
+        ShelfPosition(key, index, offset)
+
+    override fun onCompatOptionsItemSelected(item: MenuItem) {
+        // The current native overflow owns its own focus; only its current
+        // visible page can receive the action. Exit dismisses the old popup.
+        if (canInteract() || (canRender() &&
+                viewLifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                homeHost?.hasWindowFocus() == false)) super.onCompatOptionsItemSelected(item)
     }
 
     @Composable
-    private fun BookshelfGridContent() {
-        val gridState = rememberLazyGridState()
-        val currentGroupId = composeGroupId
-        val pendingScrollRestoreGroupId = composePendingScrollRestoreGroupId
+    private fun BookshelfGridContent(
+        scope: ShelfPositionScope, initial: ShelfPosition,
+        generation: Long, presentation: Long, receipt: MainPageRenderLease?, command: Int
+    ) {
+        // The fragment's exact-key position memory/Bundle is the only save
+        // authority; do not restore a second rememberSaveable numeric index.
+        val gridState = remember { LazyGridState(initial.index, initial.offset) }
         val canScrollBackward by remember {
-            derivedStateOf {
-                gridState.firstVisibleItemIndex > 0 ||
-                        gridState.firstVisibleItemScrollOffset > 0
-            }
+            derivedStateOf { gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0 }
         }
         val marginDp = with(LocalDensity.current) { bookshelfMargin.toDp() }
         val bottomBarPadding = with(LocalDensity.current) {
             resources.getDimensionPixelSize(R.dimen.main_content_bottom_bar_padding).toDp()
         }
-        DisposableEffect(currentGroupId) {
+        DisposableEffect(scope, gridState) {
+            val reader = PositionReader(scope) {
+                val index = gridState.firstVisibleItemIndex
+                val item = gridState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
+                capturePosition(index, gridState.firstVisibleItemScrollOffset, item?.key as? String)
+            }
+            activePositionReader = reader
             onDispose {
-                composeScrollPositions[currentGroupId] = ComposeScrollPosition(
-                    index = gridState.firstVisibleItemIndex,
-                    offset = gridState.firstVisibleItemScrollOffset
-                )
+                if (activePositionReader === reader) saveAndReleasePositionReader()
             }
         }
         LaunchedEffect(canScrollBackward) {
-            composeCanScrollBackward = canScrollBackward
+            if (renderCurrent(generation, presentation, receipt)) composeCanScrollBackward = canScrollBackward
         }
-        LaunchedEffect(currentGroupId, pendingScrollRestoreGroupId, composeDataVersion) {
-            if (pendingScrollRestoreGroupId == currentGroupId && composeDataVersion > 0) {
-                val scrollPosition = composeScrollPositions[currentGroupId]
-                if (scrollPosition != null && composeItems.isNotEmpty()) {
-                    val targetIndex = scrollPosition.index.coerceAtMost(composeItems.lastIndex)
-                    val targetOffset = if (targetIndex == scrollPosition.index) {
-                        scrollPosition.offset
-                    } else {
-                        0
-                    }
-                    gridState.scrollToItem(targetIndex, targetOffset)
-                } else {
-                    gridState.scrollToItem(0)
-                }
-                composePendingScrollRestoreGroupId = null
-            }
-        }
-        LaunchedEffect(composeScrollToTopTick) {
-            if (composeScrollToTopTick > 0) {
-                if (AppConfig.isEInkMode) {
-                    gridState.scrollToItem(0)
-                } else {
-                    gridState.animateScrollToItem(0)
-                }
+        LaunchedEffect(command, scope) {
+            if (renderCurrent(generation, presentation, receipt) && positions.consumeTop(scope) &&
+                (gridState.firstVisibleItemIndex != 0 || gridState.firstVisibleItemScrollOffset != 0)) {
+                if (AppConfig.isEInkMode) gridState.scrollToItem(0) else gridState.animateScrollToItem(0)
             }
         }
         Box(modifier = Modifier.fillMaxSize()) {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(bookshelfLayout),
                 state = gridState,
+                userScrollEnabled = bodyInteractionAllowed,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     start = 8.dp,
@@ -263,82 +480,64 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
                         modifier = (if (AppConfig.isEInkMode) Modifier else Modifier.animateItem()).padding(marginDp.coerceAtLeast(2.dp)),
                         fragment = this@BookshelfFragment2,
                         lifecycle = viewLifecycleOwner.lifecycle,
-                        onClick = ::onComposeItemClick,
-                        onLongClick = ::onComposeItemLongClick
+                        onClick = { if (interactCurrent(generation, presentation, receipt)) onComposeItemClick(it) },
+                        onLongClick = { if (interactCurrent(generation, presentation, receipt)) onComposeItemLongClick(it) }
                     )
                 }
             }
             ComposeLazyGridFastScroller(
                 state = gridState,
-                enabled = AppConfig.showBookshelfFastScroller,
+                enabled = AppConfig.showBookshelfFastScroller && bodyInteractionAllowed,
                 modifier = Modifier.align(Alignment.CenterEnd)
             )
             BookshelfContentState(
                 state = DailyPageLayoutPolicy.contentState(composeItems.size, composeQueryLoaded, composeQueryFailed),
                 filtered = groupId != BookGroup.IdRoot,
-                onSearch = { SearchActivity.start(requireContext(), key = null) },
-                onRetry = ::initBooksData,
+                onSearch = { if (interactCurrent(generation, presentation, receipt)) SearchActivity.start(requireContext(), key = null) },
+                onRetry = { if (interactCurrent(generation, presentation, receipt)) initBooksData() },
                 modifier = Modifier.align(Alignment.Center).padding(bottom = bottomBarPadding)
             )
         }
     }
 
     @Composable
-    private fun BookshelfListContent() {
-        val listState = rememberLazyListState()
-        val currentGroupId = composeGroupId
-        val pendingScrollRestoreGroupId = composePendingScrollRestoreGroupId
+    private fun BookshelfListContent(
+        scope: ShelfPositionScope, initial: ShelfPosition,
+        generation: Long, presentation: Long, receipt: MainPageRenderLease?, command: Int
+    ) {
+        val listState = remember { LazyListState(initial.index, initial.offset) }
         val canScrollBackward by remember {
-            derivedStateOf {
-                listState.firstVisibleItemIndex > 0 ||
-                        listState.firstVisibleItemScrollOffset > 0
-            }
+            derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
         }
         val marginDp = with(LocalDensity.current) { bookshelfMargin.toDp() }
         val bottomBarPadding = with(LocalDensity.current) {
             resources.getDimensionPixelSize(R.dimen.main_content_bottom_bar_padding).toDp()
         }
         val renderConfig = rememberBookshelfListRenderConfig()
-        DisposableEffect(currentGroupId) {
+        DisposableEffect(scope, listState) {
+            val reader = PositionReader(scope) {
+                val index = listState.firstVisibleItemIndex
+                val item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
+                capturePosition(index, listState.firstVisibleItemScrollOffset, item?.key as? String)
+            }
+            activePositionReader = reader
             onDispose {
-                composeScrollPositions[currentGroupId] = ComposeScrollPosition(
-                    index = listState.firstVisibleItemIndex,
-                    offset = listState.firstVisibleItemScrollOffset
-                )
+                if (activePositionReader === reader) saveAndReleasePositionReader()
             }
         }
         LaunchedEffect(canScrollBackward) {
-            composeCanScrollBackward = canScrollBackward
+            if (renderCurrent(generation, presentation, receipt)) composeCanScrollBackward = canScrollBackward
         }
-        LaunchedEffect(currentGroupId, pendingScrollRestoreGroupId, composeDataVersion) {
-            if (pendingScrollRestoreGroupId == currentGroupId && composeDataVersion > 0) {
-                val scrollPosition = composeScrollPositions[currentGroupId]
-                if (scrollPosition != null && composeItems.isNotEmpty()) {
-                    val targetIndex = scrollPosition.index.coerceAtMost(composeItems.lastIndex)
-                    val targetOffset = if (targetIndex == scrollPosition.index) {
-                        scrollPosition.offset
-                    } else {
-                        0
-                    }
-                    listState.scrollToItem(targetIndex, targetOffset)
-                } else {
-                    listState.scrollToItem(0)
-                }
-                composePendingScrollRestoreGroupId = null
-            }
-        }
-        LaunchedEffect(composeScrollToTopTick) {
-            if (composeScrollToTopTick > 0) {
-                if (AppConfig.isEInkMode) {
-                    listState.scrollToItem(0)
-                } else {
-                    listState.animateScrollToItem(0)
-                }
+        LaunchedEffect(command, scope) {
+            if (renderCurrent(generation, presentation, receipt) && positions.consumeTop(scope) &&
+                (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)) {
+                if (AppConfig.isEInkMode) listState.scrollToItem(0) else listState.animateScrollToItem(0)
             }
         }
         Box(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
                 state = listState,
+                userScrollEnabled = bodyInteractionAllowed,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     start = 8.dp,
@@ -361,154 +560,136 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
                         modifier = (if (AppConfig.isEInkMode) Modifier else Modifier.animateItem()).padding(vertical = marginDp.coerceAtLeast(2.dp)),
                         fragment = this@BookshelfFragment2,
                         lifecycle = viewLifecycleOwner.lifecycle,
-                        onClick = ::onComposeItemClick,
-                        onLongClick = ::onComposeItemLongClick
+                        onClick = { if (interactCurrent(generation, presentation, receipt)) onComposeItemClick(it) },
+                        onLongClick = { if (interactCurrent(generation, presentation, receipt)) onComposeItemLongClick(it) }
                     )
                 }
             }
             ComposeLazyListFastScroller(
                 state = listState,
-                enabled = AppConfig.showBookshelfFastScroller,
+                enabled = AppConfig.showBookshelfFastScroller && bodyInteractionAllowed,
                 modifier = Modifier.align(Alignment.CenterEnd)
             )
             BookshelfContentState(
                 state = DailyPageLayoutPolicy.contentState(composeItems.size, composeQueryLoaded, composeQueryFailed),
                 filtered = groupId != BookGroup.IdRoot,
-                onSearch = { SearchActivity.start(requireContext(), key = null) },
-                onRetry = ::initBooksData,
+                onSearch = { if (interactCurrent(generation, presentation, receipt)) SearchActivity.start(requireContext(), key = null) },
+                onRetry = { if (interactCurrent(generation, presentation, receipt)) initBooksData() },
                 modifier = Modifier.align(Alignment.Center).padding(bottom = bottomBarPadding)
             )
         }
     }
 
     override fun upGroup(data: List<BookGroup>) {
-        if (data != bookGroups) {
-            bookGroups = data
-            // Root folders belong to the group query even when the root book query is empty.
-            // Do not publish a partial book snapshot before the active book query is ready.
-            if (composeQueryLoaded || groupId == BookGroup.IdRoot) {
-                updateComposeItems(if (composeQueryLoaded) shelfDisplays else emptyList())
-                if (composeQueryLoaded) saveComposeSnapshot(currentComposeSnapshotKey(), composeItems)
-            } else if (shelfDisplays.isEmpty() && composeItems.isEmpty()) {
-                restoreComposeSnapshot(currentComposeSnapshotKey())
-            }
-            itemCount = getItemCount()
-            binding.tvEmptyMsg.isGone = useComposeBookshelf || itemCount > 0
-            binding.refreshLayout.isEnabled = enableRefresh && itemCount > 0
+        if (pageRoot == null || data == bookGroups) return
+        val formerGroup = bookGroups.firstOrNull { it.groupId == groupId }
+        bookGroups = data
+        val newGroup = data.firstOrNull { it.groupId == groupId }
+        val current = queryOwner.current
+        // Resolve the real DAO sort once on IO for a new request, including
+        // group removal/hiding. A group-flow update must not leave a live
+        // query permanently sorted by a superseded selection.
+        if (current != null && (formerGroup != null && newGroup == null ||
+                newGroup != null && current.sort != null && current.sort != newGroup.getRealBookSort())) {
+            initBooksData()
+            return
         }
+        if (composeQueryLoaded || composeSnapshotReady || groupId == BookGroup.IdRoot) {
+            updateComposeItems(if (composeQueryLoaded || composeSnapshotReady) shelfDisplays else emptyList())
+            if (composeQueryLoaded && current != null) {
+                currentComposeSnapshotKey(current)?.let { saveComposeSnapshot(it, composeItems) }
+            }
+        }
+        if (!composeQueryLoaded && !composeSnapshotReady && current != null) {
+            currentComposeSnapshotKey(current)?.let { restoreComposeSnapshot(current, it) }
+        }
+        updateGroupTitleModel()
+        updateNativeRefreshModel()
     }
 
     override fun upSort() {
         initBooksData()
     }
 
-    private fun initBooksData() {
+    private fun updateGroupTitleModel() {
+        if (!isAdded) return
         if (groupId == BookGroup.IdRoot) {
-            if (isAdded) {
-                binding.titleBar.title = getString(R.string.bookshelf)
-                binding.refreshLayout.isEnabled = true
-                enableRefresh = true
-                onlyUpdateRead = false
-            }
+            nativeTitle = getString(R.string.bookshelf)
+            enableRefresh = true
+            onlyUpdateRead = false
         } else {
-            bookGroups.firstOrNull {
-                groupId == it.groupId
-            }?.let {
-                binding.titleBar.title = "${getString(R.string.bookshelf)}(${it.groupName})"
-                binding.refreshLayout.isEnabled = it.enableRefresh
+            bookGroups.firstOrNull { groupId == it.groupId }?.let {
+                nativeTitle = "${getString(R.string.bookshelf)}(${it.groupName})"
                 enableRefresh = it.enableRefresh
                 onlyUpdateRead = it.onlyUpdateRead
             }
         }
+    }
+
+    private fun queryCurrent(ticket: ShelfPageQueryOwner.Ticket, sort: Int): Boolean =
+        pageRoot != null && queryOwner.isCurrent(ticket, groupId, sort)
+
+    private fun initBooksData() {
+        if (pageRoot == null || view == null) return
+        updateGroupTitleModel()
+        nativeRefreshAllowed = enableRefresh
+        publishNativeChrome()
+        val ticket = queryOwner.begin(groupId)
         booksFlowJob?.cancel()
+        cacheRestoreJob?.cancel()
         composeQueryLoaded = false
         composeQueryFailed = false
+        cacheRestoreKey = null
+        cacheRestoreTicket = null
         booksFlowJob = viewLifecycleOwner.lifecycleScope.launch {
-            if (useComposeBookshelf) {
-                val queryGroupId = groupId
-                val snapshotKey = currentComposeSnapshotKey()
-                restoreComposeSnapshot(snapshotKey)
-                appDb.bookDao.flowShelfByGroup(queryGroupId).map { list ->
-                    val sortedList = sortShelfDisplays(list, AppConfig.getBookSortByGroupId(queryGroupId))
-                    val groupsAtCalculation = bookGroups
-                    val items = buildBookshelfItems(
-                        groups = groupsAtCalculation,
-                        books = sortedList,
-                        isRootGroup = queryGroupId == BookGroup.IdRoot,
-                        groupId = queryGroupId,
-                        isUpdating = ::isUpdate
-                    )
-                    Triple(sortedList, groupsAtCalculation, items)
-                }.flowWithLifecycleAndDatabaseChangeFirst(
-                    viewLifecycleOwner.lifecycle,
-                    Lifecycle.State.RESUMED,
-                    AppDatabase.BOOK_TABLE_NAME
-                ).catch {
-                    AppLog.put("涔︽灦鏇存柊鍑洪敊", it)
-                    withContext(Dispatchers.Main) {
-                        if (groupId == queryGroupId) composeQueryFailed = true
-                    }
-                }.conflate().flowOn(Dispatchers.Default).collect { (list, groupsAtCalculation, items) ->
-                    if (groupId != queryGroupId) return@collect
-                    shelfDisplays = list
-                    books = list.map { it.toMinimalBook() }
-                    // The normal list build stays on Default. Reconcile only when a
-                    // newer group publication arrived before the calculated result.
-                    if (groupsAtCalculation != bookGroups) {
-                        updateComposeItems(list)
-                    } else {
-                        composeItems = items
-                        composeDataVersion++
-                    }
-                    composeQueryLoaded = true
-                    composeQueryFailed = false
-                    itemCount = getItemCount()
-                    binding.tvEmptyMsg.isGone = useComposeBookshelf || itemCount > 0
-                    binding.refreshLayout.isEnabled = enableRefresh && itemCount > 0
-                    saveComposeSnapshot(currentComposeSnapshotKey(), composeItems)
-                    delay(100)
+            // This existing AppConfig helper reads BookGroupDao synchronously;
+            // never call it from a native layout or Main result admission.
+            val sort = try {
+                withContext(IO) { AppConfig.getBookSortByGroupId(ticket.groupId) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (pageRoot != null && queryOwner.isRequestCurrent(ticket, groupId)) {
+                    AppLog.put("书架排序读取出错", failure)
+                    composeQueryFailed = true
                 }
                 return@launch
             }
-            appDb.bookDao.flowByGroup(groupId).map { list ->
-                //排序
-                when (AppConfig.getBookSortByGroupId(groupId)) {
-                    1 -> list.sortedByDescending {
-                        it.latestChapterTime
-                    }
-
-                    2 -> list.sortedWith { o1, o2 ->
-                        o1.name.cnCompare(o2.name)
-                    }
-
-                    3 -> list.sortedBy {
-                        it.order
-                    }
-
-                    4 -> list.sortedByDescending {
-                        max(it.latestChapterTime, it.durChapterTime)
-                    }
-
-                    else -> list.sortedByDescending {
-                        it.durChapterTime
-                    }
-                }
+            if (pageRoot == null || !queryOwner.resolveSort(ticket, groupId, sort)) return@launch
+            currentComposeSnapshotKey(ticket)?.let { restoreComposeSnapshot(ticket, it) }
+            appDb.bookDao.flowShelfByGroup(ticket.groupId).map { list ->
+                val sortedList = sortShelfDisplays(list, sort)
+                val groupsAtCalculation = bookGroups
+                val items = buildBookshelfItems(
+                    groups = groupsAtCalculation,
+                    books = sortedList,
+                    isRootGroup = ticket.groupId == BookGroup.IdRoot,
+                    groupId = ticket.groupId,
+                    isUpdating = ::isUpdate
+                )
+                Triple(sortedList, groupsAtCalculation, items)
             }.flowWithLifecycleAndDatabaseChangeFirst(
                 viewLifecycleOwner.lifecycle,
                 Lifecycle.State.RESUMED,
                 AppDatabase.BOOK_TABLE_NAME
             ).catch {
+                if (it is CancellationException) throw it
                 AppLog.put("书架更新出错", it)
-            }.conflate().flowOn(Dispatchers.Default).collect { list ->
-                books = list
-                updateComposeItems()
-                itemCount = getItemCount()
-                val spanCount = bookshelfLayout
-                if (!useComposeBookshelf && spanCount >= 2) {
-                    totalRows = if (itemCount % spanCount == 0) itemCount / spanCount else itemCount / spanCount + 1
+                withContext(Dispatchers.Main) {
+                    if (pageRoot != null && queryOwner.acceptFailure(ticket, groupId, sort)) {
+                        composeQueryFailed = true
+                    }
                 }
-                binding.tvEmptyMsg.isGone = useComposeBookshelf || itemCount > 0
-                binding.refreshLayout.isEnabled = enableRefresh && itemCount > 0
+            }.conflate().flowOn(Dispatchers.Default).collect { (list, groupsAtCalculation, items) ->
+                if (pageRoot == null || !queryOwner.acceptDatabase(ticket, groupId, sort)) return@collect
+                shelfDisplays = list
+                books = list.map { it.toMinimalBook() }
+                if (groupsAtCalculation != bookGroups) updateComposeItems(list) else composeItems = items
+                composeQueryLoaded = true
+                composeQueryFailed = false
+                composeSnapshotReady = true
+                updateNativeRefreshModel()
+                currentComposeSnapshotKey(ticket)?.let { saveComposeSnapshot(it, composeItems) }
                 delay(100)
             }
         }
@@ -527,7 +708,7 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
     }
 
     override fun onQueryTextSubmit(query: String?): Boolean {
-        SearchActivity.start(requireContext(), query)
+        if (canInteract()) SearchActivity.start(requireContext(), query)
         return false
     }
 
@@ -536,7 +717,8 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
     }
 
     override fun gotoTop() {
-        composeScrollToTopTick++
+        positions.requestTop(positionScope())
+        composeScrollCommand++
     }
 
     private fun isUpdate(bookUrl: String): Boolean {
@@ -555,96 +737,109 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
             groupId = groupId,
             isUpdating = ::isUpdate
         )
-        composeDataVersion++
     }
 
-    private fun currentComposeSnapshotKey(): String {
+    private fun currentComposeSnapshotKey(ticket: ShelfPageQueryOwner.Ticket): String? {
+        val sort = ticket.sort ?: return null
+        if (!queryCurrent(ticket, sort)) return null
         return BookshelfSnapshotStore.buildKey(
             style = "style2",
             groupId = groupId,
-            sort = AppConfig.getBookSortByGroupId(groupId),
+            sort = sort,
             tagFilter = "",
             groups = bookGroups
         )
     }
 
-    private fun restoreComposeSnapshot(snapshotKey: String) {
-        BookshelfSnapshotStore.getMemory(snapshotKey)?.let { items ->
-            applyComposeSnapshot(snapshotKey, items)
+    private fun restoreComposeSnapshot(ticket: ShelfPageQueryOwner.Ticket, snapshotKey: String) {
+        val sort = ticket.sort ?: return
+        if (!queryCurrent(ticket, sort) || !queryOwner.canRestore(ticket, groupId, sort) ||
+            composeSnapshotReady) return
+        if (cacheRestoreTicket === ticket && cacheRestoreKey == snapshotKey) return
+        cacheRestoreTicket = ticket
+        cacheRestoreKey = snapshotKey
+        cacheRestoreJob?.cancel()
+        BookshelfSnapshotStore.getMemory(snapshotKey)?.let {
+            applyComposeSnapshot(ticket, snapshotKey, it)
             return
         }
-        viewLifecycleOwner.lifecycleScope.launch(IO) {
-            val items = BookshelfSnapshotStore.read(snapshotKey) ?: return@launch
+        cacheRestoreJob = viewLifecycleOwner.lifecycleScope.launch(IO) {
+            val items = snapshotWriteMutex.withLock { BookshelfSnapshotStore.read(snapshotKey) }
+                ?: return@launch
             withContext(Dispatchers.Main) {
-                if (!isAdded || currentComposeSnapshotKey() != snapshotKey || composeItems.isNotEmpty()) {
-                    return@withContext
-                }
-                applyComposeSnapshot(snapshotKey, items)
+                applyComposeSnapshot(ticket, snapshotKey, items)
             }
         }
     }
 
     private fun applyComposeSnapshot(
+        ticket: ShelfPageQueryOwner.Ticket,
         snapshotKey: String,
         items: List<BookshelfItemUi>
     ) {
-        if (currentComposeSnapshotKey() != snapshotKey || items.isEmpty()) {
-            return
-        }
+        val sort = ticket.sort ?: return
+        if (pageRoot == null || !queryOwner.canRestore(ticket, groupId, sort) ||
+            currentComposeSnapshotKey(ticket) != snapshotKey || composeSnapshotReady || items.isEmpty()) return
         composeItems = items
         shelfDisplays = items.mapNotNull { (it as? BookshelfBookItemUi)?.display }
         books = shelfDisplays.map { it.toMinimalBook() }
-        composeDataVersion++
-        itemCount = items.size
-        binding.tvEmptyMsg.isGone = useComposeBookshelf || itemCount > 0
-        binding.refreshLayout.isEnabled = enableRefresh && itemCount > 0
+        composeSnapshotReady = true
+        updateNativeRefreshModel()
     }
 
-    private fun saveComposeSnapshot(
-        snapshotKey: String,
-        items: List<BookshelfItemUi>
-    ) {
-        viewLifecycleOwner.lifecycleScope.launch(IO) {
-            BookshelfSnapshotStore.save(snapshotKey, items)
+    private fun saveComposeSnapshot(snapshotKey: String, items: List<BookshelfItemUi>) {
+        val owned = snapshotWrites.issue(snapshotKey)
+        val snapshot = items.toList()
+        val job = viewLifecycleOwner.lifecycleScope.launch(IO) {
+            snapshotWriteMutex.withLock {
+                if (snapshotWrites.isLatest(owned)) BookshelfSnapshotStore.save(snapshotKey, snapshot)
+            }
         }
+        job.invokeOnCompletion { snapshotWrites.finish(owned) }
     }
 
     private fun onComposeItemClick(item: BookshelfItemUi) {
-        when (item) {
-            is BookshelfBookItemUi -> startActivityForBook(item.display.toMinimalBook())
-            is BookshelfFolderItemUi -> {
-                switchGroup(item.group.groupId)
-            }
+        if (!canInteract()) return
+        when (val current = composeItems.firstOrNull { it.key == item.key } ?: return) {
+            is BookshelfBookItemUi -> startActivityForBook(current.display.toMinimalBook())
+            is BookshelfFolderItemUi -> switchGroup(current.group.groupId)
         }
     }
 
     private fun switchGroup(targetGroupId: Long) {
-        if (groupId == targetGroupId) {
-            return
-        }
+        if (groupId == targetGroupId) return
+        saveAndReleasePositionReader()
+        queryOwner.invalidate()
         groupId = targetGroupId
-        if (useComposeBookshelf) {
-            composeGroupId = targetGroupId
-            composePendingScrollRestoreGroupId = targetGroupId
-            composeItems = emptyList()
-            shelfDisplays = emptyList()
-            books = emptyList()
-            composeQueryLoaded = false
-            composeQueryFailed = false
-            composeDataVersion = 0
-            composeCanScrollBackward = false
-            binding.tvEmptyMsg.isGone = true
-        }
+        positions.discardTopUnless(positionScope())
+        composeGroupId = targetGroupId
+        composeItems = emptyList()
+        shelfDisplays = emptyList()
+        books = emptyList()
+        composeQueryLoaded = false
+        composeQueryFailed = false
+        composeSnapshotReady = false
+        composeCanScrollBackward = false
         initBooksData()
     }
 
     private fun onComposeItemLongClick(item: BookshelfItemUi) {
-        when (item) {
-            is BookshelfBookItemUi -> lifecycleScope.launch {
-                val book = withContext(IO) { appDb.bookDao.getBook(item.display.bookUrl) } ?: return@launch
-                BookInfoNavigator.open(requireContext(), book)
+        if (!canInteract()) return
+        val current = composeItems.firstOrNull { it.key == item.key } ?: return
+        val scope = positionScope()
+        val generation = pageViewGeneration
+        val presentation = bodyPresentationGeneration
+        val captured = pageReceipt
+        val query = queryOwner.current
+        when (current) {
+            is BookshelfBookItemUi -> viewLifecycleOwner.lifecycleScope.launch {
+                val book = withContext(IO) { appDb.bookDao.getBook(current.display.bookUrl) } ?: return@launch
+                if (exactInteraction(generation, presentation, captured, scope, query) &&
+                    composeItems.any { it.key == current.key }) {
+                    BookInfoNavigator.open(requireContext(), book)
+                }
             }
-            is BookshelfFolderItemUi -> showDialogFragment(GroupEditDialog(item.group))
+            is BookshelfFolderItemUi -> showDialogFragment(GroupEditDialog(current.group))
         }
     }
 
@@ -674,23 +869,32 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
     }
 
     private fun rebuildBookshelfContent() {
-        if (!isAdded) return
+        if (!isAdded || pageRoot == null) return
         val targetGroupId = groupId
         dismissBookshelfTransientUi()
+        saveAndReleasePositionReader()
+        queryOwner.invalidate()
         bookshelfLayout = AppConfig.bookshelfLayout.coerceIn(0, 6)
         bookshelfMargin = AppConfig.bookshelfMargin
         composeListItemStyle = AppConfig.bookshelfListItemStyle
         composeListIntroLines = AppConfig.bookshelfListIntroLines
-        composeScrollPositions.clear()
+        positions.clear() // existing incompatible structure change resets scroll
         composeItems = emptyList()
+        shelfDisplays = emptyList()
+        books = emptyList()
         composeCanScrollBackward = false
-        composePendingScrollRestoreGroupId = targetGroupId
-        composeDataVersion = 0
+        composeSnapshotReady = false
+        composeQueryLoaded = false
+        composeQueryFailed = false
         composeGroupId = targetGroupId
-        binding.rvBookshelf.isGone = true
-        binding.composeBookshelf.isGone = false
-        bindRefreshScrollCallback()
-        binding.tvEmptyMsg.isGone = true
+        // Even if the structure event keeps the same layout kind, discard the
+        // old actual body state before installing the new snapshot, not on an
+        // unrelated hidden page callback.
+        if (bodyMounted) {
+            val receipt = pageReceipt
+            releaseBody()
+            mountBody(pageViewGeneration, receipt)
+        }
         initBooksData()
     }
 

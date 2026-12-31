@@ -15,7 +15,9 @@ import androidx.viewpager.widget.PagerAdapter
 import androidx.viewpager.widget.ViewPager
 import io.legado.app.R
 import java.time.Duration
+import org.junit.After
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -33,6 +35,26 @@ import org.robolectric.annotation.LooperMode
 @Config(sdk = [28], application = Application::class, manifest = Config.NONE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class MainPageRenderOwnerNativeTest {
+    private val windowVisibilityProperty = "robolectric.areWindowsMarkedVisible"
+    private var previousWindowVisibilityProperty: String? = null
+
+    @Before fun enableFrameworkWindowVisibility() {
+        // Robolectric 4.14.1's WindowSessionDelegate.getAddFlags() otherwise
+        // omits ADD_FLAG_APP_VISIBLE in legacy graphics mode. Its upstream
+        // ShadowWindowManagerGlobalTest.windowIsVisible uses this exact
+        // migration toggle so Android's real ViewRootImpl sets window
+        // visibility during traversal. Do not substitute View geometry or
+        // bypass the production window visibility gate.
+        previousWindowVisibilityProperty = System.getProperty(windowVisibilityProperty)
+        System.setProperty(windowVisibilityProperty, "true")
+    }
+
+    @After fun restoreFrameworkWindowVisibility() {
+        val previous = previousWindowVisibilityProperty
+        if (previous == null) System.clearProperty(windowVisibilityProperty)
+        else System.setProperty(windowVisibilityProperty, previous)
+    }
+
     private class PageOwner : LifecycleOwner {
         val registry = LifecycleRegistry(this)
         override val lifecycle: Lifecycle get() = registry

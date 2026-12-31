@@ -10,15 +10,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import io.legado.app.ui.book.read.readerMotionEnabled
 import androidx.compose.ui.semantics.heading
@@ -40,9 +35,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -100,7 +94,8 @@ internal data class MyWebServiceUiState(
 
 internal data class VisibleSection(
     val title: String,
-    val rows: List<VisibleRow>
+    val rows: List<VisibleRow>,
+    val key: String
 )
 
 internal data class VisibleRow(
@@ -116,6 +111,9 @@ internal fun MySettingsScreen(
     subSearchItems: List<MySettingsSubSearchItem>,
     searchQuery: String,
     themeModeLabel: String,
+    presentation: MyPagePresentation,
+    interactive: Boolean,
+    interactionGeneration: Long,
     webServiceState: MyWebServiceUiState,
     autoTaskServiceState: MyWebServiceUiState,
     onThemeModeClick: () -> Unit,
@@ -128,19 +126,16 @@ internal fun MySettingsScreen(
     val colors = rememberReadableFullPageSettingPalette()
     val visibleSections = buildVisibleSections(sections, subSearchItems, searchQuery, webServiceState, autoTaskServiceState, themeModeLabel)
     val useMiuix = AppConfig.isEInkMode || rememberUiDesignSettings().engine == UiDesignEngine.MIUIX
-    val listState = rememberLazyListState()
+    val keys = visibleSections.map { it.key }.ifEmpty { listOf("empty") }
+    val listState = rememberMySettingsListState(presentation, keys)
     val motionEnabled = readerMotionEnabled(LocalContext.current, true)
-    var previousQuery by rememberSaveable { mutableStateOf(searchQuery) }
-    LaunchedEffect(searchQuery) {
-        if (searchQuery != previousQuery) { previousQuery = searchQuery; listState.scrollToItem(0) }
-    }
     CompositionLocalProvider(LocalTextStyle provides LocalTextStyle.current.copy(fontFamily = colors.bodyFontFamily)) {
         Box(Modifier.fillMaxSize().background(colors.page), contentAlignment = Alignment.TopCenter) {
-            LazyColumn(state = listState, modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth().fillMaxSize(),
+            LazyColumn(state = listState, userScrollEnabled = interactive, modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth().fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp,
                     bottom = dimensionResource(R.dimen.main_content_bottom_bar_padding) + 24.dp)) {
                 visibleSections.forEachIndexed { sectionIndex, section ->
-                    item("section:$sectionIndex:${section.title}") {
+                    item(section.key) {
                         // Layout strategy adapted from HapeLee/legado-with-MD3 b63553c9 SplicedColumnGroup (GPLv3).
                         Text(section.title, color = readableSettingColor(colors.secondaryText, colors.page.copy(alpha = 1f)),
                             fontSize = AppSettingDensity.SectionTitleSize, fontWeight = FontWeight.SemiBold, fontFamily = colors.titleFontFamily,
@@ -170,9 +165,13 @@ internal fun MySettingsScreen(
                                     MySettingsRowKind.AutoTaskService -> onAutoTaskServiceCheckedChange
                                     else -> null
                                 }
-                                MySplicedRow(item, service, colors, useMiuix, index, section.rows.size,
-                                    if (item.row.kind == MySettingsRowKind.ThemeMode) themeModeLabel else item.displaySummary(searchQuery),
-                                    action, switchAction)
+                                // Revoke an in-flight click/press even if interaction
+                                // is lost and regained before Compose sees a false frame.
+                                key(item.row.key, interactionGeneration) {
+                                    MySplicedRow(item, service, colors, useMiuix, index, section.rows.size,
+                                        if (item.row.kind == MySettingsRowKind.ThemeMode) themeModeLabel else item.displaySummary(searchQuery),
+                                        action, switchAction)
+                                }
                             }
                         }
                     }
@@ -264,7 +263,7 @@ internal fun buildVisibleSections(
     themeModeLabel: String
 ): List<VisibleSection> {
     val query = searchQuery.trim().lowercase()
-    return sections.mapNotNull { section ->
+    return sections.mapIndexedNotNull { sectionIndex, section ->
         val rows = section.rows.mapNotNull { row ->
             val summary = row.effectiveSummary(
                 webServiceState = webServiceState,
@@ -294,7 +293,7 @@ internal fun buildVisibleSections(
                 null
             }
         }
-        rows.takeIf { it.isNotEmpty() }?.let { VisibleSection(section.title, it) }
+        rows.takeIf { it.isNotEmpty() }?.let { VisibleSection(section.title, it, "section:$sectionIndex:${section.rows.firstOrNull()?.key.orEmpty()}") }
     }
 }
 
