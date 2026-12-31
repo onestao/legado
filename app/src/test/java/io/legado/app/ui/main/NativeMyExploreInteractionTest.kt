@@ -90,6 +90,7 @@ class NativeMyExploreInteractionTest {
         root.addView(host,FrameLayout.LayoutParams(width,720)); activity.setContentView(root)
         val calls=mutableListOf<String>()
         val query=mutableStateOf("")
+        val presentation=MyPagePresentation("")
         val web=mutableStateOf(MyWebServiceUiState(false,"Off"))
         val sections=listOf(
             MySettingsSectionModel("Rules", listOf(MySettingsRowModel("bookSourceManage","Sources"),MySettingsRowModel("dictRuleManage","Dictionary","Configure dictionary rules"))),
@@ -104,7 +105,7 @@ class NativeMyExploreInteractionTest {
             UiDesignPreferences.write(activity,UiDesignPreferences.read(activity).copy(engine=engine,
                 colorMode=UiDesignColorMode.SEED,seedArgb=0xff6750a4.toInt(),glass=false,uiFontScale=if(fontScale==1f) 0 else (fontScale*10).toInt()))
             host.setContent { LegadoComposeTheme {
-                MySettingsScreen(sections,search,query.value,"Light",web.value,MyWebServiceUiState(false,"Off"),
+                MySettingsScreen(sections,search,query.value,"Light",presentation,true,1L,web.value,MyWebServiceUiState(false,"Off"),
                     {},{calls+="switch";web.value=web.value.copy(checked=it)},{calls+="details"},
                     {},{}, {key,target->calls+="$key:${target?.key ?: ""}"})
             }}
@@ -145,16 +146,16 @@ class NativeMyExploreInteractionTest {
             click("my-row:bookSourceManage"); click("my-row:webService"); click("my-switch:webService")
             assertEquals(listOf("bookSourceManage:","details","switch"),calls)
             assertTrue(web.value.checked)
-            query.value="Unique nested result";settle()
+            presentation.changeQuery("Unique nested result");query.value="Unique nested result";settle()
             assertNull(nodeTag("my-row:webService"))
             click("my-row:bookSourceManage")
             assertEquals("bookSourceManage:target",calls.last())
-            query.value="";settle()
+            presentation.changeQuery("");query.value="";settle()
             assertNotNull(nodeTag("my-row:webService"))
-            query.value="RSS source"; settle()
+            presentation.changeQuery("RSS source");query.value="RSS source"; settle()
             assertTrue(checkNotNull(nodeTag("my-row:rssSourceManage")).boundsInRoot.width > 0f)
             frame(root,"my-rss-${engine.name}")
-            query.value="AI options"; settle()
+            presentation.changeQuery("AI options");query.value="AI options"; settle()
             assertTrue(checkNotNull(nodeTag("my-row:ai_setting")).boundsInRoot.width > 0f)
             frame(root,"my-ai-${engine.name}")
         } finally {

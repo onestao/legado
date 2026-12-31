@@ -55,11 +55,12 @@ class NativeAudioResourceEntryTest {
         frame.addView(view, FrameLayout.LayoutParams(420,720))
         activity.setContentView(frame)
         val query = mutableStateOf("")
+        val presentation = MyPagePresentation("")
         val actualRow = audioManagementMyRow(activity)
         try {
             view.setContent { LegadoComposeTheme {
                 MySettingsScreen(listOf(MySettingsSectionModel("Audio", listOf(actualRow))),
-                    emptyList(), query.value, "", MyWebServiceUiState(false,""), MyWebServiceUiState(false,""),
+                    emptyList(), query.value, "", presentation, true, 1L, MyWebServiceUiState(false,""), MyWebServiceUiState(false,""),
                     {},{}, {}, {}, {}, {key,_ ->
                         assertEquals(actualRow.key,key)
                         openMyAudioResources(activity)
@@ -74,6 +75,7 @@ class NativeAudioResourceEntryTest {
             }}
             settle()
             for (alias in listOf("朗读引擎管理","插件","配乐","多角色")) {
+                presentation.changeQuery(alias)
                 query.value = alias
                 settle()
                 val row = checkNotNull(findRoot(view)).semanticsOwner.getAllSemanticsNodes(true)

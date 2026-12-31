@@ -1,0 +1,14 @@
+{
+  "io.legado.app.ui.main.HomeDockCapturePlanTest": 1,
+  "io.legado.app.ui.main.MainChromeNavigationPolicyTest": 5,
+  "io.legado.app.ui.main.MainHomeRouteChromePolicyTest": 3,
+  "io.legado.app.ui.main.MainPageRenderAdmissionTest": 5,
+  "io.legado.app.ui.main.MainPageRenderOwnerNativeTest": 1,
+  "io.legado.app.ui.main.NativeAudioResourceEntryTest": 3,
+  "io.legado.app.ui.main.NativeMainChromeInteractionTest": 9,
+  "io.legado.app.ui.main.NativeMyExploreInteractionTest": 9,
+  "io.legado.app.ui.main.bookshelf.style2.ShelfBodyMountNativeTest": 1,
+  "io.legado.app.ui.main.bookshelf.style2.ShelfPagePresentationTest": 9,
+  "io.legado.app.ui.main.my.MyPagePresentationTest": 7,
+  "io.legado.app.ui.widget.MainPageHeaderPassiveNativeTest": 3
+}
