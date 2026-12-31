@@ -6,6 +6,9 @@ import io.legado.app.ui.config.AppearanceSettingsRoutes
 import io.legado.app.ui.config.AppearanceSection
 import io.legado.app.lib.theme.UiDesignPreferences
 import io.legado.app.ui.config.configMenuHostWidthDp
+import io.legado.app.ui.config.configUsesBackupComposeHeader
+import io.legado.app.ui.config.configBackupHeaderActions
+import io.legado.app.R
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -97,8 +100,18 @@ class FullPageSettingsContractTest {
         assertTrue(dispatchSettingSearchTarget(opacity, true) { (it as SettingActionSpec).onClick() })
         assertTrue(opened) // opens only the picker, no generic value toggle
     }
-    @Test fun reserveToolbarOnlyForActualMenuProviders() {
-        assertTrue(configMenuHostWidthDp(ConfigTag.BACKUP_CONFIG) > configMenuHostWidthDp(ConfigTag.THEME_CONFIG))
+    @Test fun backupOwnsActualHeaderActionsWithoutNativeToolbarReservation() {
+        // The only old visible menu overlay is now physically removed for Backup.
+        assertEquals(0, configMenuHostWidthDp(ConfigTag.BACKUP_CONFIG))
+        assertTrue(configUsesBackupComposeHeader(ConfigTag.BACKUP_CONFIG))
+        val actions = configBackupHeaderActions(ConfigTag.BACKUP_CONFIG)
+        assertEquals(listOf(R.id.menu_help, R.id.menu_log), actions.map { it.id })
+        assertEquals(R.drawable.ic_help, actions.first().iconRes)
+        assertNull(actions.last().iconRes)
+        assertFalse(configUsesBackupComposeHeader(ConfigTag.THEME_CONFIG))
+        assertFalse(configUsesBackupComposeHeader(ConfigTag.OTHER_CONFIG))
+        assertFalse(configUsesBackupComposeHeader(null))
+        assertTrue(configBackupHeaderActions(ConfigTag.OTHER_CONFIG).isEmpty())
         assertEquals(0, configMenuHostWidthDp(ConfigTag.THEME_CONFIG))
         assertEquals(0, configMenuHostWidthDp(ConfigTag.OTHER_CONFIG))
         assertEquals(0, configMenuHostWidthDp(null))

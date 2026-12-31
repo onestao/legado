@@ -1,17 +1,18 @@
 package io.legado.app.ui.widget.dialog
 
 import android.os.Bundle
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import android.view.View
 import android.view.ViewGroup
 import io.legado.app.R
 import io.legado.app.base.BaseDialogFragment
 import io.legado.app.databinding.DialogCodeViewBinding
 import io.legado.app.help.IntentData
-import io.legado.app.lib.theme.primaryColor
 import io.legado.app.ui.widget.code.addJsPattern
 import io.legado.app.ui.widget.code.addJsonPattern
 import io.legado.app.ui.widget.code.addLegadoPattern
-import io.legado.app.utils.applyTint
 import io.legado.app.utils.disableEdit
 import io.legado.app.utils.setLayout
 import io.legado.app.utils.viewbindingdelegate.viewBinding
@@ -34,12 +35,20 @@ class CodeDialog() : BaseDialogFragment(R.layout.dialog_code_view) {
     }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
-        binding.toolBar.setBackgroundColor(primaryColor)
-        if (arguments?.getBoolean("disableEdit") == true) {
-            binding.toolBar.title = "code view"
-            binding.codeView.disableEdit()
-        } else {
-            initMenu()
+        val readOnly = arguments?.getBoolean("disableEdit") == true
+        if (readOnly) binding.codeView.disableEdit()
+        binding.composeHeader.consumeWindowInsets = false
+        binding.composeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.composeHeader.setContent {
+            LegadoComposeTheme {
+                InlineOwnerHeader(
+                    title = if (readOnly) "code view" else "code edit",
+                    actions = codeDialogActions(readOnly),
+                    onAction = ::onHeaderAction,
+                    dialog = true,
+                    onBack = { dismiss() },
+                )
+            }
         }
         binding.codeView.addLegadoPattern()
         binding.codeView.addJsonPattern()
@@ -49,24 +58,15 @@ class CodeDialog() : BaseDialogFragment(R.layout.dialog_code_view) {
         }
     }
 
-    private fun initMenu() {
-        binding.toolBar.inflateMenu(R.menu.code_edit)
-        binding.toolBar.menu.applyTint(requireContext())
-        binding.toolBar.setOnMenuItemClickListener {
-            when (it.itemId) {
-                R.id.menu_save -> {
-                    binding.codeView.text?.toString()?.let { code ->
-                        val requestId = arguments?.getString("requestId")
-                        (parentFragment as? Callback)?.onCodeSave(code, requestId)
-                            ?: (activity as? Callback)?.onCodeSave(code, requestId)
-                    }
-                    dismiss()
-                }
-            }
-            return@setOnMenuItemClickListener true
+    private fun onHeaderAction(id: Int) {
+        if (id != R.id.menu_save || arguments?.getBoolean("disableEdit") == true) return
+        binding.codeView.text?.toString()?.let { code ->
+            val requestId = arguments?.getString("requestId")
+            (parentFragment as? Callback)?.onCodeSave(code, requestId)
+                ?: (activity as? Callback)?.onCodeSave(code, requestId)
         }
+        dismiss()
     }
-
 
     interface Callback {
 

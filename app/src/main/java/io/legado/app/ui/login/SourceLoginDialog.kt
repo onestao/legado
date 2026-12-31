@@ -14,6 +14,20 @@ import androidx.fragment.app.activityViewModels
 import androidx.lifecycle.lifecycleScope
 import com.script.rhino.runScriptWithContext
 import io.legado.app.R
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import io.legado.app.ui.widget.compose.RouteHeader
+import io.legado.app.ui.widget.compose.RouteHeaderAction
+import io.legado.app.ui.widget.compose.RouteHeaderPlacement
+import io.legado.app.ui.widget.compose.setLegadoContent
 import io.legado.app.base.BaseDialogFragment
 import io.legado.app.constant.AppLog
 import io.legado.app.data.entities.BaseSource
@@ -27,7 +41,6 @@ import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.theme.filletTopBackground
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.utils.GSON
-import io.legado.app.utils.applyTint
 import io.legado.app.utils.dpToPx
 import io.legado.app.utils.fromJsonArray
 import io.legado.app.utils.isAbsUrl
@@ -70,6 +83,7 @@ class SourceLoginDialog : BaseDialogFragment(R.layout.dialog_login, true),
     private val viewModel by activityViewModels<SourceLoginViewModel>()
     private var lastClickTime: Long = 0
     private var oKToClose = false
+    private var headerReady by mutableStateOf(false)
     private var rowUis: List<RowUi>? = null
     private var rowUiName = arrayListOf<String>()
     private var hasChange = false
@@ -117,7 +131,7 @@ class SourceLoginDialog : BaseDialogFragment(R.layout.dialog_login, true),
         }
         if (codeStr != null) {
             hasChange = true
-            lifecycleScope.launch(Main) {
+            viewLifecycleOwner.lifecycleScope.launch(Main) {
                 withContext(IO) {
                     val loginUiJson = evalUiJs(codeStr)
                     rowUis = loginUi(loginUiJson)
@@ -645,8 +659,12 @@ class SourceLoginDialog : BaseDialogFragment(R.layout.dialog_login, true),
 
     private fun buttonUi(source: BaseSource, rowUis: List<RowUi>?) {
         rowUiBuilder(source, rowUis, false)
-        binding.toolBar.setOnMenuItemClickListener { item ->
-            when (item.itemId) {
+        headerReady = true
+    }
+
+    private fun dispatchHeaderAction(source: BaseSource, id: Int) {
+        if (!sourceLoginHeaderCanDispatch(headerReady, source, viewModel.source)) return
+        when (id) {
                 R.id.menu_ok -> {
                     oKToClose = true
                     login(source)
@@ -664,12 +682,11 @@ class SourceLoginDialog : BaseDialogFragment(R.layout.dialog_login, true),
 
                 R.id.menu_del_login_header -> source.removeLoginHeader()
                 R.id.menu_log -> showDialogFragment<AppLogDialog>()
-            }
-            return@setOnMenuItemClickListener true
         }
     }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
+        headerReady = false
         val source = viewModel.source ?: return
         loginUrl = source.getLoginJs()
         val loginUiStr = source.loginUi ?: return
@@ -681,7 +698,7 @@ class SourceLoginDialog : BaseDialogFragment(R.layout.dialog_login, true),
             }
         }
         if (codeStr != null) {
-            lifecycleScope.launch(Main) {
+            viewLifecycleOwner.lifecycleScope.launch(Main) {
                 withContext(IO) {
                     val loginUiJson = evalUiJs(codeStr)
                     rowUis = loginUi(loginUiJson)
@@ -696,12 +713,31 @@ class SourceLoginDialog : BaseDialogFragment(R.layout.dialog_login, true),
             requireContext().themeCardColorOrDefault(),
             UiCorner.panelRadius(requireContext())
         )
-        binding.toolBar.background = requireContext().filletTopBackground(
+        binding.composeHeader.background = requireContext().filletTopBackground(
             requireContext().themeMutedColorOrDefault()
         )
-        binding.toolBar.title = getString(R.string.login_source, source.getTag())
-        binding.toolBar.inflateMenu(R.menu.source_login)
-        binding.toolBar.menu.applyTint(requireContext())
+        binding.composeHeader.consumeWindowInsets = false
+        binding.composeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.composeHeader.setLegadoContent {
+            RouteHeader(
+                title = getString(R.string.login_source, source.getTag()),
+                onBack = {},
+                // The old toolbar consumed its own blank title area. Keep
+                // those taps inside the form, not on the outer dismiss Host.
+                modifier = Modifier.pointerInput(Unit) {
+                    awaitPointerEventScope { while (true) awaitPointerEvent() }
+                },
+                showBack = false,
+                includeStatusBarInsets = false,
+                backgroundOverride = Color.Transparent,
+                actions = listOf(
+                    RouteHeaderAction(id = R.id.menu_ok, label = stringResource(R.string.ok), icon = painterResource(R.drawable.ic_check), enabled = headerReady, onClick = { dispatchHeaderAction(source, R.id.menu_ok) }),
+                    RouteHeaderAction(id = R.id.menu_show_login_header, label = stringResource(R.string.show_login_header), placement = RouteHeaderPlacement.NEVER, enabled = headerReady, onClick = { dispatchHeaderAction(source, R.id.menu_show_login_header) }),
+                    RouteHeaderAction(id = R.id.menu_del_login_header, label = stringResource(R.string.del_login_header), placement = RouteHeaderPlacement.NEVER, enabled = headerReady, onClick = { dispatchHeaderAction(source, R.id.menu_del_login_header) }),
+                    RouteHeaderAction(id = R.id.menu_log, label = stringResource(R.string.log), placement = RouteHeaderPlacement.NEVER, enabled = headerReady, onClick = { dispatchHeaderAction(source, R.id.menu_log) }),
+                ),
+            )
+        }
     }
 
     private fun handleButtonClick(source: BaseSource, action: String?, name: String, isLongClick: Boolean) {
@@ -814,3 +850,8 @@ class SourceLoginDialog : BaseDialogFragment(R.layout.dialog_login, true),
     }
 
 }
+
+
+/** The source whose real form was built owns every auth header action. */
+internal fun sourceLoginHeaderCanDispatch(ready: Boolean, owner: Any, current: Any?): Boolean =
+    ready && current === owner

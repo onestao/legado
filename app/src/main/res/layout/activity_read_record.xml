@@ -6,11 +6,10 @@
     android:layout_height="match_parent"
     android:orientation="vertical">
 
-    <io.legado.app.ui.widget.TitleBar
-        android:id="@+id/title_bar"
+    <androidx.compose.ui.platform.ComposeView
+        android:id="@+id/route_header"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        app:title="@string/read_record" />
+        android:layout_height="wrap_content" />
 
     <io.legado.app.ui.widget.MainTopBarView
         android:id="@+id/top_bar"
@@ -70,14 +69,20 @@
 
                 </LinearLayout>
 
-                <ImageView
+                <io.legado.app.ui.widget.NativeMenuArtworkHost
                     android:id="@+id/iv_component_menu"
                     android:layout_width="40dp"
                     android:layout_height="40dp"
                     android:contentDescription="@string/read_record_customize_components"
                     android:padding="8dp"
-                    android:src="@drawable/ic_more_vert"
-                    app:tint="@color/primaryText" />
+                    android:clickable="true"
+                    android:focusable="true">
+                    <androidx.compose.ui.platform.ComposeView
+                        android:id="@+id/iv_component_menu_artwork"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:importantForAccessibility="noHideDescendants" />
+                </io.legado.app.ui.widget.NativeMenuArtworkHost>
 
             </LinearLayout>
 

@@ -2,9 +2,9 @@ package io.legado.app.ui.config
 
 import io.legado.app.help.config.AppConfig
 import android.os.Bundle
+import io.legado.app.ui.widget.compose.appearanceKitHeaderActions
+import io.legado.app.ui.widget.compose.OverflowOwnerHeader
 import android.net.Uri
-import android.view.Menu
-import android.view.MenuItem
 import android.view.View
 import android.graphics.drawable.ColorDrawable
 import android.widget.ImageView
@@ -118,7 +118,14 @@ class AppearanceKitActivity : BaseActivity<ActivityThemeManageBinding>() {
     }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
-        binding.titleBar.title = getString(R.string.appearance_kit_manage)
+        installManagementRouteHeader(binding.titleBar) {
+            OverflowOwnerHeader(
+                title = getString(R.string.appearance_kit_manage),
+                actions = appearanceKitHeaderActions(),
+                onBack = { supportFinishAfterTransition() },
+                onAction = ::onHeaderAction,
+            )
+        }
         binding.tabBar.visibility = View.GONE
         binding.tvSummary.visibility = View.GONE
         binding.recyclerView.visibility = View.GONE
@@ -132,25 +139,12 @@ class AppearanceKitActivity : BaseActivity<ActivityThemeManageBinding>() {
         refreshKits()
     }
 
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menu.add(0, MENU_CREATE, 0, R.string.appearance_kit_create)
-            .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
-        menu.add(0, MENU_IMPORT, 1, R.string.appearance_kit_import)
-            .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
-        menu.add(0, MENU_EXPORT, 2, R.string.appearance_kit_export)
-            .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
-        menu.add(0, MENU_SYNC_TASKS, 3, R.string.package_sync_task_title)
-            .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
-        return true
-    }
-
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        return when (item.itemId) {
-            MENU_CREATE -> { showCreateKitDialog(); true }
-            MENU_IMPORT -> { selectImportPackage(); true }
-            MENU_EXPORT -> { exportCurrentKit(); true }
-            MENU_SYNC_TASKS -> { showSyncTasks(); true }
-            else -> super.onCompatOptionsItemSelected(item)
+    private fun onHeaderAction(id: Int) {
+        when (id) {
+            MENU_CREATE -> showCreateKitDialog()
+            MENU_IMPORT -> selectImportPackage()
+            MENU_EXPORT -> exportCurrentKit()
+            MENU_SYNC_TASKS -> showSyncTasks()
         }
     }
 

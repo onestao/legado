@@ -4,8 +4,11 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
+import io.legado.app.ui.widget.compose.qrHeaderActions
+import io.legado.app.ui.widget.compose.OverflowOwnerHeader
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.foundation.layout.consumeWindowInsets
 import com.google.zxing.Result
 import io.legado.app.R
 import io.legado.app.base.BaseActivity
@@ -28,24 +31,31 @@ class QrCodeActivity : BaseActivity<ActivityQrcodeCaptureBinding>(), ScanResultC
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         val fTag = "qrCodeFragment"
+        binding.composeHeader.consumeWindowInsets = false
+        binding.composeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.composeHeader.setContent {
+            LegadoComposeTheme {
+                OverflowOwnerHeader(
+                    title = getString(R.string.scan_qr_code),
+                    actions = qrHeaderActions(),
+                    onBack = { supportFinishAfterTransition() },
+                    onAction = ::onHeaderAction,
+                )
+            }
+        }
+
         val qrCodeFragment = QrCodeFragment()
         supportFragmentManager.beginTransaction()
             .replace(R.id.fl_content, qrCodeFragment, fTag)
             .commit()
     }
 
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.qr_code_scan, menu)
-        return super.onCompatCreateOptionsMenu(menu)
-    }
-
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
+    private fun onHeaderAction(id: Int) {
+        when (id) {
             R.id.action_choose_from_gallery -> selectQrImage.launch {
                 mode = HandleFileContract.IMAGE
             }
         }
-        return super.onCompatOptionsItemSelected(item)
     }
 
     override fun onScanResultCallback(result: Result?) {

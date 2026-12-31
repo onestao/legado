@@ -4,16 +4,28 @@ import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Bundle
 import android.app.DatePickerDialog
-import android.view.Menu
-import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
+import io.legado.app.ui.widget.compose.menuicon.MenuIcon
+import io.legado.app.ui.widget.compose.menuicon.MenuIconColors
+import io.legado.app.ui.widget.compose.menuicon.MenuIconView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
+import io.legado.app.ui.widget.compose.setLegadoContent
+import io.legado.app.ui.widget.compose.RouteHeaderPlacement
+import io.legado.app.ui.widget.compose.RouteHeaderAction
+import io.legado.app.ui.widget.compose.RouteHeader
+import androidx.compose.ui.res.stringResource
+import androidx.compose.foundation.layout.consumeWindowInsets
 import io.legado.app.base.BaseActivity
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
@@ -68,6 +80,8 @@ class ReadRecordActivity : BaseActivity<ActivityReadRecordBinding>() {
         SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
     }
 
+    private var headerEnableRecord by mutableStateOf(AppConfig.enableReadRecord)
+    private val componentMenuTint = mutableStateOf(0)
     private var currentHeatmapCells: List<ReadHeatmapCell> = emptyList()
     private var selectedDate: LocalDate = LocalDate.now()
     private var componentItems = ReadRecordComponents.load()
@@ -111,6 +125,7 @@ class ReadRecordActivity : BaseActivity<ActivityReadRecordBinding>() {
     }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        initRouteHeader()
         initView()
         loadData()
     }
@@ -120,22 +135,27 @@ class ReadRecordActivity : BaseActivity<ActivityReadRecordBinding>() {
         loadData()
     }
 
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.book_read_record, menu)
-        return super.onCompatCreateOptionsMenu(menu)
+    private fun initRouteHeader() {
+        binding.routeHeader.consumeWindowInsets = false
+        binding.routeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.routeHeader.setLegadoContent {
+            RouteHeader(
+                title = stringResource(R.string.read_record),
+                onBack = { supportFinishAfterTransition() },
+                onOverflowOpening = { headerEnableRecord = AppConfig.enableReadRecord },
+                actions = listOf(
+                    RouteHeaderAction(id = R.id.menu_enable_record, label = stringResource(R.string.enable_record), placement = RouteHeaderPlacement.NEVER, checked = headerEnableRecord, onClick = { dispatchHeaderAction(R.id.menu_enable_record) }),
+                    RouteHeaderAction(id = R.id.menu_clear_record, label = stringResource(R.string.read_record_clear_all), placement = RouteHeaderPlacement.NEVER, onClick = { dispatchHeaderAction(R.id.menu_clear_record) }),
+                ),
+            )
+        }
     }
 
-    override fun onMenuOpened(featureId: Int, menu: Menu): Boolean {
-        menu.findItem(R.id.menu_enable_record)?.isChecked = AppConfig.enableReadRecord
-        return super.onMenuOpened(featureId, menu)
-    }
-
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
+    private fun dispatchHeaderAction(id: Int) {
+        when (id) {
             R.id.menu_enable_record -> {
-                AppConfig.enableReadRecord = !item.isChecked
-                invalidateOptionsMenu()
-                return true
+                AppConfig.enableReadRecord = !headerEnableRecord
+                headerEnableRecord = AppConfig.enableReadRecord
             }
 
             R.id.menu_clear_record -> {
@@ -153,10 +173,8 @@ class ReadRecordActivity : BaseActivity<ActivityReadRecordBinding>() {
                     }
                     noButton()
                 }
-                return true
             }
         }
-        return super.onCompatOptionsItemSelected(item)
     }
 
     private fun initView() {
@@ -230,6 +248,12 @@ class ReadRecordActivity : BaseActivity<ActivityReadRecordBinding>() {
         }
         binding.tvRecordDate.setOnClickListener {
             showDatePicker()
+        }
+        componentMenuTint.value = primaryTextColor
+        binding.ivComponentMenu.bindArtwork(binding.ivComponentMenuArtwork) {
+            val tint = Color(componentMenuTint.value)
+            MenuIconView(MenuIcon.Painted(painterResource(R.drawable.ic_more_vert)),
+                colors = MenuIconColors(tint, tint), size = 24.dp)
         }
         binding.ivComponentMenu.setOnClickListener {
             showComponentConfigDialog()
@@ -652,7 +676,7 @@ class ReadRecordActivity : BaseActivity<ActivityReadRecordBinding>() {
         binding.panelGoalCard.background =
             createSurfaceDrawable(panelSurfaceColor, 14f)
         binding.ivComponentMenu.background = null
-        binding.ivComponentMenu.setColorFilter(primaryTextColor)
+        componentMenuTint.value = primaryTextColor
         binding.ivRankMore.background = null
         binding.ivGoalEdit.background = null
         binding.ivRankMore.setColorFilter(secondaryTextColor)

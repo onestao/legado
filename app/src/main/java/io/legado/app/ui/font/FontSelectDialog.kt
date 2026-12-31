@@ -2,9 +2,13 @@ package io.legado.app.ui.font
 
 import android.net.Uri
 import android.os.Bundle
-import android.view.MenuItem
+import androidx.compose.ui.graphics.Color
+import io.legado.app.ui.widget.compose.fontHeaderActions
+import io.legado.app.ui.widget.compose.OverflowOwnerHeader
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.foundation.layout.consumeWindowInsets
 import android.view.View
-import androidx.appcompat.widget.Toolbar
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -24,7 +28,6 @@ import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.utils.FileDoc
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.RealPathUtil
-import io.legado.app.utils.applyTint
 import io.legado.app.utils.cnCompare
 import io.legado.app.utils.externalFiles
 import io.legado.app.utils.getPrefString
@@ -42,7 +45,6 @@ import java.io.File
  * 字体选择对话框
  */
 class FontSelectDialog : BaseDialogFragment(R.layout.dialog_font_select),
-    Toolbar.OnMenuItemClickListener,
     FontAdapter.CallBack {
     private val fontRegex = Regex("(?i).*\\.[ot]tf")
     private val binding by viewBinding(DialogFontSelectBinding::bind)
@@ -78,13 +80,23 @@ class FontSelectDialog : BaseDialogFragment(R.layout.dialog_font_select),
     }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
-        binding.toolBar.background = requireContext().filletTopBackground(
+        binding.composeHeader.background = requireContext().filletTopBackground(
             requireContext().themeMutedColorOrDefault()
         )
-        binding.toolBar.setTitle(R.string.select_font)
-        binding.toolBar.inflateMenu(R.menu.font_select)
-        binding.toolBar.menu.applyTint(requireContext())
-        binding.toolBar.setOnMenuItemClickListener(this)
+        binding.composeHeader.consumeWindowInsets = false
+        binding.composeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.composeHeader.setContent {
+            LegadoComposeTheme {
+                OverflowOwnerHeader(
+                    title = getString(R.string.select_font),
+                    actions = fontHeaderActions(),
+                    onBack = { dismiss() },
+                    onAction = ::onHeaderAction,
+                    dialog = true,
+                    background = Color.Transparent,
+                )
+            }
+        }
         binding.recyclerView.layoutManager = LinearLayoutManager(context)
         binding.recyclerView.adapter = adapter
         loadInitialFontFiles()
@@ -112,8 +124,8 @@ class FontSelectDialog : BaseDialogFragment(R.layout.dialog_font_select),
         }
     }
 
-    override fun onMenuItemClick(item: MenuItem?): Boolean {
-        when (item?.itemId) {
+    private fun onHeaderAction(id: Int) {
+        when (id) {
             R.id.menu_default -> {
                 val requireContext = requireContext()
                 alert(titleResource = R.string.system_typeface) {
@@ -132,7 +144,6 @@ class FontSelectDialog : BaseDialogFragment(R.layout.dialog_font_select),
                 openFolder()
             }
         }
-        return true
     }
 
     private fun openFolder() {

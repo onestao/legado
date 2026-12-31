@@ -6,15 +6,11 @@
     android:background="@drawable/shape_card_view"
     android:orientation="vertical">
 
-    <androidx.appcompat.widget.Toolbar
-        android:id="@+id/tool_bar"
+    <androidx.compose.ui.platform.ComposeView
+        android:id="@+id/compose_header"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:elevation="5dp"
-        android:theme="?attr/actionBarStyle"
-        app:popupTheme="@style/AppTheme.PopupOverlay"
-        app:title="跳转确认"
-        app:titleTextAppearance="@style/ToolbarTitle" />
+        android:elevation="5dp" />
 
     <TextView
         android:id="@+id/message"

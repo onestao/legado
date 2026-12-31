@@ -3,14 +3,23 @@ package io.legado.app.ui.book.searchContent
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
 import android.widget.EditText
 import androidx.activity.viewModels
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.unit.dp
 import androidx.appcompat.widget.SearchView
 import androidx.core.view.allViews
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
+import io.legado.app.ui.widget.compose.setLegadoContent
+import io.legado.app.ui.widget.compose.RouteHeaderPlacement
+import io.legado.app.ui.widget.compose.RouteHeaderAction
+import io.legado.app.ui.widget.compose.RouteHeader
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.foundation.layout.consumeWindowInsets
 import io.legado.app.ui.book.BookSecondaryUiPolicy
 import io.legado.app.base.VMBaseActivity
 import io.legado.app.constant.AppLog
@@ -51,9 +60,10 @@ class SearchContentActivity :
     override val viewModel by viewModels<SearchContentViewModel>()
     private val adapter by lazy { SearchContentAdapter(this, this) }
     private val mLayoutManager by lazy { UpLinearLayoutManager(this) }
-    private val searchView: SearchView by lazy {
-        binding.titleBar.findViewById(R.id.search_view)
-    }
+    private val searchInput by lazy { OverflowRouteSearchInput(this) }
+    private val searchView: SearchView get() = searchInput.input
+    private var headerReplace by mutableStateOf(SearchContentViewModel.replaceEnabled)
+    private var headerRegex by mutableStateOf(SearchContentViewModel.regexReplace)
     private var durChapterIndex = 0
     private var searchJob: Job? = null
     private var initJob: Job? = null
@@ -70,6 +80,7 @@ class SearchContentActivity :
         val position = intent.getIntExtra("searchResultIndex", 0)
         val noSearchResult = searchResultList == null
         initSearchView(noSearchResult)
+        initRouteHeader()
         initRecyclerView()
         initView()
         val bookUrl = intent.getStringExtra("bookUrl") ?: return
@@ -79,29 +90,34 @@ class SearchContentActivity :
         }
     }
 
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.content_search, menu)
-        return super.onCompatCreateOptionsMenu(menu)
-    }
-
-    override fun onMenuOpened(featureId: Int, menu: Menu): Boolean {
-        menu.findItem(R.id.menu_enable_replace)?.isChecked = SearchContentViewModel.replaceEnabled
-        menu.findItem(R.id.menu_enable_regex)?.isChecked = SearchContentViewModel.regexReplace
-        return super.onMenuOpened(featureId, menu)
-    }
-
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
-            R.id.menu_enable_replace -> {
-                SearchContentViewModel.replaceEnabled = !SearchContentViewModel.replaceEnabled
-                item.isChecked = SearchContentViewModel.replaceEnabled
-            }
-            R.id.menu_enable_regex -> {
-                SearchContentViewModel.regexReplace = !SearchContentViewModel.regexReplace
-                item.isChecked = SearchContentViewModel.regexReplace
-            }
+    private fun initRouteHeader() {
+        binding.routeHeader.consumeWindowInsets = false
+        binding.routeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.routeHeader.setLegadoContent {
+            RouteHeader(
+                title = stringResource(R.string.search),
+                onBack = { supportFinishAfterTransition() },
+                titleContentOverride = { searchInput.Content(40.dp) },
+                onOverflowOpening = { refreshHeaderChecks() },
+                actions = listOf(
+                    RouteHeaderAction(id = R.id.menu_enable_replace, label = stringResource(R.string.replace), placement = RouteHeaderPlacement.NEVER, checked = headerReplace, onClick = { dispatchHeaderAction(R.id.menu_enable_replace) }),
+                    RouteHeaderAction(id = R.id.menu_enable_regex, label = stringResource(R.string.regex), placement = RouteHeaderPlacement.NEVER, checked = headerRegex, onClick = { dispatchHeaderAction(R.id.menu_enable_regex) }),
+                ),
+            )
         }
-        return super.onCompatOptionsItemSelected(item)
+    }
+
+    private fun refreshHeaderChecks() {
+        headerReplace = SearchContentViewModel.replaceEnabled
+        headerRegex = SearchContentViewModel.regexReplace
+    }
+
+    private fun dispatchHeaderAction(id: Int) {
+        when (id) {
+            R.id.menu_enable_replace -> SearchContentViewModel.replaceEnabled = !SearchContentViewModel.replaceEnabled
+            R.id.menu_enable_regex -> SearchContentViewModel.regexReplace = !SearchContentViewModel.regexReplace
+        }
+        refreshHeaderChecks()
     }
 
     private fun initSearchResultList(list: List<SearchResult>?, position: Int) {
@@ -117,10 +133,14 @@ class SearchContentActivity :
         searchView.applyTint(primaryTextColor)
         searchView.isSubmitButtonEnabled = true
         searchView.queryHint = getString(R.string.search)
-        if (requestFocus) searchView.isIconified = false
+        if (requestFocus) {
+            searchView.isIconified = false
+            searchInput.requestFocusOnAttach()
+        }
         searchView.setOnQueryTextListener(object : SearchView.OnQueryTextListener {
             override fun onQueryTextSubmit(query: String): Boolean {
                 startContentSearch(query.trim())
+                searchInput.cancelPendingFocus()
                 searchView.clearFocus()
                 return false
             }

@@ -9,8 +9,6 @@ import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.LayoutInflater
-import android.view.Menu
-import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
@@ -103,6 +101,9 @@ import io.legado.app.help.config.AppConfig
 import io.legado.app.ui.main.bookshelf.compose.BookshelfListRenderConfig
 import io.legado.app.ui.main.bookshelf.compose.rememberBookshelfListRenderConfig
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.config.installManagementRouteHeader
+import io.legado.app.ui.widget.compose.RouteHeader
+import io.legado.app.ui.widget.compose.RouteHeaderAction
 import io.legado.app.ui.widget.compose.LocalAppManagementMenuObserver
 import io.legado.app.ui.widget.compose.ComposeConfirmDialog
 import io.legado.app.ui.widget.compose.ComposeTextInputDialog
@@ -196,7 +197,6 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         navigation.activityOwner = activityOwner
         navigation.discardRequest = null
-        binding.titleBar.setNavigationOnClickListener { handleBackNavigation() }
         listBackCallback = onBackPressedDispatcher.addCallback(this, true) {
             if (usePlatformRootBack && screenModeState == DiscoverySuiteManageMode.List) {
                 // Child or opening modal owns its own Back. Do not finish the
@@ -221,9 +221,9 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
             }
         }
         syncListBackOwner()
+        initComposeHeader()
         initComposeContent()
         refreshConfig()
-        updateTitleBar()
     }
 
     override fun onResume() {
@@ -292,42 +292,52 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
         super.onDestroy()
     }
 
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        when (val mode = screenModeState) {
-            DiscoverySuiteManageMode.List -> {
-                menu.add(0, MENU_CREATE_SUITE, 0, R.string.discovery_suite_create).apply {
-                    setIcon(R.drawable.ic_add)
-                    setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-                }
+    private fun initComposeHeader() {
+        installManagementRouteHeader(binding.titleBar) {
+            val mode = screenModeState
+            val title = when (mode) {
+                DiscoverySuiteManageMode.List -> stringResource(R.string.discovery_suite_manage_title)
+                is DiscoverySuiteManageMode.Detail -> stringResource(R.string.discovery_suite_manage)
+                is DiscoverySuiteManageMode.WidgetEditor -> stringResource(
+                    if (mode.widgetId == null) R.string.discovery_suite_add_widget else R.string.edit
+                )
             }
-            is DiscoverySuiteManageMode.Detail -> {
-                if (configState.suites.any { it.id == mode.suiteId }) {
-                    menu.add(0, MENU_ADD_WIDGET, 0, R.string.discovery_suite_add_widget).apply {
-                        setIcon(R.drawable.ic_add)
-                        setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-                    }
-                }
-            }
-            is DiscoverySuiteManageMode.WidgetEditor -> Unit
+            RouteHeader(
+                title = title,
+                onBack = ::handleBackNavigation,
+                actions = when (mode) {
+                    DiscoverySuiteManageMode.List -> listOf(
+                        RouteHeaderAction(
+                            id = MENU_CREATE_SUITE,
+                            label = stringResource(R.string.discovery_suite_create),
+                            icon = painterResource(R.drawable.ic_add),
+                            onClick = {
+                                if (ownsActivity() && screenModeState == DiscoverySuiteManageMode.List) {
+                                    showCreateSuiteDialog()
+                                }
+                            },
+                        ),
+                    )
+                    is DiscoverySuiteManageMode.Detail -> listOf(
+                        RouteHeaderAction(
+                            id = MENU_ADD_WIDGET,
+                            label = stringResource(R.string.discovery_suite_add_widget),
+                            icon = painterResource(R.drawable.ic_add),
+                            visible = configState.suites.any { it.id == mode.suiteId },
+                            onClick = {
+                                // The exact suite and mode still own this action.
+                                if (ownsActivity() && screenModeState == mode) {
+                                    configState.suites.firstOrNull { it.id == mode.suiteId }?.let {
+                                        openWidgetEditor(it, null)
+                                    }
+                                }
+                            },
+                        ),
+                    )
+                    is DiscoverySuiteManageMode.WidgetEditor -> emptyList()
+                },
+            )
         }
-        return true
-    }
-
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
-            MENU_CREATE_SUITE -> {
-                if (screenModeState == DiscoverySuiteManageMode.List) showCreateSuiteDialog()
-                return true
-            }
-            MENU_ADD_WIDGET -> {
-                val mode = screenModeState as? DiscoverySuiteManageMode.Detail ?: return true
-                configState.suites.firstOrNull { it.id == mode.suiteId }?.let {
-                    openWidgetEditor(it, null)
-                }
-                return true
-            }
-        }
-        return super.onCompatOptionsItemSelected(item)
     }
 
     private fun initComposeContent() {
@@ -498,22 +508,6 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
 
     private fun setScreenMode(mode: DiscoverySuiteManageMode) {
         screenModeState = mode.validatedAgainst(configState)
-        updateTitleBar()
-        invalidateOptionsMenu()
-    }
-
-    private fun updateTitleBar() {
-        binding.titleBar.title = when (val mode = screenModeState) {
-            DiscoverySuiteManageMode.List -> getString(R.string.discovery_suite_manage_title)
-            is DiscoverySuiteManageMode.Detail -> getString(R.string.discovery_suite_manage)
-            is DiscoverySuiteManageMode.WidgetEditor -> {
-                if (mode.widgetId == null) {
-                    getString(R.string.discovery_suite_add_widget)
-                } else {
-                    getString(R.string.edit)
-                }
-            }
-        }
     }
 
     private fun refreshConfig() {
@@ -527,8 +521,6 @@ class DiscoverySuiteManageActivity : BaseActivity<ActivityThemeManageBinding>() 
         configState = config
         selectedSuiteIdState = selectedId
         screenModeState = screenModeState.validatedAgainst(config)
-        updateTitleBar()
-        invalidateOptionsMenu()
     }
 
     private fun loadSourceOptions() {

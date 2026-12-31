@@ -1,8 +1,14 @@
 package io.legado.app.ui.config
 
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
+import io.legado.app.ui.widget.compose.coverDetailHeaderActions
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import io.legado.app.ui.widget.compose.OverflowOwnerHeader
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.foundation.layout.consumeWindowInsets
 import android.view.ViewGroup
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
@@ -34,6 +40,7 @@ class CoverCollectionDetailActivity : BaseActivity<ActivityCoverCollectionDetail
     private var isNight = false
     private var collectionId: String? = null
     private var collection: CoverCollectionManager.Collection? = null
+    private var headerTitle by mutableStateOf<String?>(null)
     private val importImages = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         if (uris.isNullOrEmpty()) return@registerForActivityResult
         val current = collection ?: return@registerForActivityResult
@@ -58,19 +65,19 @@ class CoverCollectionDetailActivity : BaseActivity<ActivityCoverCollectionDetail
         }
         binding.recyclerView.layoutManager = GridLayoutManager(this, 3)
         binding.recyclerView.adapter = adapter
-        loadCollection()
-    }
-
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menu.add(R.string.cover_collection_import_images).apply {
-            setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+        binding.composeHeader.consumeWindowInsets = false
+        binding.composeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.composeHeader.setContent {
+            LegadoComposeTheme {
+                OverflowOwnerHeader(
+                    title = headerTitle ?: getString(R.string.cover_collection_manage),
+                    actions = coverDetailHeaderActions(),
+                    onBack = { supportFinishAfterTransition() },
+                    onAction = { importImages.launch("image/*") },
+                )
+            }
         }
-        return true
-    }
-
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        importImages.launch("image/*")
-        return true
+        loadCollection()
     }
 
     private fun loadCollection() {
@@ -83,7 +90,7 @@ class CoverCollectionDetailActivity : BaseActivity<ActivityCoverCollectionDetail
     private fun bindCollection() {
         val current = collection ?: return
         title = current.name
-        binding.titleBar.title = current.name
+        headerTitle = current.name
         adapter?.setItems(current.images)
     }
 

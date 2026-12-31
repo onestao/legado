@@ -6,14 +6,10 @@
     android:background="@color/background"
     android:orientation="vertical">
 
-    <androidx.appcompat.widget.Toolbar
-        android:id="@+id/tool_bar"
+    <androidx.compose.ui.platform.ComposeView
+        android:id="@+id/compose_header"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:theme="?attr/actionBarStyle"
-        app:title="code edit"
-        app:popupTheme="@style/AppTheme.PopupOverlay"
-        app:titleTextAppearance="@style/ToolbarTitle" />
+        android:layout_height="wrap_content" />
 
     <io.legado.app.ui.widget.code.CodeView
         android:id="@+id/code_view"

@@ -2,9 +2,21 @@ package io.legado.app.ui.book.source.debug
 
 import android.annotation.SuppressLint
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import io.legado.app.ui.ruleedit.EditorRouteHeader
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.doOnAttach
+import io.legado.app.ui.ruleedit.sourceDebugActions
 import androidx.activity.viewModels
 import androidx.appcompat.widget.SearchView
 import androidx.lifecycle.lifecycleScope
@@ -36,8 +48,13 @@ class BookSourceDebugActivity : VMBaseActivity<ActivitySourceDebugBinding, BookS
     override val viewModel by viewModels<BookSourceDebugModel>()
 
     private val adapter by lazy { BookSourceDebugAdapter(this) }
+    private var restoreSearchFocus = false
+    private var currentSearchHost: FrameLayout? = null
+    private var searchExpanded = false
     private val searchView: SearchView by lazy {
-        binding.titleBar.findViewById(R.id.search_view)
+        // Inflate the same actual native input; non-null layout parameters are
+        // required by RuleEditChrome before the Compose host is attached.
+        layoutInflater.inflate(R.layout.view_search, FrameLayout(this), false) as SearchView
     }
     private val qrCodeResult = registerForActivityResult(QrCodeResult()) {
         it?.let {
@@ -49,6 +66,7 @@ class BookSourceDebugActivity : VMBaseActivity<ActivitySourceDebugBinding, BookS
         initRecyclerView()
         initSearchView()
         RuleEditChrome.debug(binding.help,searchView,binding.recyclerView,binding.textMy,binding.textXt,binding.textFx,binding.textInfo,binding.textToc,binding.textContent)
+        initHeader()
         viewModel.init(intent.getStringExtra("key")) {
             initHelpView()
         }
@@ -62,6 +80,63 @@ class BookSourceDebugActivity : VMBaseActivity<ActivitySourceDebugBinding, BookS
         }
     }
 
+    private fun initHeader() {
+        binding.composeHeader.consumeWindowInsets = false
+        binding.composeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.composeHeader.setContent {
+            LegadoComposeTheme {
+                EditorRouteHeader(
+                    title = getString(R.string.debug_source),
+                    actions = sourceDebugActions(),
+                    onBack = { supportFinishAfterTransition() },
+                    onAction = ::onHeaderAction,
+                    titleContent = {
+                        AndroidView(
+                            factory = { createSearchInputHost() },
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(48.dp),
+                            onReset = null,
+                            onRelease = ::releaseSearchInputHost,
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    private fun releaseSearchInputHost(host: FrameLayout) {
+        if (currentSearchHost === host && searchView.parent === host) {
+            restoreSearchFocus = searchView.hasFocus() || restoreSearchFocus
+            currentSearchHost = null
+            host.removeView(searchView)
+        }
+    }
+
+    private fun createSearchInputHost(): FrameLayout {
+        val input = searchView
+        currentSearchHost?.let(::releaseSearchInputHost)
+        return FrameLayout(this).apply {
+            currentSearchHost = this
+            addView(input, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT))
+            input.doOnAttach {
+                if (currentSearchHost !== this || input.parent !== this) return@doOnAttach
+                if (!searchExpanded) {
+                    searchExpanded = true
+                    input.onActionViewExpanded()
+                }
+                if (restoreSearchFocus) input.post {
+                    // Old holder callbacks cannot restore focus onto a new owner.
+                    if (currentSearchHost === this && input.parent === this && input.isAttachedToWindow) {
+                        restoreSearchFocus = false
+                        val field = input.findViewById<View>(androidx.appcompat.R.id.search_src_text)
+                        field?.requestFocus()
+                        openOrCloseHelp(input.hasFocus())
+                    }
+                }
+            }
+        }
+    }
+
     private fun initRecyclerView() {
         binding.recyclerView.setEdgeEffectColor(primaryColor)
         binding.recyclerView.adapter = adapter
@@ -70,7 +145,6 @@ class BookSourceDebugActivity : VMBaseActivity<ActivitySourceDebugBinding, BookS
     }
 
     private fun initSearchView() {
-        searchView.onActionViewExpanded()
         searchView.isSubmitButtonEnabled = true
         searchView.queryHint = getString(R.string.search_book_key)
         searchView.setOnQueryTextListener(object : SearchView.OnQueryTextListener {
@@ -86,7 +160,9 @@ class BookSourceDebugActivity : VMBaseActivity<ActivitySourceDebugBinding, BookS
             }
         })
         searchView.setOnQueryTextFocusChangeListener { _, hasFocus ->
-            openOrCloseHelp(hasFocus)
+            // Reparenting on an actual narrow/wide route layout transition
+            // must not toggle the help overlay as if the user left the field.
+            if (currentSearchHost != null && !restoreSearchFocus) openOrCloseHelp(hasFocus)
         }
         openOrCloseHelp(true)
     }
@@ -176,14 +252,8 @@ class BookSourceDebugActivity : VMBaseActivity<ActivitySourceDebugBinding, BookS
         })
     }
 
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.book_source_debug, menu)
-        menu.findItem(R.id.menu_scan)?.setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
-        return super.onCompatCreateOptionsMenu(menu)
-    }
-
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
+    private fun onHeaderAction(id: Int) {
+        when (id) {
             R.id.menu_scan -> qrCodeResult.launch()
             R.id.menu_search_src -> showDialogFragment(TextDialog("html", viewModel.searchSrc))
             R.id.menu_book_src -> showDialogFragment(TextDialog("html", viewModel.bookSrc))
@@ -198,7 +268,6 @@ class BookSourceDebugActivity : VMBaseActivity<ActivitySourceDebugBinding, BookS
 
             R.id.menu_help -> showHelp("debugHelp")
         }
-        return super.onCompatOptionsItemSelected(item)
     }
 
 }

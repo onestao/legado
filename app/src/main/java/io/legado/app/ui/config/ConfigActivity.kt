@@ -10,6 +10,7 @@ import android.widget.LinearLayout
 import androidx.activity.viewModels
 import androidx.appcompat.widget.Toolbar
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -38,6 +39,9 @@ import io.legado.app.help.config.ThemeModeTransitionGate
 import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.rememberUiDesignSettings
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.widget.compose.RouteHeader
+import io.legado.app.ui.widget.compose.RouteHeaderAction
+import io.legado.app.ui.widget.compose.RouteHeaderPlacement
 import io.legado.app.ui.config.compose.readableSettingColor
 import top.yukonga.miuix.kmp.basic.SmallTopAppBar as MiuixSmallTopAppBar
 import top.yukonga.miuix.kmp.basic.TopAppBar as MiuixLargeTopAppBar
@@ -59,10 +63,18 @@ import io.legado.app.utils.startActivity
 import io.legado.app.utils.setOnApplyWindowInsetsListenerCompat
 import androidx.viewbinding.ViewBinding
 
-internal fun configMenuHostWidthDp(tag: String?): Int = when (tag) {
-    ConfigTag.BACKUP_CONFIG -> 128
-    else -> 0
-}
+/** Native overlay was reserved only for Backup's former MenuProvider.
+ * The actual Backup Compose owner now measures its own action slots. */
+internal fun configMenuHostWidthDp(@Suppress("UNUSED_PARAMETER") tag: String?): Int = 0
+
+internal fun configUsesBackupComposeHeader(tag: String?): Boolean = tag == ConfigTag.BACKUP_CONFIG
+
+internal data class BackupHeaderActionSpec(val id: Int, val labelRes: Int, val iconRes: Int? = null)
+internal fun configBackupHeaderActions(tag: String?): List<BackupHeaderActionSpec> =
+    if (configUsesBackupComposeHeader(tag)) listOf(
+        BackupHeaderActionSpec(R.id.menu_help, R.string.help, R.drawable.ic_help),
+        BackupHeaderActionSpec(R.id.menu_log, R.string.log),
+    ) else emptyList()
 
 class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
     // Quiet page exits are owned by Android; window/modal and selection callbacks
@@ -71,6 +83,10 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
 
     private lateinit var titleComposeView: ComposeView
     private lateinit var menuToolbar: Toolbar
+    private lateinit var topBarHost: FrameLayout
+    private var nativeToolbarInstalled = false
+    private var headerTag by mutableStateOf<String?>(null)
+    private var backupHeaderOwner by mutableStateOf<BackupConfigFragment?>(null)
     private var titleText by mutableStateOf("")
     private var menuWidthDp by mutableStateOf(0)
     private var legacyHeaderInstalled = false
@@ -79,7 +95,7 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
     override val binding: ViewBinding by lazy {
         titleText = getString(R.string.setting)
         menuWidthDp = configMenuHostWidthDp(intent.getStringExtra("configTag"))
-        titleComposeView = ComposeView(this).apply { id = R.id.settings_fullpage_header_compose }
+        titleComposeView = ComposeView(this).apply { id = R.id.settings_fullpage_header_compose; consumeWindowInsets = false }
         menuToolbar = Toolbar(this).apply {
             title = ""
             subtitle = ""
@@ -89,7 +105,7 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
             contentInsetEndWithActions = 0
             visibility = if (menuWidthDp > 0) View.VISIBLE else View.GONE
         }
-        val topBarHost = FrameLayout(this).apply {
+        topBarHost = FrameLayout(this).apply {
             addView(
                 titleComposeView,
                 FrameLayoutParams(
@@ -97,14 +113,11 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 )
             )
-            addView(
-                menuToolbar,
-                FrameLayoutParams(
-                    menuWidthDp.dpToPx(),
-                    56.dpToPx(),
-                    Gravity.END or Gravity.BOTTOM
-                )
-            )
+            // A direct Backup route never attaches a dormant native toolbar.
+            // Other routes keep the previous shared host, even when GONE.
+            if (!configUsesBackupComposeHeader(intent.getStringExtra("configTag"))) {
+                addView(menuToolbar, nativeToolbarParams())
+            }
             setOnApplyWindowInsetsListenerCompat { _, windowInsets ->
                 val top = windowInsets.getInsets(WindowInsetsCompat.Type.statusBars()).top
                 (menuToolbar.layoutParams as? FrameLayoutParams)?.let { params ->
@@ -155,9 +168,6 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
             finish()
             return
         }
-        setSupportActionBar(menuToolbar)
-        supportActionBar?.setDisplayShowTitleEnabled(false)
-        supportActionBar?.setDisplayHomeAsUpEnabled(false)
         val configTag = AppearanceSettingsRoutes.resolveConfigTag(
             intent.getStringExtra("configTag"), intent.getStringExtra("targetKey")
         )
@@ -203,7 +213,49 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
         titleText = title?.toString().orEmpty()
     }
 
+    private fun nativeToolbarParams() = FrameLayoutParams(
+        menuWidthDp.dpToPx(), 56.dpToPx(), Gravity.END or Gravity.BOTTOM
+    )
+
+    private fun updateNativeMenuHost(configTag: String) {
+        menuWidthDp = configMenuHostWidthDp(configTag)
+        if (configUsesBackupComposeHeader(configTag)) {
+            if (nativeToolbarInstalled) {
+                setSupportActionBar(null)
+                nativeToolbarInstalled = false
+            }
+            if (menuToolbar.parent === topBarHost) topBarHost.removeView(menuToolbar)
+            return
+        }
+        if (menuToolbar.parent == null) topBarHost.addView(menuToolbar, nativeToolbarParams())
+        if (!nativeToolbarInstalled) {
+            setSupportActionBar(menuToolbar)
+            nativeToolbarInstalled = true
+            supportActionBar?.setDisplayShowTitleEnabled(false)
+            supportActionBar?.setDisplayHomeAsUpEnabled(false)
+        }
+        menuToolbar.visibility = if (menuWidthDp > 0) View.VISIBLE else View.GONE
+        menuToolbar.layoutParams = menuToolbar.layoutParams.apply { width = menuWidthDp.dpToPx() }
+    }
+
+    internal fun bindBackupHeaderOwner(owner: BackupConfigFragment) {
+        if (configUsesBackupComposeHeader(intent.getStringExtra("configTag"))) backupHeaderOwner = owner
+    }
+
+    internal fun unbindBackupHeaderOwner(owner: BackupConfigFragment) {
+        if (backupHeaderOwner === owner) backupHeaderOwner = null
+    }
+
+    private fun dispatchBackupHeaderAction(id: Int, expected: BackupConfigFragment) {
+        if (isFinishing || isDestroyed || !configUsesBackupComposeHeader(intent.getStringExtra("configTag")) ||
+            backupHeaderOwner !== expected ||
+            supportFragmentManager.findFragmentById(R.id.configFrameLayout) !== expected) return
+        expected.dispatchBackupHeaderAction(id)
+    }
+
     private fun updateConfigHeader(configTag: String) {
+        headerTag = configTag
+        if (!configUsesBackupComposeHeader(configTag)) backupHeaderOwner = null
         if (configTag == ConfigTag.THEME_CONFIG) {
             // Real appearance entries own complete headers; no second visible theme root.
             titleComposeView.visibility = View.GONE
@@ -217,7 +269,28 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
                 legacyHeaderInstalled = true
                 titleComposeView.setContent {
                     LegadoComposeTheme {
-                        ConfigTopBar(title = titleText, menuWidthDp = menuWidthDp,
+                        if (configUsesBackupComposeHeader(headerTag)) {
+                            val palette = rememberAppSettingPalette()
+                            val surface = palette.page.copy(alpha = 1f)
+                            val foreground = readableSettingColor(palette.primaryText, surface)
+                            val owner = backupHeaderOwner
+                            RouteHeader(
+                                title = titleText,
+                                foregroundOverride = foreground,
+                                backgroundOverride = surface,
+                                onBack = ::supportFinishAfterTransition,
+                                actions = configBackupHeaderActions(headerTag).map { spec ->
+                                    RouteHeaderAction(
+                                        id = spec.id, label = stringResource(spec.labelRes),
+                                        icon = spec.iconRes?.let { painterResource(it) },
+                                        placement = if (spec.iconRes == null) RouteHeaderPlacement.NEVER
+                                            else RouteHeaderPlacement.ALWAYS,
+                                        visible = owner != null,
+                                        onClick = { owner?.let { dispatchBackupHeaderAction(spec.id, it) } },
+                                    )
+                                },
+                            )
+                        } else ConfigTopBar(title = titleText, menuWidthDp = menuWidthDp,
                             appearance = titleText == getString(R.string.appearance_settings),
                             onBack = ::supportFinishAfterTransition)
                     }
@@ -228,10 +301,8 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
 
     fun <T : Fragment> replaceFragment(configTag: String, fragmentClass: Class<T>) {
         intent.putExtra("configTag", configTag)
+        updateNativeMenuHost(configTag)
         updateConfigHeader(configTag)
-        menuWidthDp = configMenuHostWidthDp(configTag)
-        menuToolbar.visibility = if (menuWidthDp > 0) View.VISIBLE else View.GONE
-        menuToolbar.layoutParams = menuToolbar.layoutParams.apply { width = menuWidthDp.dpToPx() }
         val configFragment = supportFragmentManager.findFragmentByTag(configTag)
             ?: fragmentClass.newInstance()
         supportFragmentManager.beginTransaction()
@@ -255,7 +326,7 @@ class ConfigActivity : VMBaseActivity<ViewBinding, ConfigViewModel>() {
             if (!shouldHandleThemeRecreateEvent(event)) return@observeEvent
             if (ThemeModeTransitionGate.canHotApply(event, renderedEInkMode, AppConfig.isEInkMode)) {
                 applyCommittedModeTheme()
-                menuToolbar.menu.applyTint(this)
+                if (nativeToolbarInstalled) menuToolbar.menu.applyTint(this)
             } else {
                 // Same-mode package/restore or explicit legacy UI change.
                 recreate()

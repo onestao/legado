@@ -3,13 +3,16 @@ package io.legado.app.ui.book.read.config
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import io.legado.app.ui.ruleedit.EditorRouteHeader
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import android.view.View
 import android.widget.EditText
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
+import io.legado.app.ui.ruleedit.customButtonEditorActions
 import io.legado.app.base.BaseActivity
 import io.legado.app.constant.EventBus
 import io.legado.app.data.appDb
@@ -47,6 +50,18 @@ class ReadMenuCustomButtonEditActivity : BaseActivity<ActivityParagraphRuleEditB
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         initView()
+        binding.composeHeader.consumeWindowInsets = false
+        binding.composeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.composeHeader.setContent {
+            LegadoComposeTheme {
+                EditorRouteHeader(
+                    title = getString(R.string.read_menu_custom_button_edit),
+                    actions = customButtonEditorActions(),
+                    onBack = { supportFinishAfterTransition() },
+                    onAction = ::onHeaderAction,
+                )
+            }
+        }
         val id = intent.getLongExtra("id", 0L)
         lifecycleScope.launch {
             button = withContext(Dispatchers.IO) {
@@ -56,25 +71,17 @@ class ReadMenuCustomButtonEditActivity : BaseActivity<ActivityParagraphRuleEditB
         }
     }
 
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.paragraph_rule_edit, menu)
-        menu.findItem(R.id.menu_debug_rule)?.isVisible = false
-        return super.onCompatCreateOptionsMenu(menu)
-    }
-
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
+    private fun onHeaderAction(id: Int) {
+        when (id) {
             R.id.menu_fullscreen_edit -> onFullEditClicked()
             R.id.menu_save -> save()
             R.id.menu_copy_rule -> sendToClip(GSON.toJson(getButton()))
             R.id.menu_paste_rule -> pasteButton()
             R.id.menu_help -> showHelp("readMenuCustomButtonHelp")
         }
-        return true
     }
 
     private fun initView() = binding.run {
-        titleBar.title = getString(R.string.read_menu_custom_button_edit)
         tilScript.hint = getString(R.string.read_menu_button_script)
         listOf(etLoginUrl, etLoginUi, etScript, etJsLib).forEach { codeView ->
             codeView.addJsPattern()

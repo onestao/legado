@@ -129,6 +129,8 @@ internal fun RouteHeader(
     onTitleClick: (() -> Unit)? = null,
     titleContentOverride: @Composable (() -> Unit)? = null,
     showOverflowIcons: Boolean = true,
+    showBack: Boolean = true,
+    includeStatusBarInsets: Boolean = true,
 ) {
     val context = LocalContext.current
     val anchorHost = LocalView.current
@@ -147,7 +149,10 @@ internal fun RouteHeader(
     val backLabel = stringResource(R.string.go_back)
     val overflowLabel = stringResource(R.string.more_menu)
 
-    Column(modifier.fillMaxWidth().then(shadowModifier).background(background).windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))) {
+    val statusInsets = if (includeStatusBarInsets)
+        Modifier.windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top)) else Modifier
+    val backWidth = if (showBack) 48.dp else 0.dp
+    Column(modifier.fillMaxWidth().then(shadowModifier).background(background).then(statusInsets)) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             // Real visible constraint, not screenWidthDp: the parent has already
             // subtracted cutout/side/IME insets. Preserve title area and 48dp
@@ -162,7 +167,7 @@ internal fun RouteHeader(
                     (textMeasurer.measure(AnnotatedString(action.label), style = actionStyle,
                         maxLines = 1, softWrap = false).size.width + textPadPx).coerceAtLeast(iconPx)
             }
-            val available = with(density) { (maxWidth - 48.dp - 72.dp).roundToPx() }
+            val available = with(density) { (maxWidth - backWidth - 72.dp).roundToPx() }
             val layout = routeHeaderMeasuredLayout(actions.mapIndexed { index, action ->
                 RouteHeaderMeasure(action.placement, widths[index], action.visible)
             }, available, iconPx)
@@ -409,12 +414,12 @@ internal fun RouteHeader(
             val actionWidth = with(density) {
                 (layout.inline.sumOf { widths[it] } + if (layout.overflow.isEmpty()) 0 else iconPx).toDp()
             }
-            if (maxWidth < 48.dp + actionWidth) {
+            if (maxWidth < backWidth + actionWidth) {
                 // Pathologically narrow multi-window fallback: never squeeze
                 // mandatory icon targets. Scroll only the action row if needed.
                 Column(Modifier.fillMaxWidth()) {
                     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
-                        RouteHeaderIcon(backLabel, painterResource(R.drawable.ic_arrow_back), iconColors, onClick = backAction)
+                        if (showBack) RouteHeaderIcon(backLabel, painterResource(R.drawable.ic_arrow_back), iconColors, onClick = backAction)
                         Box(Modifier.weight(1f).then(titleInteraction), contentAlignment = Alignment.CenterStart) { titleContent() }
                     }
                     Row(
@@ -424,7 +429,7 @@ internal fun RouteHeader(
                 }
             } else {
                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
-                    RouteHeaderIcon(backLabel, painterResource(R.drawable.ic_arrow_back), iconColors, onClick = backAction)
+                    if (showBack) RouteHeaderIcon(backLabel, painterResource(R.drawable.ic_arrow_back), iconColors, onClick = backAction)
                     Box(Modifier.weight(1f).then(titleInteraction), contentAlignment = Alignment.CenterStart) { titleContent() }
                     actionContent()
                 }

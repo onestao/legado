@@ -4,11 +4,14 @@ import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import io.legado.app.ui.widget.compose.readerAssetHeaderActions
+import io.legado.app.ui.widget.compose.OverflowOwnerHeader
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.foundation.layout.consumeWindowInsets
 import android.text.InputFilter
 import android.text.format.Formatter
 import android.view.LayoutInflater
-import android.view.Menu
-import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
@@ -99,11 +102,6 @@ class ReaderAssetManageActivity : BaseActivity<ActivityReaderAssetManageBinding>
             navigation.add(FileDoc(name, true, 0L, 0L, uri.toUri()))
         }
         binding.run {
-            titleBar.title = getString(when (pickKind) {
-                "font" -> R.string.reader_assets_font_select
-                "image" -> R.string.reader_assets_image_select
-                else -> R.string.reader_assets_title
-            })
             searchView.maxWidth = Int.MAX_VALUE
             searchView.findViewById<TextView>(androidx.appcompat.R.id.search_src_text).filters = arrayOf(InputFilter.LengthFilter(256))
             searchView.setQuery(query, false)
@@ -137,29 +135,35 @@ class ReaderAssetManageActivity : BaseActivity<ActivityReaderAssetManageBinding>
             (recyclerView.itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
             root.applyUiBodyTypefaceDeep(this@ReaderAssetManageActivity.uiTypeface())
         }
+        binding.composeHeader.consumeWindowInsets = false
+        binding.composeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.composeHeader.setContent {
+            LegadoComposeTheme {
+                OverflowOwnerHeader(
+                    title = getString(when (pickKind) {
+                        "font" -> R.string.reader_assets_font_select
+                        "image" -> R.string.reader_assets_image_select
+                        else -> R.string.reader_assets_title
+                    }),
+                    actions = readerAssetHeaderActions(),
+                    onBack = { supportFinishAfterTransition() },
+                    onAction = ::onHeaderAction,
+                )
+            }
+        }
         onBackPressedDispatcher.addCallback(this) { if (navigation.isNotEmpty() && !busy) up() else finish() }
         render()
     }
 
     override fun onResume() { super.onResume(); if (!busy) reload() }
 
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menu.add(0, 10, 0, R.string.reader_assets_import_folder)
-        menu.add(0, 11, 1, "刷新")
-        menu.add(0, 12, 2, R.string.help)
-        return super.onCompatCreateOptionsMenu(menu)
-    }
-
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
-            android.R.id.home -> { if (navigation.isNotEmpty() && !busy) up() else finish() }
+    private fun onHeaderAction(id: Int) {
+        when (id) {
             10 -> importFolder()
             11 -> if (!busy) reload()
             12 -> showComposeConfirmDialog(getString(R.string.reader_assets_title), getString(R.string.reader_assets_hint) + "\n\n" +
                 getString(R.string.reader_assets_supported), showNegative = false, onPositive = {})
-            else -> return super.onCompatOptionsItemSelected(item)
         }
-        return true
     }
 
     private fun pickFile() {

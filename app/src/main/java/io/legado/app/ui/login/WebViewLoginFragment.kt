@@ -5,8 +5,6 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.SslErrorHandler
@@ -16,6 +14,13 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.fragment.app.activityViewModels
 import io.legado.app.R
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import io.legado.app.ui.widget.compose.RouteHeader
+import io.legado.app.ui.widget.compose.RouteHeaderAction
+import io.legado.app.ui.widget.compose.setLegadoContent
 import io.legado.app.base.BaseFragment
 import io.legado.app.constant.AppConst
 import io.legado.app.data.entities.BaseSource
@@ -42,28 +47,30 @@ class WebViewLoginFragment : BaseFragment(R.layout.fragment_web_view_login) {
     private var checking = false
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
-        setSupportToolbar(binding.titleBar.toolbar)
-        viewModel.source?.let {
-            binding.titleBar.title = getString(R.string.login_source, it.getTag())
-            initWebView(it)
+        binding.composeHeader.consumeWindowInsets = false
+        binding.composeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        val source = viewModel.source
+        binding.composeHeader.setLegadoContent {
+            RouteHeader(
+                title = source?.let { getString(R.string.login_source, it.getTag()) }
+                    ?: stringResource(R.string.login),
+                // The original nested TitleBar never attached to Activity ActionBar;
+                // it had no visible navigation action. System Back remains native.
+                onBack = {},
+                showBack = false,
+                forceOpaque = true,
+                actions = listOf(RouteHeaderAction(id = R.id.menu_ok, label = stringResource(R.string.ok),
+                    icon = painterResource(R.drawable.ic_check), onClick = ::confirmWebLogin)),
+            )
         }
+        source?.let(::initWebView)
     }
 
-    override fun onCompatCreateOptionsMenu(menu: Menu) {
-        menuInflater.inflate(R.menu.source_webview_login, menu)
-    }
-
-    override fun onCompatOptionsItemSelected(item: MenuItem) {
-        when (item.itemId) {
-            R.id.menu_ok -> {
-                if (!checking) {
-                    checking = true
-                    binding.titleBar.snackbar(R.string.check_host_cookie)
-                    viewModel.source?.let {
-                        loadUrl(it)
-                    }
-                }
-            }
+    private fun confirmWebLogin() {
+        if (!checking) {
+            checking = true
+            binding.composeHeader.snackbar(R.string.check_host_cookie)
+            viewModel.source?.let { loadUrl(it) }
         }
     }
 

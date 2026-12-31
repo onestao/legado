@@ -163,7 +163,11 @@ class MenuPackageImportStagingTest {
                 throw expected
             } }
             fail()
-        } catch (e: IllegalStateException) { assertSame(expected, e) }
+        } catch (e: IllegalStateException) {
+            // Coroutine debug stacktrace recovery may copy this exception,
+            // but the original domain failure must still be the actual cause.
+            assertTrue("importer failure identity or recovered original cause", e === expected || e.cause === expected)
+        }
     }
 
     @Test fun cancelDuringCopyClosesSourceDoesNotCallImporterAndCleans() = withRoot { root ->

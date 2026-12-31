@@ -1,10 +1,33 @@
 package io.legado.app.ui.book.changecover
 
 import android.os.Bundle
-import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
-import androidx.appcompat.widget.Toolbar
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.Lifecycle.State.STARTED
 import androidx.lifecycle.lifecycleScope
@@ -13,7 +36,11 @@ import io.legado.app.R
 import io.legado.app.base.BaseDialogFragment
 import io.legado.app.databinding.DialogChangeCoverBinding
 import io.legado.app.lib.theme.primaryColor
-import io.legado.app.utils.applyTint
+import io.legado.app.lib.theme.titleTextColor
+import io.legado.app.ui.widget.compose.menuicon.MenuIcon
+import io.legado.app.ui.widget.compose.menuicon.MenuIconColors
+import io.legado.app.ui.widget.compose.menuicon.MenuIconView
+import io.legado.app.ui.widget.compose.setLegadoContent
 import io.legado.app.utils.setLayout
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 import kotlinx.coroutines.delay
@@ -25,7 +52,6 @@ import kotlinx.coroutines.launch
  * 换封面
  */
 class ChangeCoverDialog() : BaseDialogFragment(R.layout.dialog_change_cover),
-    Toolbar.OnMenuItemClickListener,
     CoverAdapter.CallBack {
 
     constructor(name: String, author: String) : this() {
@@ -40,8 +66,7 @@ class ChangeCoverDialog() : BaseDialogFragment(R.layout.dialog_change_cover),
     private val viewModel: ChangeCoverViewModel by viewModels()
     private val adapter by lazy { CoverAdapter(requireContext(), this) }
 
-    private val startStopMenuItem: MenuItem?
-        get() = binding.toolBar.menu.findItem(R.id.menu_start_stop)
+    private var searchHeaderAction by mutableStateOf(CoverSearchHeaderAction.Initial)
 
     override fun onStart() {
         super.onStart()
@@ -49,18 +74,65 @@ class ChangeCoverDialog() : BaseDialogFragment(R.layout.dialog_change_cover),
     }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
-        binding.toolBar.setBackgroundColor(primaryColor)
-        binding.toolBar.setTitle(R.string.change_cover_source)
         viewModel.initData(arguments)
-        initMenu()
+        searchHeaderAction = CoverSearchHeaderAction.Initial
+        initHeader()
         initView()
         initData()
     }
 
-    private fun initMenu() {
-        binding.toolBar.inflateMenu(R.menu.change_cover)
-        binding.toolBar.menu.applyTint(requireContext())
-        binding.toolBar.setOnMenuItemClickListener(this)
+    private fun initHeader() {
+        val owner = viewLifecycleOwner
+        val foreground = Color(requireContext().titleTextColor)
+        val background = Color(primaryColor)
+        binding.composeHeader.apply {
+            consumeWindowInsets = false
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setLegadoContent {
+                // Full-screen dialog: the existing window owns Back/cancel and
+                // insets. There was only one inline toolbar action, not an overflow.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .shadow(5.dp)
+                        .background(background)
+                        .heightIn(min = 56.dp)
+                        .padding(start = 16.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.change_cover_source),
+                        modifier = Modifier.weight(1f),
+                        color = foreground,
+                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val (labelRes, iconRes) = when (searchHeaderAction) {
+                        CoverSearchHeaderAction.Initial -> R.string.stop to R.drawable.ic_refresh_white_24dp
+                        CoverSearchHeaderAction.Stop -> R.string.stop to R.drawable.ic_stop_black_24dp
+                        CoverSearchHeaderAction.Refresh -> R.string.refresh to R.drawable.ic_refresh_black_24dp
+                        CoverSearchHeaderAction.Resume -> R.string.resume to R.drawable.ic_play_outline_24dp
+                    }
+                    val label = stringResource(labelRes)
+                    IconButton(
+                        modifier = Modifier.size(48.dp).semantics {
+                            contentDescription = label
+                        },
+                        onClick = {
+                            if (owner.lifecycle.currentState.isAtLeast(STARTED)) {
+                                viewModel.startOrStopSearch()
+                            }
+                        },
+                    ) {
+                        MenuIconView(
+                            icon = MenuIcon.Painted(painterResource(iconRes)),
+                            colors = MenuIconColors(foreground, foreground),
+                        )
+                    }
+                }
+            }
+        }
     }
 
     private fun initView() {
@@ -82,36 +154,8 @@ class ChangeCoverDialog() : BaseDialogFragment(R.layout.dialog_change_cover),
         super.observeLiveBus()
         viewModel.searchStateData.observe(viewLifecycleOwner) {
             binding.refreshProgressBar.isAutoLoading = it == 1
-            when (it) {
-                1 -> {
-                    startStopMenuItem?.let { item ->
-                        item.setIcon(R.drawable.ic_stop_black_24dp)
-                        item.setTitle(R.string.stop)
-                    }
-                }
-                0 -> {
-                    startStopMenuItem?.let { item ->
-                        item.setIcon(R.drawable.ic_refresh_black_24dp)
-                        item.setTitle(R.string.refresh)
-                    }
-                }
-                2 -> {
-                    startStopMenuItem?.let { item ->
-                        item.setIcon(R.drawable.ic_play_outline_24dp)
-                        item.setTitle(R.string.resume)
-                    }
-                }
-            }
-            binding.toolBar.menu.applyTint(requireContext())
+            searchHeaderAction = coverSearchHeaderAction(it, searchHeaderAction)
         }
-
-    }
-
-    override fun onMenuItemClick(item: MenuItem?): Boolean {
-        when (item?.itemId) {
-            R.id.menu_start_stop -> viewModel.startOrStopSearch()
-        }
-        return false
     }
 
     override fun changeTo(coverUrl: String) {

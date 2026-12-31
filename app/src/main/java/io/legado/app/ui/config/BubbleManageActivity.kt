@@ -5,11 +5,13 @@ import android.app.Activity.RESULT_OK
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
 import android.view.ViewGroup
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import io.legado.app.ui.widget.compose.RouteHeader
+import io.legado.app.ui.widget.compose.RouteHeaderAction
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.lifecycleScope
@@ -67,7 +69,7 @@ class BubbleManageActivity : BaseActivity<ActivityThemeManageBinding>(),
     private val activeDirNameState = mutableStateOf(BubblePackageManager.activeDirName())
     private val forceSoftwareBubbleState = mutableStateOf(AppConfig.forceSoftwareParagraphBubble)
     private var cloudContainerId: String? = null
-    private var containerMenuItem: MenuItem? = null
+    private val containerMenuTitle = mutableStateOf<String?>(null)
     private var editingConfig: BubblePackageManager.Config? = null
     private var editingEntry: BubblePackageManager.Entry? = null
     private var svgCursorPosition: Int = 0
@@ -119,15 +121,16 @@ class BubbleManageActivity : BaseActivity<ActivityThemeManageBinding>(),
         }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
-        initComposeContent()
         updateContainerMenu()
+        initComposeHeader()
+        initComposeContent()
         loadPackages()
         observeWebDavTasks()
     }
 
     override fun onResume() {
         super.onResume()
-        invalidateOptionsMenu()
+        updateContainerMenu()
     }
 
     private fun initComposeContent() {
@@ -161,30 +164,31 @@ class BubbleManageActivity : BaseActivity<ActivityThemeManageBinding>(),
         container.addView(cv, index)
     }
 
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        containerMenuItem = menu.add(0, MENU_CONTAINER, 0, R.string.s3_bucket).apply {
-            setIcon(R.drawable.ic_outline_cloud_24)
-            setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-        }
-        menu.add(0, MENU_HELP, 1, R.string.help).apply {
-            setIcon(R.drawable.ic_help)
-            setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-        }
-        updateContainerMenu()
-        return true
-    }
-
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        return when (item.itemId) {
-            MENU_CONTAINER -> {
-                showContainerSelector()
-                true
-            }
-            MENU_HELP -> {
-                showBubbleHelp()
-                true
-            }
-            else -> super.onCompatOptionsItemSelected(item)
+    private fun initComposeHeader() {
+        installManagementRouteHeader(binding.titleBar) {
+            RouteHeader(
+                // Shared XML's existing title is retained, not inferred from route name.
+                title = stringResource(R.string.theme_manage_title),
+                onBack = { supportFinishAfterTransition() },
+                actions = listOf(
+                    RouteHeaderAction(
+                        id = MENU_CONTAINER,
+                        label = containerMenuTitle.value ?: stringResource(R.string.s3_bucket),
+                        icon = painterResource(R.drawable.ic_outline_cloud_24),
+                        visible = containerMenuTitle.value != null,
+                        onClick = {
+                            updateContainerMenu()
+                            if (containerMenuTitle.value != null) showContainerSelector()
+                        },
+                    ),
+                    RouteHeaderAction(
+                        id = MENU_HELP,
+                        label = stringResource(R.string.help),
+                        icon = painterResource(R.drawable.ic_help),
+                        onClick = ::showBubbleHelp,
+                    ),
+                ),
+            )
         }
     }
 
@@ -192,15 +196,12 @@ class BubbleManageActivity : BaseActivity<ActivityThemeManageBinding>(),
         val containers = AppCloudStorage.listContainers().filter { it.enabled }
         if (AppCloudStorage.type != CloudStorageType.S3) {
             cloudContainerId = containers.firstOrNull()?.id
-            val item = containerMenuItem ?: return
-            item.isVisible = false
+            containerMenuTitle.value = null
             return
         }
         cloudContainerId =
             AppCloudStorage.selectedContainer(CLOUD_SCOPE)?.id ?: containers.firstOrNull()?.id
-        val item = containerMenuItem ?: return
-        item.isVisible = true
-        item.title = containers.firstOrNull { it.id == cloudContainerId }
+        containerMenuTitle.value = containers.firstOrNull { it.id == cloudContainerId }
             ?.let(AppCloudStorage::containerDisplayLabel)
             ?: getString(R.string.s3_bucket)
     }
@@ -210,6 +211,8 @@ class BubbleManageActivity : BaseActivity<ActivityThemeManageBinding>(),
             val containers = withContext(Dispatchers.IO) {
                 AppCloudStorage.listContainers().filter { it.enabled }
             }
+            if (isFinishing || isDestroyed || AppCloudStorage.type != CloudStorageType.S3 ||
+                containerMenuTitle.value == null) return@launch
             if (containers.isEmpty()) {
                 toastOnUi(R.string.cloud_storage_config_required)
                 return@launch
@@ -224,8 +227,13 @@ class BubbleManageActivity : BaseActivity<ActivityThemeManageBinding>(),
                     selectedIndex = selectedIndex,
                     positiveText = getString(R.string.ok),
                     negativeText = getString(R.string.cancel),
-                    onPositive = { index ->
-                        val container = containers[index]
+                    onPositive = choose@{ index ->
+                        val container = containers.getOrNull(index) ?: return@choose
+                        if (isFinishing || isDestroyed || AppCloudStorage.type != CloudStorageType.S3 ||
+                            AppCloudStorage.listContainers().none { it.enabled && it.id == container.id }) {
+                            updateContainerMenu()
+                            return@choose
+                        }
                         if (container.id != selected) {
                             AppCloudStorage.selectContainer(CLOUD_SCOPE, container.id)
                             cloudContainerId = container.id

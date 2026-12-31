@@ -16,19 +16,20 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 6
+          fetch-depth: 7
           persist-credentials: false
       - name: Verify immutable candidate scope
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 0d87e4283072b94ae2e46ba0ddc8e71c3db0729c
-          test "$(git rev-parse HEAD^^)" = 6c1567f9de2ea7e62aa6dea72b1d64973d44f77f
-          test "$(git rev-parse HEAD^^^)" = f4b9a1a091559c2f0e8ac7fe282084e0f0af3419
-          test "$(git rev-parse HEAD^^^^)" = 07af31a4cada07c9863fd510c74a70a40cd9a86b
-          test "$(git rev-parse HEAD^^^^^)" = dc638b2e218e07e13db62d73eb85362647a7063a
-          # Verified receipt, reader metadata, actual legacy headers, peer059 anchors and package I/O, reattach regression.
+          test "$(git rev-parse HEAD^)" = ba9a97f2f86ee3b8b108a8f1125c6595d1cd76ab
+          test "$(git rev-parse HEAD^^)" = 0d87e4283072b94ae2e46ba0ddc8e71c3db0729c
+          test "$(git rev-parse HEAD^^^)" = 6c1567f9de2ea7e62aa6dea72b1d64973d44f77f
+          test "$(git rev-parse HEAD^^^^)" = f4b9a1a091559c2f0e8ac7fe282084e0f0af3419
+          test "$(git rev-parse HEAD^^^^^)" = 07af31a4cada07c9863fd510c74a70a40cd9a86b
+          test "$(git rev-parse HEAD^^^^^^)" = dc638b2e218e07e13db62d73eb85362647a7063a
+          # Final actual menu icon scope batch: old header owners, dialog input, overflow, import fixture.
           python3 - <<'PYFIX'
           import subprocess
           actual=set(subprocess.check_output(['git','diff','--name-only','HEAD^','HEAD'],text=True).splitlines())
@@ -36,43 +37,99 @@ jobs:
               '.github/scripts/menu-icon-render-expected.json',
               '.github/scripts/menu-icon-render-suites.json',
               '.github/workflows/menu-icon-render.yml',
-              'app/src/androidTest/java/io/legado/app/ui/widget/compose/menuicon/MenuIconValidationDeviceTest.kt',
-              'app/src/main/java/io/legado/app/help/config/MenuPackageImportStaging.kt',
-              'app/src/main/java/io/legado/app/ui/book/cache/CacheActivity.kt',
-              'app/src/main/java/io/legado/app/ui/book/cache/CacheManageActivity.kt',
-              'app/src/main/java/io/legado/app/ui/book/info/BookInfoActivity.kt',
-              'app/src/main/java/io/legado/app/ui/book/manage/BookshelfManageActivity.kt',
-              'app/src/main/java/io/legado/app/ui/book/manga/ReadMangaActivity.kt',
-              'app/src/main/java/io/legado/app/ui/book/read/MangaMenu.kt',
-              'app/src/main/java/io/legado/app/ui/book/read/ReadMenu.kt',
-              'app/src/main/java/io/legado/app/ui/book/read/ReaderMenuButtonSnapshot.kt',
-              'app/src/main/java/io/legado/app/ui/book/read/ReaderMenuComposition.kt',
-              'app/src/main/java/io/legado/app/ui/config/NavigationBarManageActivity.kt',
-              'app/src/main/java/io/legado/app/ui/config/TopBarManageActivity.kt',
-              'app/src/main/java/io/legado/app/ui/media/MediaRouteHeader.kt',
-              'app/src/main/java/io/legado/app/ui/rss/read/ReadRssActivity.kt',
-              'app/src/main/java/io/legado/app/ui/video/VideoPlayerActivity.kt',
+              'app/src/main/java/io/legado/app/ui/about/ReadRecordActivity.kt',
+              'app/src/main/java/io/legado/app/ui/association/OpenUrlConfirmDialog.kt',
+              'app/src/main/java/io/legado/app/ui/association/VerificationCodeDialog.kt',
+              'app/src/main/java/io/legado/app/ui/book/bookmark/AllBookmarkActivity.kt',
+              'app/src/main/java/io/legado/app/ui/book/changecover/ChangeCoverDialog.kt',
+              'app/src/main/java/io/legado/app/ui/book/changecover/CoverSearchHeaderAction.kt',
+              'app/src/main/java/io/legado/app/ui/book/changesource/ChangeBookSourceDialog.kt',
+              'app/src/main/java/io/legado/app/ui/book/changesource/ChangeChapterSourceDialog.kt',
+              'app/src/main/java/io/legado/app/ui/book/changesource/ChangeSourceDialogHeaderAdapter.kt',
+              'app/src/main/java/io/legado/app/ui/book/changesource/ChangeSourceGroupMenu.kt',
+              'app/src/main/java/io/legado/app/ui/book/changesource/ChangeSourceSearchActivationGate.kt',
+              'app/src/main/java/io/legado/app/ui/book/import/remote/ServersDialog.kt',
+              'app/src/main/java/io/legado/app/ui/book/read/ContentEditDialog.kt',
+              'app/src/main/java/io/legado/app/ui/book/read/ContentEditHeaderGate.kt',
+              'app/src/main/java/io/legado/app/ui/book/read/config/AiReadAloudUsageRecordActivity.kt',
+              'app/src/main/java/io/legado/app/ui/book/read/config/ReadMenuButtonManageActivity.kt',
+              'app/src/main/java/io/legado/app/ui/book/read/config/ReadMenuCustomButtonEditActivity.kt',
+              'app/src/main/java/io/legado/app/ui/book/read/config/ReaderAssetManageActivity.kt',
+              'app/src/main/java/io/legado/app/ui/book/searchContent/OverflowRouteSearchInput.kt',
+              'app/src/main/java/io/legado/app/ui/book/searchContent/SearchContentActivity.kt',
+              'app/src/main/java/io/legado/app/ui/book/source/debug/BookSourceDebugActivity.kt',
+              'app/src/main/java/io/legado/app/ui/book/toc/rule/TxtTocRuleDialog.kt',
+              'app/src/main/java/io/legado/app/ui/book/toc/rule/TxtTocRuleEditDialog.kt',
+              'app/src/main/java/io/legado/app/ui/browser/WebViewActivity.kt',
+              'app/src/main/java/io/legado/app/ui/code/CodeEditActivity.kt',
+              'app/src/main/java/io/legado/app/ui/config/AppearanceKitActivity.kt',
+              'app/src/main/java/io/legado/app/ui/config/BackupConfigFragment.kt',
+              'app/src/main/java/io/legado/app/ui/config/BubbleManageActivity.kt',
+              'app/src/main/java/io/legado/app/ui/config/ConfigActivity.kt',
+              'app/src/main/java/io/legado/app/ui/config/CoverCollectionDetailActivity.kt',
+              'app/src/main/java/io/legado/app/ui/config/CoverCollectionManageActivity.kt',
+              'app/src/main/java/io/legado/app/ui/config/ManagementRouteHeaderHost.kt',
+              'app/src/main/java/io/legado/app/ui/config/ThemeManageActivity.kt',
+              'app/src/main/java/io/legado/app/ui/file/FilePickerDialog.kt',
+              'app/src/main/java/io/legado/app/ui/font/FontSelectDialog.kt',
+              'app/src/main/java/io/legado/app/ui/login/SourceLoginDialog.kt',
+              'app/src/main/java/io/legado/app/ui/login/WebViewLoginFragment.kt',
+              'app/src/main/java/io/legado/app/ui/main/explore/DiscoverySuiteManageActivity.kt',
+              'app/src/main/java/io/legado/app/ui/qrcode/QrCodeActivity.kt',
+              'app/src/main/java/io/legado/app/ui/replace/edit/ReplaceEditActivity.kt',
+              'app/src/main/java/io/legado/app/ui/rss/article/RssSortActivity.kt',
+              'app/src/main/java/io/legado/app/ui/rss/source/debug/RssSourceDebugActivity.kt',
+              'app/src/main/java/io/legado/app/ui/ruleedit/EditorRouteHeader.kt',
+              'app/src/main/java/io/legado/app/ui/widget/compose/OverflowOwnerHeader.kt',
               'app/src/main/java/io/legado/app/ui/widget/compose/RouteHeader.kt',
-              'app/src/main/java/io/legado/app/ui/widget/compose/RouteHeaderPlacement.kt',
-              'app/src/main/java/io/legado/app/ui/widget/compose/menuicon/MenuIconAssetStore.kt',
-              'app/src/main/java/io/legado/app/ui/widget/compose/menuicon/MenuIconImages.kt',
-              'app/src/main/java/io/legado/app/ui/widget/compose/menuicon/VerifiedMenuIconFetcher.kt',
-              'app/src/main/res/layout-land/activity_book_info.xml',
-              'app/src/main/res/layout/activity_arrange_book.xml',
-              'app/src/main/res/layout/activity_book_info.xml',
-              'app/src/main/res/layout/activity_cache_book.xml',
-              'app/src/main/res/layout/activity_cache_manage.xml',
-              'app/src/main/res/layout/activity_rss_read.xml',
-              'app/src/main/res/layout/activity_video_player.xml',
-              'app/src/main/res/layout/view_manga_menu.xml',
+              'app/src/main/java/io/legado/app/ui/widget/dialog/CodeDialog.kt',
+              'app/src/main/java/io/legado/app/ui/widget/dialog/InlineOwnerHeader.kt',
+              'app/src/main/java/io/legado/app/ui/widget/keyboard/KeyboardAssistsConfig.kt',
+              'app/src/main/res/layout/activity_all_bookmark.xml',
+              'app/src/main/res/layout/activity_code_edit.xml',
+              'app/src/main/res/layout/activity_cover_collection_detail.xml',
+              'app/src/main/res/layout/activity_cover_collection_manage.xml',
+              'app/src/main/res/layout/activity_paragraph_rule_edit.xml',
+              'app/src/main/res/layout/activity_qrcode_capture.xml',
+              'app/src/main/res/layout/activity_read_record.xml',
+              'app/src/main/res/layout/activity_reader_asset_manage.xml',
+              'app/src/main/res/layout/activity_replace_edit.xml',
+              'app/src/main/res/layout/activity_rss_artivles.xml',
+              'app/src/main/res/layout/activity_rss_source_debug.xml',
+              'app/src/main/res/layout/activity_search_content.xml',
+              'app/src/main/res/layout/activity_source_debug.xml',
+              'app/src/main/res/layout/activity_web_view.xml',
+              'app/src/main/res/layout/dialog_book_change_source.xml',
+              'app/src/main/res/layout/dialog_change_cover.xml',
+              'app/src/main/res/layout/dialog_chapter_change_source.xml',
+              'app/src/main/res/layout/dialog_code_view.xml',
+              'app/src/main/res/layout/dialog_content_edit.xml',
+              'app/src/main/res/layout/dialog_file_chooser.xml',
+              'app/src/main/res/layout/dialog_font_select.xml',
+              'app/src/main/res/layout/dialog_login.xml',
+              'app/src/main/res/layout/dialog_open_url_confirm.xml',
+              'app/src/main/res/layout/dialog_recycler_view_compose_header.xml',
+              'app/src/main/res/layout/dialog_toc_regex.xml',
+              'app/src/main/res/layout/dialog_toc_regex_edit.xml',
+              'app/src/main/res/layout/dialog_verification_code_view.xml',
+              'app/src/main/res/layout/fragment_web_view_login.xml',
+              'app/src/main/res/layout/item_toc_regex.xml',
               'app/src/test/java/io/legado/app/help/config/MenuPackageImportStagingTest.kt',
-              'app/src/test/java/io/legado/app/ui/book/LegacyBookHeaderNativeTest.kt',
-              'app/src/test/java/io/legado/app/ui/book/read/ReaderMenuButtonSnapshotTest.kt',
-              'app/src/test/java/io/legado/app/ui/media/MediaMenuActionPolicyTest.kt',
-              'app/src/test/java/io/legado/app/ui/widget/compose/RouteHeaderAnchorLeaseTest.kt',
-              'app/src/test/java/io/legado/app/ui/widget/compose/menuicon/MenuIconAssetCoilIntegrationTest.kt',
-              'app/src/test/java/io/legado/app/ui/widget/compose/menuicon/MenuIconImagesTest.kt',
-              'app/src/test/java/io/legado/app/ui/widget/compose/menuicon/SecondaryMenuIconNativeTest.kt',
+              'app/src/test/java/io/legado/app/ui/book/changecover/CoverSearchHeaderActionTest.kt',
+              'app/src/test/java/io/legado/app/ui/book/changesource/ChangeSourceGroupMenuTest.kt',
+              'app/src/test/java/io/legado/app/ui/book/changesource/ChangeSourceSearchActivationGateTest.kt',
+              'app/src/test/java/io/legado/app/ui/book/read/ContentEditHeaderGateTest.kt',
+              'app/src/test/java/io/legado/app/ui/book/searchContent/OverflowRouteSearchInputNativeTest.kt',
+              'app/src/test/java/io/legado/app/ui/book/searchContent/SearchInputMountLeaseTest.kt',
+              'app/src/test/java/io/legado/app/ui/book/toc/rule/TocRuleMenuNativeTest.kt',
+              'app/src/test/java/io/legado/app/ui/book/toc/rule/TocRuleMenuOwnershipTest.kt',
+              'app/src/test/java/io/legado/app/ui/config/ManagementRouteHeaderHostNativeTest.kt',
+              'app/src/test/java/io/legado/app/ui/config/compose/FullPageSettingsContractTest.kt',
+              'app/src/test/java/io/legado/app/ui/login/SourceLoginMenuOwnershipTest.kt',
+              'app/src/test/java/io/legado/app/ui/rss/article/RssSortHeaderNativeTest.kt',
+              'app/src/test/java/io/legado/app/ui/ruleedit/EditorMenuActionPolicyTest.kt',
+              'app/src/test/java/io/legado/app/ui/widget/compose/OverflowOwnerActionPolicyTest.kt',
+              'app/src/test/java/io/legado/app/ui/widget/dialog/InlineOwnerActionPolicyTest.kt',
           }, actual
           PYFIX
 

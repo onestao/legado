@@ -14,8 +14,6 @@ import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.ui.widget.compose.AppManagementListRow
 import io.legado.app.ui.widget.compose.rememberAppManagementPalette
 import android.view.Gravity
-import android.view.Menu
-import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
@@ -25,6 +23,10 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.SimpleItemAnimator
 import io.legado.app.R
+import io.legado.app.ui.config.installManagementRouteHeader
+import io.legado.app.ui.widget.compose.RouteHeaderPlacement
+import io.legado.app.ui.widget.compose.RouteHeaderAction
+import io.legado.app.ui.widget.compose.RouteHeader
 import io.legado.app.base.BaseActivity
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.AiReadAloudUsageRecord
@@ -75,6 +77,7 @@ class AiReadAloudUsageRecordActivity : BaseActivity<ActivityThemeManageBinding>(
             }
         }
         initView()
+        initRouteHeader()
         load()
     }
 
@@ -132,7 +135,6 @@ class AiReadAloudUsageRecordActivity : BaseActivity<ActivityThemeManageBinding>(
     }
 
     private fun initView() = binding.run {
-        titleBar.title = "消耗记录"
         tabBar.visibility = View.GONE
         btnAdd.text = "全选"
         btnAdd.background = UiCorner.actionSelector(
@@ -148,16 +150,27 @@ class AiReadAloudUsageRecordActivity : BaseActivity<ActivityThemeManageBinding>(
         root.applyUiBodyTypefaceDeep(uiTypeface())
     }
 
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menu.add(0, MENU_FILTER_TYPE, 0, "类型筛选").setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
-        menu.add(0, MENU_FILTER_BOOK, 1, "当前书/全部").setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
-        menu.add(0, MENU_DELETE_SELECTED, 2, "删除选中").setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
-        menu.add(0, MENU_CLEAR_ALL, 3, "清空全部").setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
-        return super.onCompatCreateOptionsMenu(menu)
+    private fun initRouteHeader() {
+        installManagementRouteHeader(binding.titleBar) {
+            RouteHeader(
+                title = "消耗记录",
+                onBack = { supportFinishAfterTransition() },
+                actions = listOf(
+                    RouteHeaderAction(id = MENU_FILTER_TYPE, label = "类型筛选", placement = RouteHeaderPlacement.NEVER,
+                        onClick = { dispatchHeaderAction(MENU_FILTER_TYPE) }),
+                    RouteHeaderAction(id = MENU_FILTER_BOOK, label = "当前书/全部", placement = RouteHeaderPlacement.NEVER,
+                        onClick = { dispatchHeaderAction(MENU_FILTER_BOOK) }),
+                    RouteHeaderAction(id = MENU_DELETE_SELECTED, label = "删除选中", placement = RouteHeaderPlacement.NEVER,
+                        onClick = { dispatchHeaderAction(MENU_DELETE_SELECTED) }),
+                    RouteHeaderAction(id = MENU_CLEAR_ALL, label = "清空全部", placement = RouteHeaderPlacement.NEVER,
+                        onClick = { dispatchHeaderAction(MENU_CLEAR_ALL) }),
+                ),
+            )
+        }
     }
 
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
+    private fun dispatchHeaderAction(id: Int) {
+        when (id) {
             MENU_FILTER_TYPE -> showTypeFilter()
             MENU_FILTER_BOOK -> {
                 currentBookOnly = !currentBookOnly
@@ -171,7 +184,6 @@ class AiReadAloudUsageRecordActivity : BaseActivity<ActivityThemeManageBinding>(
             MENU_DELETE_SELECTED -> deleteSelected()
             MENU_CLEAR_ALL -> confirmClearAll()
         }
-        return true
     }
 
     private fun load() {

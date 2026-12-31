@@ -3,10 +3,8 @@ package io.legado.app.ui.book.toc.rule
 import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Bundle
-import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
-import androidx.appcompat.widget.Toolbar
 import androidx.core.os.bundleOf
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.lifecycleScope
@@ -14,6 +12,29 @@ import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.RecyclerView
 import io.legado.app.R
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import io.legado.app.lib.theme.primaryTextColor
+import io.legado.app.ui.widget.compose.menuicon.MenuIcon
+import io.legado.app.ui.widget.compose.menuicon.MenuIconColors
+import io.legado.app.ui.widget.compose.menuicon.MenuIconView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import io.legado.app.ui.widget.compose.RouteHeader
+import io.legado.app.ui.widget.compose.RouteHeaderAction
+import io.legado.app.ui.widget.compose.RouteHeaderPlacement
+import io.legado.app.ui.widget.compose.setLegadoContent
 import io.legado.app.base.BaseDialogFragment
 import io.legado.app.base.adapter.ItemViewHolder
 import io.legado.app.base.adapter.RecyclerAdapter
@@ -33,7 +54,6 @@ import io.legado.app.ui.qrcode.QrCodeResult
 import io.legado.app.ui.widget.recycler.ItemTouchCallback
 import io.legado.app.ui.widget.recycler.VerticalDivider
 import io.legado.app.utils.ACache
-import io.legado.app.utils.applyTint
 import io.legado.app.utils.isAbsUrl
 import io.legado.app.utils.launch
 import io.legado.app.utils.setLayout
@@ -51,7 +71,6 @@ import kotlinx.coroutines.launch
  * txt目录规则
  */
 class TxtTocRuleDialog() : BaseDialogFragment(R.layout.dialog_toc_regex),
-    Toolbar.OnMenuItemClickListener,
     TxtTocRuleEditDialog.Callback {
 
     constructor(tocRegex: String?) : this() {
@@ -82,12 +101,27 @@ class TxtTocRuleDialog() : BaseDialogFragment(R.layout.dialog_toc_regex),
     }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
-        binding.toolBar.setBackgroundColor(primaryColor)
+        binding.composeHeader.setBackgroundColor(primaryColor)
         durRegex = arguments?.getString("tocRegex")
-        binding.toolBar.setTitle(R.string.txt_toc_rule)
-        binding.toolBar.inflateMenu(R.menu.txt_toc_rule)
-        binding.toolBar.menu.applyTint(requireContext())
-        binding.toolBar.setOnMenuItemClickListener(this)
+        binding.composeHeader.consumeWindowInsets = false
+        binding.composeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.composeHeader.setLegadoContent {
+            RouteHeader(
+                title = stringResource(R.string.txt_toc_rule),
+                onBack = {},
+                showBack = false,
+                includeStatusBarInsets = false,
+                backgroundOverride = Color.Transparent,
+                actions = listOf(
+                    RouteHeaderAction(id = R.id.menu_add, label = stringResource(R.string.add), icon = painterResource(R.drawable.ic_add), onClick = { dispatchHeaderAction(R.id.menu_add) }),
+                    RouteHeaderAction(id = R.id.menu_import_local, label = stringResource(R.string.import_local), icon = painterResource(R.drawable.ic_import), placement = RouteHeaderPlacement.NEVER, onClick = { dispatchHeaderAction(R.id.menu_import_local) }),
+                    RouteHeaderAction(id = R.id.menu_import_onLine, label = stringResource(R.string.import_on_line), icon = painterResource(R.drawable.ic_import), placement = RouteHeaderPlacement.NEVER, onClick = { dispatchHeaderAction(R.id.menu_import_onLine) }),
+                    RouteHeaderAction(id = R.id.menu_import_qr, label = stringResource(R.string.import_by_qr_code), icon = painterResource(R.drawable.ic_import), placement = RouteHeaderPlacement.NEVER, onClick = { dispatchHeaderAction(R.id.menu_import_qr) }),
+                    RouteHeaderAction(id = R.id.menu_import_default, label = stringResource(R.string.import_default_rule), icon = painterResource(R.drawable.ic_import), placement = RouteHeaderPlacement.NEVER, onClick = { dispatchHeaderAction(R.id.menu_import_default) }),
+                    RouteHeaderAction(id = R.id.menu_help, label = stringResource(R.string.help), icon = painterResource(R.drawable.ic_help), placement = RouteHeaderPlacement.NEVER, onClick = { dispatchHeaderAction(R.id.menu_help) }),
+                ),
+            )
+        }
         initView()
         initData()
     }
@@ -148,8 +182,8 @@ class TxtTocRuleDialog() : BaseDialogFragment(R.layout.dialog_toc_regex),
         }
     }
 
-    override fun onMenuItemClick(item: MenuItem?): Boolean {
-        when (item?.itemId) {
+    private fun dispatchHeaderAction(id: Int) {
+        when (id) {
             R.id.menu_add -> showDialogFragment(TxtTocRuleEditDialog())
             R.id.menu_import_local -> importDoc.launch {
                 mode = HandleFileContract.FILE
@@ -161,7 +195,6 @@ class TxtTocRuleDialog() : BaseDialogFragment(R.layout.dialog_toc_regex),
             R.id.menu_import_default -> viewModel.importDefault()
             R.id.menu_help -> showHelp("txtTocRuleHelp")
         }
-        return false
     }
 
     override fun saveTxtTocRule(txtTocRule: TxtTocRule) {
@@ -255,6 +288,27 @@ class TxtTocRuleDialog() : BaseDialogFragment(R.layout.dialog_toc_regex),
             item: TxtTocRule,
             payloads: MutableList<Any>
         ) {
+            // Each bound glyph carries the exact row id. A recycled or moved
+            // holder is revalidated before the existing business callback.
+            val boundId = item.id
+            fun currentItem() = getItem(holder.bindingAdapterPosition)
+                ?.takeIf { tocRuleHeaderRowCanDispatch(holder.itemView.isAttachedToWindow, boundId, it.id) }
+            binding.ivEdit.setLegadoContent {
+                TocRuleRowIcon(R.drawable.ic_edit, R.string.edit) {
+                    currentItem()?.let { showDialogFragment(TxtTocRuleEditDialog(it.id)) }
+                }
+            }
+            binding.ivDelete.setLegadoContent {
+                TocRuleRowIcon(R.drawable.ic_clear_all, R.string.delete) {
+                    currentItem()?.let { current ->
+                        alert(R.string.draw) {
+                            setMessage(getString(R.string.sure_del) + "\n" + current.name)
+                            noButton()
+                            yesButton { viewModel.del(current) }
+                        }
+                    }
+                }
+            }
             binding.apply {
                 if (payloads.isEmpty()) {
                     root.setBackgroundColor(context.backgroundColor)
@@ -292,20 +346,7 @@ class TxtTocRuleDialog() : BaseDialogFragment(R.layout.dialog_toc_regex),
                         viewModel.update(it)
                     }
                 }
-                ivEdit.setOnClickListener {
-                    showDialogFragment(TxtTocRuleEditDialog(getItem(holder.layoutPosition)?.id))
-                }
-                ivDelete.setOnClickListener {
-                    getItem(holder.layoutPosition)?.let { item ->
-                        alert(R.string.draw) {
-                            setMessage(getString(R.string.sure_del) + "\n" + item.name)
-                            noButton()
-                            yesButton {
-                                viewModel.del(item)
-                            }
-                        }
-                    }
-                }
+
             }
         }
 
@@ -334,3 +375,19 @@ class TxtTocRuleDialog() : BaseDialogFragment(R.layout.dialog_toc_regex),
     }
 
 }
+
+/** The existing 36dp RecyclerView control stays the sole click target. */
+@Composable
+internal fun TocRuleRowIcon(glyph: Int, label: Int, onClick: () -> Unit) {
+    val description = stringResource(label)
+    val tint = Color(LocalContext.current.primaryTextColor)
+    Box(Modifier.fillMaxSize().clickable(role = Role.Button, onClick = onClick)
+        .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center) {
+        MenuIconView(MenuIcon.Painted(painterResource(glyph)), colors = MenuIconColors(tint, tint))
+    }
+}
+
+
+internal fun tocRuleHeaderRowCanDispatch(attached: Boolean, boundId: Long, currentId: Long?): Boolean =
+    attached && currentId == boundId

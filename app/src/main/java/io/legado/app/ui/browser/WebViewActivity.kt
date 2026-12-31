@@ -7,8 +7,15 @@ import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.widget.dialog.InlineOwnerHeader
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import android.view.ViewGroup
+import io.legado.app.ui.widget.dialog.webViewMenuActions
 import android.view.View
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
@@ -87,6 +94,10 @@ class WebViewActivity : VMBaseActivity<ActivityWebViewBinding, WebViewModel>() {
     private var needClearHistory = true
     private var waitingFirstPageVisible = false
     private var firstPageVisibleToken = 0
+    private var headerTitle by mutableStateOf("")
+    private var headerSubtitle by mutableStateOf<String?>(null)
+    private var headerSource by mutableStateOf(false)
+    private var headerLog by mutableStateOf(false)
     private val saveImage = registerForActivityResult(HandleFileContract()) {
         it.uri?.let { uri ->
             ACache.get().put(imagePathKey, uri.toString())
@@ -106,9 +117,13 @@ class WebViewActivity : VMBaseActivity<ActivityWebViewBinding, WebViewModel>() {
         currentWebView.post {
             currentWebView.clearHistory()
         }
-        binding.titleBar.title = intent.getStringExtra("title") ?: getString(R.string.loading)
-        binding.titleBar.subtitle = intent.getStringExtra("sourceName")
+        headerTitle = intent.getStringExtra("title") ?: getString(R.string.loading)
+        headerSubtitle = intent.getStringExtra("sourceName")
+        binding.composeHeader.consumeWindowInsets = false
+        binding.composeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        mountWebHeader()
         viewModel.initData(intent) {
+            refreshWebHeaderActions()
             val url = viewModel.baseUrl
             val headerMap = viewModel.headerMap
             initWebView(url, headerMap)
@@ -175,22 +190,50 @@ class WebViewActivity : VMBaseActivity<ActivityWebViewBinding, WebViewModel>() {
         }
     }
 
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.web_view, menu)
-        return super.onCompatCreateOptionsMenu(menu)
+    private fun refreshWebHeaderActions() {
+        headerSource = viewModel.sourceOrigin.isNotEmpty()
+        headerLog = sessionShowWebLog
     }
 
-    override fun onPrepareOptionsMenu(menu: Menu): Boolean {
-        if (viewModel.sourceOrigin.isNotEmpty()) {
-            menu.findItem(R.id.menu_disable_source)?.isVisible = true
-            menu.findItem(R.id.menu_delete_source)?.isVisible = true
+    private fun mountWebHeader() {
+        refreshWebHeaderActions()
+        binding.composeHeader.setContent {
+            LegadoComposeTheme {
+                InlineOwnerHeader(
+                    title = headerTitle,
+                    subtitle = headerSubtitle,
+                    actions = webViewMenuActions(headerSource, headerLog),
+                    onBack = { supportFinishAfterTransition() },
+                    onAction = ::onHeaderAction,
+                    onOverflowOpening = ::refreshWebHeaderActions,
+                )
+            }
         }
-        menu.findItem(R.id.menu_show_web_log)?.isChecked = sessionShowWebLog
-        return super.onPrepareOptionsMenu(menu)
     }
 
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
+    /** Both whole-page and custom-view fullscreen have distinct native owners.
+     * Disposing the hidden header also dismisses any obsolete overflow popup. */
+    private fun updateWebHeaderVisibility() {
+        val header = binding.composeHeader
+        if (isFullScreen || isfullscreen) {
+            if (isFullScreen) {
+                header.gone()
+            } else {
+                // llView is INVISIBLE, not GONE: the underlying WebView keeps
+                // its last measured viewport while the custom view is shown.
+                header.layoutParams = header.layoutParams.apply { height = header.height }
+            }
+            header.setContent {}
+            header.disposeComposition()
+        } else {
+            header.layoutParams = header.layoutParams.apply { height = ViewGroup.LayoutParams.WRAP_CONTENT }
+            header.visible()
+            mountWebHeader()
+        }
+    }
+
+    private fun onHeaderAction(id: Int) {
+        when (id) {
             R.id.menu_web_refresh -> refresh()
             R.id.menu_open_in_browser -> openUrl(viewModel.baseUrl)
             R.id.menu_copy_url -> sendToClip(viewModel.baseUrl)
@@ -207,15 +250,17 @@ class WebViewActivity : VMBaseActivity<ActivityWebViewBinding, WebViewModel>() {
             R.id.menu_full_screen -> toggleFullScreen()
             R.id.menu_show_web_log -> {
                 sessionShowWebLog = !sessionShowWebLog
-                item.isChecked = sessionShowWebLog
+                headerLog = sessionShowWebLog
             }
             R.id.menu_disable_source -> {
+                if (viewModel.sourceOrigin.isEmpty()) return
                 viewModel.disableSource {
                     finish()
                 }
             }
 
             R.id.menu_delete_source -> {
+                if (viewModel.sourceOrigin.isEmpty()) return
                 alert(R.string.draw) {
                     setMessage(getString(R.string.sure_del) + "\n" + viewModel.sourceName)
                     noButton()
@@ -227,18 +272,13 @@ class WebViewActivity : VMBaseActivity<ActivityWebViewBinding, WebViewModel>() {
                 }
             }
         }
-        return super.onCompatOptionsItemSelected(item)
     }
 
     //实现starBrowser调起页面全屏
     private fun toggleFullScreen() {
         isFullScreen = !isFullScreen
         toggleSystemBar(!isFullScreen)
-        if (isFullScreen) {
-            supportActionBar?.hide()
-        } else {
-            supportActionBar?.show()
-        }
+        updateWebHeaderVisibility()
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -436,6 +476,7 @@ class WebViewActivity : VMBaseActivity<ActivityWebViewBinding, WebViewModel>() {
         override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
             isfullscreen = true
             binding.llView.invisible()
+            updateWebHeaderVisibility()
             binding.customWebView.addView(view)
             customWebViewCallback = callback
             keepScreenOn(true)
@@ -446,6 +487,7 @@ class WebViewActivity : VMBaseActivity<ActivityWebViewBinding, WebViewModel>() {
             isfullscreen = false
             binding.customWebView.removeAllViews()
             binding.llView.visible()
+            updateWebHeaderVisibility()
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             keepScreenOn(false)
             toggleSystemBar(true)
@@ -514,9 +556,9 @@ class WebViewActivity : VMBaseActivity<ActivityWebViewBinding, WebViewModel>() {
             }
             view?.title?.let { title ->
                 if (title != url && title != view.url && title.isNotBlank()) {
-                    binding.titleBar.title = title
+                    headerTitle = title
                 } else {
-                    binding.titleBar.title = intent.getStringExtra("title")
+                    headerTitle = intent.getStringExtra("title").orEmpty()
                 }
                 view.evaluateJavascript("!!window._cf_chl_opt") {
                     if (it == "true") {

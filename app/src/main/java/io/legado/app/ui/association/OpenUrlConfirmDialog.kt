@@ -2,10 +2,14 @@ package io.legado.app.ui.association
 
 import android.content.Intent
 import android.os.Bundle
-import android.view.MenuItem
+import androidx.compose.ui.graphics.Color
+import io.legado.app.ui.widget.compose.openUrlHeaderActions
+import io.legado.app.ui.widget.compose.OverflowOwnerHeader
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.foundation.layout.consumeWindowInsets
 import android.view.View
 import android.view.ViewGroup
-import androidx.appcompat.widget.Toolbar
 import androidx.core.net.toUri
 import androidx.fragment.app.viewModels
 import io.legado.app.R
@@ -15,14 +19,12 @@ import io.legado.app.databinding.DialogOpenUrlConfirmBinding
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.theme.dialogSurfaceBackground
 import io.legado.app.lib.theme.primaryColor
-import io.legado.app.utils.applyTint
 import io.legado.app.utils.setLayout
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 import splitties.init.appCtx
 
-class OpenUrlConfirmDialog() : BaseDialogFragment(R.layout.dialog_open_url_confirm),
-    Toolbar.OnMenuItemClickListener {
+class OpenUrlConfirmDialog() : BaseDialogFragment(R.layout.dialog_open_url_confirm) {
 
     constructor(
         uri: String,
@@ -49,7 +51,6 @@ class OpenUrlConfirmDialog() : BaseDialogFragment(R.layout.dialog_open_url_confi
     }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
-        initMenu()
         val arguments = arguments ?: return
         viewModel.initData(arguments)
         if (viewModel.uri.isBlank()) {
@@ -57,15 +58,22 @@ class OpenUrlConfirmDialog() : BaseDialogFragment(R.layout.dialog_open_url_confi
             return
         }
         binding.root.background = requireContext().dialogSurfaceBackground
-        binding.toolBar.setBackgroundColor(primaryColor)
-        binding.toolBar.subtitle = viewModel.sourceName
+        binding.composeHeader.consumeWindowInsets = false
+        binding.composeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.composeHeader.setContent {
+            LegadoComposeTheme {
+                OverflowOwnerHeader(
+                    title = "跳转确认",
+                    actions = openUrlHeaderActions(),
+                    onBack = { dismiss() },
+                    onAction = ::onHeaderAction,
+                    dialog = true,
+                    subtitle = viewModel.sourceName,
+                    background = Color(primaryColor),
+                )
+            }
+        }
         initView()
-    }
-
-    private fun initMenu() {
-        binding.toolBar.setOnMenuItemClickListener(this)
-        binding.toolBar.inflateMenu(R.menu.open_url_confirm)
-        binding.toolBar.menu.applyTint(requireContext())
     }
 
     private fun initView() {
@@ -103,8 +111,8 @@ class OpenUrlConfirmDialog() : BaseDialogFragment(R.layout.dialog_open_url_confi
         }
     }
 
-    override fun onMenuItemClick(item: MenuItem): Boolean {
-        when (item.itemId) {
+    private fun onHeaderAction(id: Int) {
+        when (id) {
             R.id.menu_disable_source -> {
                 viewModel.disableSource {
                     dismiss()
@@ -123,7 +131,6 @@ class OpenUrlConfirmDialog() : BaseDialogFragment(R.layout.dialog_open_url_confi
                 }
             }
         }
-        return false
     }
 
     override fun onDestroy() {

@@ -3,10 +3,8 @@ package io.legado.app.ui.association
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.os.Bundle
-import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
-import androidx.appcompat.widget.Toolbar
 import androidx.fragment.app.viewModels
 import com.bumptech.glide.load.DataSource
 import com.bumptech.glide.load.engine.DiskCacheStrategy
@@ -15,6 +13,15 @@ import com.bumptech.glide.request.RequestListener
 import com.bumptech.glide.request.RequestOptions
 import com.bumptech.glide.request.target.Target
 import io.legado.app.R
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import io.legado.app.ui.widget.compose.RouteHeader
+import io.legado.app.ui.widget.compose.RouteHeaderAction
+import io.legado.app.ui.widget.compose.RouteHeaderPlacement
+import io.legado.app.ui.widget.compose.setLegadoContent
 import io.legado.app.base.BaseDialogFragment
 import io.legado.app.databinding.DialogVerificationCodeViewBinding
 import io.legado.app.help.glide.ImageLoader
@@ -24,7 +31,6 @@ import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.theme.primaryColor
 import io.legado.app.model.ImageProvider
 import io.legado.app.ui.widget.dialog.PhotoDialog
-import io.legado.app.utils.applyTint
 import io.legado.app.utils.setLayout
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.viewbindingdelegate.viewBinding
@@ -35,8 +41,7 @@ import io.legado.app.utils.viewbindingdelegate.viewBinding
  * val key = "${sourceOrigin ?: ""}_verificationResult"
  * CacheManager.get(key)
  */
-class VerificationCodeDialog() : BaseDialogFragment(R.layout.dialog_verification_code_view),
-    Toolbar.OnMenuItemClickListener {
+class VerificationCodeDialog() : BaseDialogFragment(R.layout.dialog_verification_code_view) {
 
     constructor(
         imageUrl: String,
@@ -63,11 +68,10 @@ class VerificationCodeDialog() : BaseDialogFragment(R.layout.dialog_verification
     private var sourceOrigin: String? = null
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?): Unit = binding.run {
-        initMenu()
+        initMenu(arguments?.getString("sourceName"))
         val arguments = arguments ?: return@run
         viewModel.initData(arguments)
-        toolBar.setBackgroundColor(primaryColor)
-        toolBar.subtitle = arguments.getString("sourceName")
+        composeHeader.setBackgroundColor(primaryColor)
         sourceOrigin = arguments.getString("sourceOrigin")
         val imageUrl = arguments.getString("imageUrl") ?: return@run
         loadImage(imageUrl, sourceOrigin)
@@ -76,10 +80,24 @@ class VerificationCodeDialog() : BaseDialogFragment(R.layout.dialog_verification
         }
     }
 
-    private fun initMenu() {
-        binding.toolBar.setOnMenuItemClickListener(this)
-        binding.toolBar.inflateMenu(R.menu.verification_code)
-        binding.toolBar.menu.applyTint(requireContext())
+    private fun initMenu(sourceName: String?) {
+        binding.composeHeader.consumeWindowInsets = false
+        binding.composeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.composeHeader.setLegadoContent {
+            RouteHeader(
+                title = stringResource(R.string.input_verification_code),
+                onBack = {},
+                showBack = false,
+                includeStatusBarInsets = false,
+                backgroundOverride = Color.Transparent,
+                subtitle = sourceName,
+                actions = listOf(
+                    RouteHeaderAction(id = R.id.menu_ok, label = stringResource(R.string.ok), icon = painterResource(R.drawable.ic_check), onClick = { dispatchHeaderAction(R.id.menu_ok) }),
+                    RouteHeaderAction(id = R.id.menu_disable_source, label = stringResource(R.string.disable_source), placement = RouteHeaderPlacement.NEVER, onClick = { dispatchHeaderAction(R.id.menu_disable_source) }),
+                    RouteHeaderAction(id = R.id.menu_delete_source, label = stringResource(R.string.delete_source), placement = RouteHeaderPlacement.NEVER, onClick = { dispatchHeaderAction(R.id.menu_delete_source) }),
+                ),
+            )
+        }
     }
 
     @SuppressLint("CheckResult")
@@ -118,8 +136,8 @@ class VerificationCodeDialog() : BaseDialogFragment(R.layout.dialog_verification
     }
 
     @SuppressLint("InflateParams")
-    override fun onMenuItemClick(item: MenuItem): Boolean {
-        when (item.itemId) {
+    private fun dispatchHeaderAction(id: Int) {
+        when (id) {
             R.id.menu_ok -> {
                 val verificationCode = binding.verificationCode.text.toString()
                 SourceVerificationHelp.setResult(sourceOrigin!!, verificationCode)
@@ -144,7 +162,6 @@ class VerificationCodeDialog() : BaseDialogFragment(R.layout.dialog_verification
                 }
             }
         }
-        return false
     }
 
     override fun onDestroy() {

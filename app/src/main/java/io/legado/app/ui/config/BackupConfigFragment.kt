@@ -7,12 +7,8 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import androidx.activity.result.contract.ActivityResultContracts
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuInflater
-import android.view.MenuItem
 import android.view.View
 import androidx.core.content.edit
-import androidx.core.view.MenuProvider
 import androidx.fragment.app.activityViewModels
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -55,7 +51,6 @@ import io.legado.app.ui.widget.compose.showComposeMultiChoiceDialog
 import io.legado.app.ui.widget.compose.showComposeTextFormDialog
 import io.legado.app.ui.widget.compose.showComposeTextInputDialog
 import io.legado.app.utils.FileDoc
-import io.legado.app.utils.applyTint
 import io.legado.app.utils.checkWrite
 import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.utils.getPrefString
@@ -75,7 +70,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import splitties.init.appCtx
 
-class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
+class BackupConfigFragment : ComposeSettingFragment() {
 
     private companion object {
         const val KEY_WEB_DAV_ACCOUNT_MANAGE = "webDavAccountManage"
@@ -146,28 +141,22 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        activity?.addMenuProvider(this, viewLifecycleOwner)
+        (activity as? ConfigActivity)?.bindBackupHeaderOwner(this)
         refreshAutomaticCredentialStatus()
         if (!LocalConfig.backupHelpVersionIsLast) {
             showHelp("webDavHelp")
         }
     }
 
-    override fun onCreateMenu(menu: Menu, menuInflater: MenuInflater) {
-        menuInflater.inflate(R.menu.backup_restore, menu)
-        menu.applyTint(requireContext())
-    }
-
-    override fun onMenuItemSelected(menuItem: MenuItem): Boolean {
-        when (menuItem.itemId) {
-            R.id.menu_help -> {
-                showHelp("webDavHelp")
-                return true
-            }
-
+    internal fun dispatchBackupHeaderAction(id: Int) {
+        // The host checks exact tag and fragment identity. Recheck the actual
+        // view lifecycle here before permitting a callback from its header.
+        if (!isAdded || view == null ||
+            !viewLifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) return
+        when (id) {
+            R.id.menu_help -> showHelp("webDavHelp")
             R.id.menu_log -> showDialogFragment<AppLogDialog>()
         }
-        return false
     }
 
     override fun buildPageSpec(): SettingPageSpec {
@@ -1016,6 +1005,7 @@ class BackupConfigFragment : ComposeSettingFragment(), MenuProvider {
     }
 
     override fun onDestroyView(){
+        (activity as? ConfigActivity)?.unbindBackupHeaderOwner(this)
         recallTrace(RecallStage.DESTROY_VIEW)
         revealGate.invalidateView()
         revealJob?.cancel();revealJob=null

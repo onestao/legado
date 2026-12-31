@@ -2,12 +2,19 @@ package io.legado.app.ui.rss.source.debug
 
 import android.annotation.SuppressLint
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
 import android.view.View
 import androidx.activity.viewModels
+import androidx.compose.ui.unit.dp
+import io.legado.app.ui.book.searchContent.OverflowRouteSearchInput
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
+import io.legado.app.ui.widget.compose.setLegadoContent
+import io.legado.app.ui.widget.compose.RouteHeaderPlacement
+import io.legado.app.ui.widget.compose.RouteHeaderAction
+import io.legado.app.ui.widget.compose.RouteHeader
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.foundation.layout.consumeWindowInsets
 import io.legado.app.ui.ruleedit.RuleEditChrome
 import io.legado.app.base.VMBaseActivity
 import io.legado.app.databinding.ActivityRssSourceDebugBinding
@@ -32,14 +39,14 @@ class RssSourceDebugActivity : VMBaseActivity<ActivityRssSourceDebugBinding, Rss
     override val viewModel by viewModels<RssSourceDebugModel>()
 
     private val adapter by lazy { RssSourceDebugAdapter(this) }
-    private val searchView: androidx.appcompat.widget.SearchView by lazy {
-        binding.titleBar.findViewById(R.id.search_view)
-    }
+    private val searchInput by lazy { OverflowRouteSearchInput(this) }
+    private val searchView: androidx.appcompat.widget.SearchView get() = searchInput.input
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         initRecyclerView()
         initSearchView()
         RuleEditChrome.debug(binding.help,searchView,binding.recyclerView,binding.textMy,binding.textXt,binding.textFl,binding.textContent)
+        initRouteHeader()
         viewModel.initData(intent.getStringExtra("key")) {
             initHelpView()
         }
@@ -53,17 +60,27 @@ class RssSourceDebugActivity : VMBaseActivity<ActivityRssSourceDebugBinding, Rss
         }
     }
 
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.rss_source_debug, menu)
-        return super.onCompatCreateOptionsMenu(menu)
+    private fun initRouteHeader() {
+        binding.routeHeader.consumeWindowInsets = false
+        binding.routeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.routeHeader.setLegadoContent {
+            RouteHeader(
+                title = stringResource(R.string.debug_source),
+                onBack = { supportFinishAfterTransition() },
+                titleContentOverride = { searchInput.Content(48.dp) },
+                actions = listOf(
+                    RouteHeaderAction(id = R.id.menu_list_src, label = stringResource(R.string.list_src), placement = RouteHeaderPlacement.NEVER, onClick = { dispatchHeaderAction(R.id.menu_list_src) }),
+                    RouteHeaderAction(id = R.id.menu_content_src, label = stringResource(R.string.content_src), placement = RouteHeaderPlacement.NEVER, onClick = { dispatchHeaderAction(R.id.menu_content_src) }),
+                ),
+            )
+        }
     }
 
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
+    private fun dispatchHeaderAction(id: Int) {
+        when (id) {
             R.id.menu_list_src -> showDialogFragment(TextDialog("Html", viewModel.listSrc))
             R.id.menu_content_src -> showDialogFragment(TextDialog("Html", viewModel.contentSrc))
         }
-        return super.onCompatOptionsItemSelected(item)
     }
 
     private fun initRecyclerView() {
@@ -76,10 +93,12 @@ class RssSourceDebugActivity : VMBaseActivity<ActivityRssSourceDebugBinding, Rss
     private fun initSearchView() {
         openOrCloseHelp(true)
         searchView.onActionViewExpanded()
+        searchInput.requestFocusOnAttach()
         searchView.isSubmitButtonEnabled = true
         searchView.queryHint = getString(R.string.rss_search_hint)
         searchView.setOnQueryTextListener(object : androidx.appcompat.widget.SearchView.OnQueryTextListener {
             override fun onQueryTextSubmit(query: String?): Boolean {
+                searchInput.cancelPendingFocus()
                 searchView.clearFocus()
                 openOrCloseHelp(false)
                 startSearch(query ?: "我的")
@@ -125,6 +144,7 @@ class RssSourceDebugActivity : VMBaseActivity<ActivityRssSourceDebugBinding, Rss
                 if (it.first.startsWith("ERROR:")) {
                     adapter.addItem("获取发现出错\n${it.second}")
                     openOrCloseHelp(false)
+                    searchInput.cancelPendingFocus()
                     searchView.clearFocus()
                     return@launch
                 }

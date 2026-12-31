@@ -5,10 +5,13 @@ import android.content.DialogInterface
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import android.view.MenuItem
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.widget.dialog.InlineOwnerHeader
+import io.legado.app.ui.widget.dialog.filePickerActions
 import android.view.View
 import android.view.ViewGroup
-import androidx.appcompat.widget.Toolbar
 import androidx.core.content.res.ResourcesCompat
 import androidx.core.graphics.drawable.DrawableCompat
 import androidx.fragment.app.FragmentManager
@@ -26,7 +29,6 @@ import io.legado.app.databinding.ItemPathPickerBinding
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.theme.applyUiBodyTypefaceDeep
 import io.legado.app.lib.theme.dialogSurfaceBackground
-import io.legado.app.lib.theme.primaryColor
 import io.legado.app.lib.theme.primaryDisabledTextColor
 import io.legado.app.lib.theme.primaryTextColor
 import io.legado.app.lib.theme.themeCardColorOrDefault
@@ -36,7 +38,6 @@ import io.legado.app.ui.file.utils.FilePickerIcon
 import io.legado.app.ui.widget.recycler.VerticalDivider
 import io.legado.app.utils.ConvertUtils
 import io.legado.app.utils.FileUtils
-import io.legado.app.utils.applyTint
 import io.legado.app.utils.getCompatColor
 import io.legado.app.utils.setLayout
 import io.legado.app.utils.toastOnUi
@@ -44,8 +45,7 @@ import io.legado.app.utils.viewbindingdelegate.viewBinding
 import java.io.File
 
 
-class FilePickerDialog : BaseDialogFragment(R.layout.dialog_file_chooser),
-    Toolbar.OnMenuItemClickListener {
+class FilePickerDialog : BaseDialogFragment(R.layout.dialog_file_chooser) {
 
     companion object {
         const val tag = "FileChooserDialog"
@@ -82,32 +82,37 @@ class FilePickerDialog : BaseDialogFragment(R.layout.dialog_file_chooser),
     }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
-        binding.toolBar.setBackgroundColor(primaryColor)
         view.background = requireContext().dialogSurfaceBackground
         val cardColor = requireContext().themeCardColorOrDefault()
         binding.rvPath.setBackgroundColor(cardColor)
         (binding.rvFile.parent as? View)?.setBackgroundColor(cardColor)
         view.applyUiBodyTypefaceDeep(requireContext().uiTypeface())
-        initMenu()
         initContentView()
         viewModel.filesLiveData.observe(viewLifecycleOwner) {
             fileAdapter.selectFile = null
             fileAdapter.setItems(it)
         }
         viewModel.initData(arguments)
-        binding.toolBar.title = arguments?.getString("title") ?: let {
+        val title = arguments?.getString("title") ?: let {
             if (viewModel.isSelectDir) {
                 getString(R.string.folder_chooser)
             } else {
                 getString(R.string.file_chooser)
             }
         }
-    }
-
-    private fun initMenu() {
-        binding.toolBar.inflateMenu(R.menu.file_chooser)
-        binding.toolBar.menu.applyTint(requireContext())
-        binding.toolBar.setOnMenuItemClickListener(this)
+        binding.composeHeader.consumeWindowInsets = false
+        binding.composeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.composeHeader.setContent {
+            LegadoComposeTheme {
+                InlineOwnerHeader(
+                    title = title,
+                    actions = filePickerActions(),
+                    onAction = ::onHeaderAction,
+                    dialog = true,
+                    onBack = { dismiss() },
+                )
+            }
+        }
     }
 
     private fun initContentView() {
@@ -136,8 +141,8 @@ class FilePickerDialog : BaseDialogFragment(R.layout.dialog_file_chooser),
         }
     }
 
-    override fun onMenuItemClick(item: MenuItem?): Boolean {
-        when (item?.itemId) {
+    private fun onHeaderAction(id: Int) {
+        when (id) {
             R.id.menu_create -> alert(R.string.create_folder) {
                 val alertBinding = DialogEditTextBinding.inflate(layoutInflater).apply {
                     editView.hint = "文件夹名"
@@ -154,7 +159,6 @@ class FilePickerDialog : BaseDialogFragment(R.layout.dialog_file_chooser),
                 cancelButton()
             }
         }
-        return true
     }
 
     private fun setResultData(path: String) {

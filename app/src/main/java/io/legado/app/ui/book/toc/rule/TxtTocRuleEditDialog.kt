@@ -2,12 +2,21 @@ package io.legado.app.ui.book.toc.rule
 
 import android.app.Application
 import android.os.Bundle
-import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
-import androidx.appcompat.widget.Toolbar
 import androidx.fragment.app.viewModels
 import io.legado.app.R
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import io.legado.app.ui.widget.compose.RouteHeader
+import io.legado.app.ui.widget.compose.RouteHeaderAction
+import io.legado.app.ui.widget.compose.RouteHeaderPlacement
+import io.legado.app.ui.widget.compose.setLegadoContent
 import io.legado.app.base.BaseDialogFragment
 import io.legado.app.base.BaseViewModel
 import io.legado.app.constant.AppLog
@@ -27,8 +36,7 @@ import java.util.regex.Pattern
 import java.util.regex.PatternSyntaxException
 import kotlin.toString
 
-class TxtTocRuleEditDialog() : BaseDialogFragment(R.layout.dialog_toc_regex_edit, true),
-    Toolbar.OnMenuItemClickListener {
+class TxtTocRuleEditDialog() : BaseDialogFragment(R.layout.dialog_toc_regex_edit, true) {
 
     constructor(id: Long?) : this() {
         id ?: return
@@ -47,7 +55,7 @@ class TxtTocRuleEditDialog() : BaseDialogFragment(R.layout.dialog_toc_regex_edit
     }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
-        binding.toolBar.setBackgroundColor(primaryColor)
+        binding.composeHeader.setBackgroundColor(primaryColor)
         binding.root.getChildAt(0)?.background = requireContext().dialogSurfaceBackground
         initMenu()
         viewModel.initData(arguments?.getLong("id")) {
@@ -56,13 +64,31 @@ class TxtTocRuleEditDialog() : BaseDialogFragment(R.layout.dialog_toc_regex_edit
     }
 
     private fun initMenu() {
-        binding.toolBar.inflateMenu(R.menu.txt_toc_rule_edit)
-        binding.toolBar.menu.applyTint(requireContext())
-        binding.toolBar.setOnMenuItemClickListener(this)
+        binding.composeHeader.consumeWindowInsets = false
+        binding.composeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.composeHeader.setLegadoContent {
+            RouteHeader(
+                title = stringResource(R.string.txt_toc_rule),
+                onBack = {},
+                // The old toolbar consumed its own blank title area. Keep
+                // those taps inside the form, not on the outer dismiss Host.
+                modifier = Modifier.pointerInput(Unit) {
+                    awaitPointerEventScope { while (true) awaitPointerEvent() }
+                },
+                showBack = false,
+                includeStatusBarInsets = false,
+                backgroundOverride = Color.Transparent,
+                actions = listOf(
+                    RouteHeaderAction(id = R.id.menu_save, label = stringResource(R.string.action_save), icon = painterResource(R.drawable.ic_save), onClick = { dispatchHeaderAction(R.id.menu_save) }),
+                    RouteHeaderAction(id = R.id.menu_copy_rule, label = stringResource(R.string.copy_rule), placement = RouteHeaderPlacement.NEVER, onClick = { dispatchHeaderAction(R.id.menu_copy_rule) }),
+                    RouteHeaderAction(id = R.id.menu_paste_rule, label = stringResource(R.string.paste_rule), placement = RouteHeaderPlacement.NEVER, onClick = { dispatchHeaderAction(R.id.menu_paste_rule) }),
+                ),
+            )
+        }
     }
 
-    override fun onMenuItemClick(item: MenuItem?): Boolean {
-        when (item?.itemId) {
+    private fun dispatchHeaderAction(id: Int) {
+        when (id) {
             R.id.menu_save -> {
                 val tocRule = getRuleFromView()
                 if (checkValid(tocRule)) {
@@ -75,7 +101,6 @@ class TxtTocRuleEditDialog() : BaseDialogFragment(R.layout.dialog_toc_regex_edit
                 upRuleView(it)
             }
         }
-        return true
     }
 
     private fun checkValid(tocRule: TxtTocRule): Boolean {

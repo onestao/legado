@@ -7,9 +7,14 @@ import android.animation.ValueAnimator
 import android.content.DialogInterface
 import android.os.Build
 import android.os.Bundle
+import io.legado.app.ui.widget.compose.RouteHeaderAnchor
+import io.legado.app.ui.widget.compose.RouteHeaderAction
+import io.legado.app.ui.widget.compose.RouteHeader
+import io.legado.app.ui.widget.ModernActionPopup
+import io.legado.app.ui.config.installManagementRouteHeader
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.painterResource
 import android.view.LayoutInflater
-import android.view.Menu
-import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
@@ -98,7 +103,10 @@ class ReadMenuButtonManageActivity : BaseActivity<ActivityThemeManageBinding>() 
     private var destroyed = false
     private var modelReady = false
     private var rendered = false
-    private var overflowOpen = false
+    // Same protected Back state now follows the actual Compose popup lease.
+    private var overflowLease: Any? = null
+    private var overflowPopup: ModernActionPopup.Handle? = null
+    private val overflowOpen get() = overflowLease != null
     private var backCallback: OnBackPressedCallback? = null
     private var drag: DragSession? = null
     private var touchHelper: ItemTouchHelper? = null
@@ -222,9 +230,6 @@ class ReadMenuButtonManageActivity : BaseActivity<ActivityThemeManageBinding>() 
     override fun onResume() {
         super.onResume()
         resumed = true
-        // TitleBar installs the support ActionBar when attached. Rebind after
-        // attachment, in addition to guarding the inherited home/finish path.
-        binding.titleBar.setNavigationOnClickListener { finish() }
         if (touchHelper == null || helperRebindPending) rebindDragHelper()
         if (external == null && !backState.working && drag == null && dialogs.isEmpty()) load()
         refreshBack()
@@ -232,6 +237,7 @@ class ReadMenuButtonManageActivity : BaseActivity<ActivityThemeManageBinding>() 
 
     override fun onPause() {
         resumed = false
+        overflowPopup?.dismiss()
         // Persist an explicitly dragged order once, even where the platform
         // omits the usual clearView callback during an outgoing window.
         settleDrag(reconnect = false)
@@ -264,6 +270,9 @@ class ReadMenuButtonManageActivity : BaseActivity<ActivityThemeManageBinding>() 
 
     override fun onDestroy() {
         destroyed = true
+        overflowPopup?.dismiss()
+        overflowLease = null
+        overflowPopup = null
         // A committed DAO mutation may be finishing on the shared local
         // gate. Never retain the dead view or launch a new mutation here.
         commitGate.removeListener(commitChanged)
@@ -280,19 +289,6 @@ class ReadMenuButtonManageActivity : BaseActivity<ActivityThemeManageBinding>() 
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        refreshBack()
-    }
-
-    override fun onMenuOpened(featureId: Int, menu: Menu): Boolean {
-        val opened = super.onMenuOpened(featureId, menu)
-        overflowOpen = opened
-        refreshBack()
-        return opened
-    }
-
-    override fun onPanelClosed(featureId: Int, menu: Menu) {
-        super.onPanelClosed(featureId, menu)
-        overflowOpen = false
         refreshBack()
     }
 
@@ -325,7 +321,7 @@ class ReadMenuButtonManageActivity : BaseActivity<ActivityThemeManageBinding>() 
                 dialogs.values.lastOrNull()?.dismiss()
                 false
             }
-            ReadMenuExit.DISMISS_OVERFLOW -> { closeOptionsMenu(); false }
+            ReadMenuExit.DISMISS_OVERFLOW -> { overflowPopup?.dismiss(); false }
             ReadMenuExit.HIDE_IME -> {
                 ViewCompat.getWindowInsetsController(binding.root)?.hide(WindowInsetsCompat.Type.ime())
                 false
@@ -551,7 +547,18 @@ class ReadMenuButtonManageActivity : BaseActivity<ActivityThemeManageBinding>() 
     }
 
     private fun initView() = binding.run {
-        titleBar.title = getString(R.string.read_menu_button_manage)
+        installManagementRouteHeader(titleBar) {
+            RouteHeader(
+                title = stringResource(R.string.read_menu_button_manage),
+                onBack = { finish() },
+                actions = listOf(RouteHeaderAction(
+                    id = MENU_RESET,
+                    label = stringResource(R.string.more_menu),
+                    icon = painterResource(R.drawable.ic_more_vert),
+                    onAnchoredClick = ::showResetOverflow,
+                )),
+            )
+        }
         tabBar.background = UiCorner.opaqueRounded(
             themeMutedColorOrDefault(),
             UiCorner.panelRadius(this@ReadMenuButtonManageActivity)
@@ -594,20 +601,40 @@ class ReadMenuButtonManageActivity : BaseActivity<ActivityThemeManageBinding>() 
         updateTabs()
     }
 
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menu.add(0, MENU_RESET, 0, R.string.reset).setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
-        return true
-    }
-
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        return when (item.itemId) {
-            MENU_RESET -> {
-                if (uiAlive && resumed && modelReady && drag == null && external == null &&
+    private fun showResetOverflow(anchor: RouteHeaderAnchor) {
+        if (!uiAlive || !resumed || overflowOpen || !anchor.isCurrent()) return
+        val lease = Any()
+        overflowLease = lease
+        refreshBack()
+        fun current(): Boolean = overflowLease === lease && uiAlive && resumed && anchor.isCurrent()
+        val handle = ModernActionPopup.show(
+            anchorHost = anchor.host,
+            anchorBoundsInWindow = anchor.boundsInWindow,
+            actions = listOf(ModernActionPopup.Action(getString(R.string.reset)) {
+                // Preserve every original reset guard and the existing
+                // tracked confirmation/expected-layout commit gate.
+                if (current() && modelReady && drag == null && external == null &&
                     !helperRebindPending && !backState.working && !commitGate.busy && dialogs.isEmpty()
                 ) resetLayout()
-                true
+            }),
+            canDispatch = ::current,
+            onClosed = {
+                if (overflowLease === lease) {
+                    overflowLease = null
+                    overflowPopup = null
+                    refreshBack()
+                }
+            },
+        )
+        if (handle == null) {
+            if (overflowLease === lease) {
+                overflowLease = null
+                refreshBack()
             }
-            else -> super.onCompatOptionsItemSelected(item)
+        } else if (overflowLease === lease) {
+            overflowPopup = handle
+        } else {
+            handle.dismiss()
         }
     }
 

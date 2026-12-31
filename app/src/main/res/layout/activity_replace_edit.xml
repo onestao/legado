@@ -7,13 +7,10 @@
     android:layout_height="match_parent"
     android:orientation="vertical">
 
-    <io.legado.app.ui.widget.TitleBar
-        android:id="@+id/title_bar"
+    <androidx.compose.ui.platform.ComposeView
+        android:id="@+id/compose_header"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        app:contentInsetStartWithNavigation="0dp"
-        app:displayHomeAsUp="true"
-        app:title="@string/replace_rule_edit" />
+        android:layout_height="wrap_content" />
 
     <io.legado.app.ui.widget.NoChildScrollNestedScrollView
         android:layout_width="match_parent"

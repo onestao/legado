@@ -5,14 +5,27 @@ package io.legado.app.ui.rss.article
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
 import android.view.MotionEvent
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.addCallback
 import androidx.activity.viewModels
 import androidx.appcompat.widget.SearchView
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import io.legado.app.ui.widget.ModernActionPopup
+import io.legado.app.ui.widget.compose.RouteHeader
+import io.legado.app.ui.widget.compose.RouteHeaderAction
+import io.legado.app.ui.widget.compose.RouteHeaderAnchor
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -44,6 +57,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private const val RSS_HEADER_OVERFLOW = 0x52fd
+
 class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewModel>(),
     VariableDialog.Callback {
 
@@ -67,8 +82,13 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
     private var exiting = false
     private var searchView: SearchView? = null
     private var draft = ""
-    private var draftOpen = false
-    private var shouldFocusSearch = false
+    private var draftOpen by mutableStateOf(false)
+    private var shouldFocusSearch by mutableStateOf(false)
+    private var headerTitle by mutableStateOf("")
+    private var headerSearchVisible by mutableStateOf(false)
+    private var headerOverflowVisible by mutableStateOf(false)
+    private var headerPopup: ModernActionPopup.Handle? = null
+    private var headerPopupEpoch = 0L
     private var modal: DialogFragment? = null
     private var variableOwner: Pair<Long, String>? = null
 
@@ -163,27 +183,23 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
             }
         })
         onBackPressedDispatcher.addCallback(this) { handleBack() }
-        // TitleBar attaches the support action bar from its own onAttachedToWindow.
-        binding.titleBar.post { if (alive()) installToolbarBack() }
+        initRouteHeader()
     }
 
     override fun onPostResume() {
         super.onPostResume()
         resumed = true
-        installToolbarBack()
         // Restored ReadRecordDialog constructor does not persist origin. Never expose
         // an ownerless restored dialog (which would otherwise allow global deletion).
         closeUnownedDialogs()
-        if (needsLoad) launchLoad() else invalidateOptionsMenu()
+        if (needsLoad) launchLoad() else refreshRouteHeader()
         if (draftOpen || shouldFocusSearch) restoreDraft()
-    }
-
-    private fun installToolbarBack() {
-        binding.titleBar.setNavigationOnClickListener { handleBack() }
     }
 
     override fun onPause() {
         resumed = false
+        closeHeaderPopup()
+        refreshRouteHeader()
         if (loadJob?.isActive == true) {
             loadJob?.cancel()
             loadJob = null
@@ -223,11 +239,12 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
         persistRequest()
         needsLoad = true
         published = null
+        closeHeaderPopup()
         searchView?.isEnabled = false
         binding.viewPager.gone()
         binding.tabsContainer.gone()
         if (canPublish(generation)) launchLoad()
-        invalidateOptionsMenu()
+        refreshRouteHeader()
     }
 
     private fun invalidateRoute() {
@@ -306,7 +323,7 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
         selectedTab = index
         published = snapshot
         needsLoad = false
-        binding.titleBar.title = snapshot.query ?: if (snapshot.pure) {
+        headerTitle = snapshot.query ?: if (snapshot.pure) {
             getString(R.string.rss_search_hint)
         } else routes.singleOrNull()?.first?.takeIf { it.isNotEmpty() } ?: source?.sourceName.orEmpty()
         if (!snapshot.pure && routes.size > 1) binding.tabsContainer.visible()
@@ -314,7 +331,7 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
         binding.viewPager.adapter = TabFragmentPageAdapter(routes.toList(), snapshot, source?.copy(), routeLease)
         binding.viewPager.setCurrentItem(index, false)
         binding.viewPager.visible()
-        invalidateOptionsMenu()
+        refreshRouteHeader()
     }
 
     private fun submitSearch(query: String) {
@@ -327,13 +344,12 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
 
     private fun handleBack() {
         if (!::request.isInitialized || !alive()) return
-        val toolbar = binding.titleBar.toolbar
         val currentModal = activeModal()
         val imeVisible = ViewCompat.getRootWindowInsets(binding.root)
             ?.isVisible(WindowInsetsCompat.Type.ime()) == true
         when (rssSortBackAction(
-            request, currentModal != null, toolbar.isOverflowMenuShowing,
-            imeVisible, draftOpen || searchView?.isIconified == false,
+            request, currentModal != null, headerPopup != null,
+            imeVisible, draftOpen || shouldFocusSearch || searchView?.isIconified == false,
             operationJob?.isActive == true,
             variableJob?.isActive == true || (editorOwner != null && !editorAbandoned)
         )) {
@@ -341,7 +357,7 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
                 // Modal windows normally receive their own Back/IME first.
                 closeOwnedDialogs()
             }
-            RssSortBackAction.CLOSE_OVERFLOW -> toolbar.hideOverflowMenu()
+            RssSortBackAction.CLOSE_OVERFLOW -> closeHeaderPopup()
             RssSortBackAction.HIDE_IME -> currentFocus?.hideSoftInput()
             RssSortBackAction.DISCARD_DRAFT -> discardDraft()
             RssSortBackAction.WAIT_OPERATION -> Unit
@@ -390,6 +406,7 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
     }
 
     private fun discardDraft() {
+        shouldFocusSearch = false
         draftOpen = false
         draft = ""
         searchView?.let {
@@ -401,7 +418,7 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
 
     private fun restoreDraft() {
         if (!ready()) return
-        val current = searchView ?: return
+        val current = searchView?.takeIf { it.isAttachedToWindow } ?: return
         if (draftOpen || shouldFocusSearch) {
             val saved = draft
             val focus = shouldFocusSearch
@@ -419,66 +436,157 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
         }
     }
 
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.rss_articles, menu)
-        val active = ready()
-        listOf(R.id.menu_login, R.id.menu_refresh_sort, R.id.menu_set_source_variable,
-            R.id.menu_edit_source, R.id.menu_clear, R.id.menu_switch_layout,
-            R.id.menu_read_record).forEach { id ->
-            menu.findItem(id)?.isVisible = active && !request.pure
-        }
-        searchView = menu.findItem(R.id.menu_search)?.let { item ->
-            item.isVisible = active && !viewModel.rssSource?.searchUrl.isNullOrBlank()
-            (item.actionView as? SearchView)?.apply {
-                isSubmitButtonEnabled = true
-                queryHint = getString(R.string.rss_search_hint)
-                isEnabled = active
-                setOnSearchClickListener {
-                    if (searchView === this@apply && ready()) draftOpen = true
-                }
-                setOnCloseListener {
-                    if (searchView === this@apply) {
-                        draftOpen = false
-                        draft = ""
+    private fun refreshRouteHeader() {
+        val active = ::request.isInitialized && ready()
+        headerSearchVisible = active && !viewModel.rssSource?.searchUrl.isNullOrBlank()
+        headerOverflowVisible = active && !request.pure
+        searchView?.isEnabled = active
+        if (!headerOverflowVisible) closeHeaderPopup()
+    }
+
+    private fun initRouteHeader() {
+        binding.routeHeader.consumeWindowInsets = false
+        binding.routeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.routeHeader.setContent {
+            LegadoComposeTheme {
+                val expanded = headerSearchVisible && (draftOpen || shouldFocusSearch)
+                val nativeInput: (@Composable () -> Unit)? = if (expanded) {
+                    {
+                        AndroidView(
+                            factory = { context -> createSearchInputHost(context) },
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            onReset = null,
+                            onRelease = { host -> host.removeAllViews() },
+                        )
                     }
-                    false
-                }
-                setOnQueryTextListener(object : SearchView.OnQueryTextListener {
-                    override fun onQueryTextSubmit(query: String): Boolean {
-                        if (searchView === this@apply) submitSearch(query)
-                        return true
-                    }
-                    override fun onQueryTextChange(newText: String): Boolean {
-                        if (searchView === this@apply) draft = newText
-                        return false
-                    }
-                })
+                } else null
+                RouteHeader(
+                    title = headerTitle,
+                    onBack = ::handleBack,
+                    titleContentOverride = nativeInput,
+                    actions = listOf(
+                        RouteHeaderAction(
+                            id = R.id.menu_search, label = stringResource(R.string.search),
+                            icon = painterResource(R.drawable.ic_search),
+                            visible = headerSearchVisible && !expanded,
+                            onClick = {
+                                if (ready() && !viewModel.rssSource?.searchUrl.isNullOrBlank()) {
+                                    draftOpen = true
+                                    shouldFocusSearch = true
+                                }
+                            },
+                        ),
+                        // The old real overflow affordance had no menu item ID.
+                        // Its seven actual items are text-only, not synthetic icons.
+                        RouteHeaderAction(
+                            id = RSS_HEADER_OVERFLOW, label = stringResource(R.string.more_menu),
+                            icon = painterResource(R.drawable.ic_more_vert),
+                            visible = headerOverflowVisible,
+                            onAnchoredClick = ::openHeaderPopup,
+                        ),
+                    ),
+                )
             }
         }
-        val owner = searchView
-        val token = generation
-        owner?.post {
-            if (searchView === owner && canPublish(token)) restoreDraft()
+    }
+
+    private fun createSearchInputHost(context: Context): FrameLayout {
+        val input = searchView ?: SearchView(this).also {
+            searchView = it
+            setupNativeSearch(it)
         }
-        return super.onCompatCreateOptionsMenu(menu)
+        val focused = input.hasFocus()
+        (input.parent as? FrameLayout)?.removeView(input)
+        val token = generation
+        return FrameLayout(context).apply {
+            addView(input, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT))
+            input.post {
+                if (searchView === input && input.parent === this && input.isAttachedToWindow &&
+                    canPublish(token) && ready()) {
+                    input.isEnabled = true
+                    if (focused) shouldFocusSearch = true
+                    restoreDraft()
+                }
+            }
+        }
     }
 
-    override fun onMenuOpened(featureId: Int, menu: Menu): Boolean {
-        menu.findItem(R.id.menu_login)?.isVisible =
-            ready() && !request.pure && !viewModel.rssSource?.loginUrl.isNullOrBlank()
-        return super.onMenuOpened(featureId, menu)
+    private fun setupNativeSearch(input: SearchView) {
+        input.isSubmitButtonEnabled = true
+        input.queryHint = getString(R.string.rss_search_hint)
+        input.isEnabled = ready()
+        input.setOnSearchClickListener {
+            if (searchView === input && ready()) draftOpen = true
+        }
+        input.setOnCloseListener {
+            if (searchView === input) {
+                shouldFocusSearch = false
+                draftOpen = false
+                draft = ""
+            }
+            false
+        }
+        input.setOnQueryTextListener(object : SearchView.OnQueryTextListener {
+            override fun onQueryTextSubmit(query: String): Boolean {
+                if (searchView === input) submitSearch(query)
+                return true
+            }
+            override fun onQueryTextChange(newText: String): Boolean {
+                if (searchView === input) draft = newText
+                return false
+            }
+        })
     }
 
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
+    private fun closeHeaderPopup() {
+        headerPopupEpoch++
+        headerPopup?.dismiss()
+        headerPopup = null
+    }
+
+    private fun openHeaderPopup(anchor: RouteHeaderAnchor) {
+        if (!ready() || request.pure || !anchor.isCurrent()) return
+        closeHeaderPopup()
+        val epoch = headerPopupEpoch
+        val owner = request
+        val token = generation
+        fun isCurrent() = epoch == headerPopupEpoch && ready() && request == owner &&
+            generation == token && !request.pure && anchor.isCurrent()
+        val rows = listOf(
+            R.id.menu_login to R.string.login,
+            R.id.menu_refresh_sort to R.string.refresh_sort,
+            R.id.menu_set_source_variable to R.string.set_source_variable,
+            R.id.menu_edit_source to R.string.edit_source,
+            R.id.menu_switch_layout to R.string.switchLayout,
+            R.id.menu_read_record to R.string.read_record,
+            R.id.menu_clear to R.string.clear,
+        ).filterNot { (id, _) -> id == R.id.menu_login && viewModel.rssSource?.loginUrl.isNullOrBlank() }
+        headerPopup = ModernActionPopup.show(
+            anchorHost = anchor.host,
+            anchorBoundsInWindow = anchor.boundsInWindow,
+            actions = rows.map { (id, label) ->
+                ModernActionPopup.Action(getString(label)) {
+                    if (isCurrent() && (id != R.id.menu_login || !viewModel.rssSource?.loginUrl.isNullOrBlank())) {
+                        dispatchHeaderMenuAction(id)
+                    }
+                }
+            },
+            onClosed = { if (headerPopupEpoch == epoch) headerPopup = null },
+            canDispatch = ::isCurrent,
+        )
+    }
+
+    private fun dispatchHeaderMenuAction(id: Int) {
         val source = viewModel.rssSource
         if (!ready() || request.pure || source == null || activeModal() != null ||
             operationJob?.isActive == true || variableJob?.isActive == true || (editorOwner != null && !editorAbandoned)) {
-            return super.onCompatOptionsItemSelected(item)
+            return
         }
         val owner = request
         val token = generation
         val selection = currentSelection()
-        when (item.itemId) {
+        when (id) {
             R.id.menu_login -> startActivity<SourceLoginActivity> {
                 putExtra("type", "rssSource")
                 putExtra("key", source.sourceUrl)
@@ -488,7 +596,7 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
             }
             R.id.menu_set_source_variable -> setSourceVariable(source, token)
             R.id.menu_edit_source -> {
-                if (editorOwner != null) return true
+                if (editorOwner != null) return
                 editorOwner = owner
                 editorGeneration = token
                 editorAbandoned = false
@@ -513,9 +621,8 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
             R.id.menu_read_record -> showOwnedDialog(ReadRecordDialog(source.sourceUrl).also {
                 it.bindHost(routeLease.child())
             }, token)
-            else -> return super.onCompatOptionsItemSelected(item)
+            else -> return
         }
-        return true
     }
 
     private fun runOperation(
@@ -651,6 +758,7 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
     }
 
     override fun onDestroy() {
+        closeHeaderPopup()
         invalidateRoute()
         epoch.next()
         loadJob?.cancel()

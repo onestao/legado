@@ -1,14 +1,17 @@
 package io.legado.app.ui.book.changesource
 
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
-import android.widget.ImageButton
-import androidx.appcompat.widget.SearchView
-import androidx.appcompat.widget.Toolbar
 import androidx.core.os.bundleOf
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.Lifecycle.State.STARTED
 import androidx.lifecycle.lifecycleScope
@@ -28,25 +31,26 @@ import io.legado.app.databinding.DialogBookChangeSourceBinding
 import io.legado.app.help.book.isWebFile
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.dialogs.alert
-import io.legado.app.lib.theme.elevation
 import io.legado.app.lib.theme.getPrimaryTextColor
 import io.legado.app.lib.theme.primaryColor
 import io.legado.app.lib.theme.primaryTextColor
+import io.legado.app.lib.theme.titleTextColor
 import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.ui.book.read.ReadBookActivity
 import io.legado.app.ui.book.source.edit.BookSourceEditActivity
 import io.legado.app.ui.book.source.manage.BookSourceActivity
+import io.legado.app.ui.widget.compose.RouteHeader
+import io.legado.app.ui.widget.compose.RouteHeaderAction
+import io.legado.app.ui.widget.compose.RouteHeaderPlacement
+import io.legado.app.ui.widget.compose.setLegadoContent
 import io.legado.app.ui.widget.dialog.WaitDialog
 import io.legado.app.ui.widget.recycler.VerticalDivider
 import io.legado.app.utils.ColorUtils
 import io.legado.app.utils.StartActivityContract
-import io.legado.app.utils.applyTint
 import io.legado.app.utils.dpToPx
-import io.legado.app.utils.getCompatDrawable
 import io.legado.app.utils.observeEvent
 import io.legado.app.utils.setLayout
 import io.legado.app.utils.startActivity
-import io.legado.app.utils.transaction
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.delay
@@ -58,7 +62,6 @@ import kotlinx.coroutines.launch
  * 换源界面
  */
 class ChangeBookSourceDialog() : BaseDialogFragment(R.layout.dialog_book_change_source),
-    Toolbar.OnMenuItemClickListener,
     ChangeBookSourceAdapter.CallBack {
 
     constructor(name: String, author: String) : this() {
@@ -70,6 +73,15 @@ class ChangeBookSourceDialog() : BaseDialogFragment(R.layout.dialog_book_change_
 
     private val binding by viewBinding(DialogBookChangeSourceBinding::bind)
     private val groups = linkedSetOf<String>()
+    private var headerAdapter: ChangeSourceDialogHeaderAdapter? = null
+    private var groupMenu = ChangeSourceGroupMenu()
+    private var groupSnapshot by mutableStateOf<ChangeSourceGroupSnapshot?>(null)
+    private var groupCaption by mutableStateOf("")
+    private var checkAuthor by mutableStateOf(false)
+    private var loadInfo by mutableStateOf(false)
+    private var loadToc by mutableStateOf(false)
+    private var loadWordCount by mutableStateOf(false)
+    private var searching by mutableStateOf<Boolean?>(null)
     private val callBack: CallBack? get() = activity as? CallBack
     private val viewModel: ChangeBookSourceViewModel by viewModels()
     private val waitDialog by lazy { WaitDialog(requireContext()) }
@@ -110,20 +122,26 @@ class ChangeBookSourceDialog() : BaseDialogFragment(R.layout.dialog_book_change_
         val context = requireContext()
         val surfaceColor = context.changeSourceSurfaceColor()
         val mutedColor = context.changeSourceMutedColor()
-        binding.toolBar.setBackgroundColor(primaryColor.forceOpaque())
         view.background = context.changeSourceDialogBackground()
         view.clipToOutline = true
         binding.recyclerView.setBackgroundColor(surfaceColor)
         binding.llBottomBar.setBackgroundColor(mutedColor)
         viewModel.initData(arguments, callBack?.oldBook, activity is ReadBookActivity)
-        showTitle()
-        initMenu()
+        initHeader(view, savedInstanceState?.getBundle("changeSourceNativeSearch"))
         initRecyclerView()
-        initNavigationView()
-        initSearchView()
         initBottomBar()
         initLiveData()
         viewModel.searchFinishCallback = searchFinishCallback
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        headerAdapter?.saveState()?.let { outState.putBundle("changeSourceNativeSearch", it) }
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        headerAdapter?.ownerResumed()
     }
 
     override fun onDestroy() {
@@ -133,32 +151,139 @@ class ChangeBookSourceDialog() : BaseDialogFragment(R.layout.dialog_book_change_
 
     override fun onDestroyView() {
         viewModel.searchFinishCallback = null
+        headerAdapter?.dispose()
+        headerAdapter = null
         adapterDataObserver?.let { adapter.unregisterAdapterDataObserver(it) }
         adapterDataObserver = null
         binding.recyclerView.adapter = null
         super.onDestroyView()
     }
 
-    private fun showTitle() {
-        binding.toolBar.title = viewModel.name
-        binding.toolBar.subtitle = viewModel.author
-        binding.toolBar.navigationIcon =
-            getCompatDrawable(androidx.appcompat.R.drawable.abc_ic_ab_back_material)
-        binding.toolBar.elevation = requireContext().elevation
-    }
+    private fun initHeader(routeView: View, savedSearch: Bundle?) {
+        val owner = viewLifecycleOwner
+        val header = ChangeSourceDialogHeaderAdapter(
+            requireContext(),
+            ownerCurrent = {
+                view === routeView && owner.lifecycle.currentState.isAtLeast(STARTED) &&
+                    routeView.isAttachedToWindow && dialog?.isShowing == true
+            },
+            onQueryChanged = { viewModel.screen(it) },
+        )
+        headerAdapter = header
+        header.restoreState(savedSearch)
+        groups.clear()
+        groupMenu = ChangeSourceGroupMenu()
+        groupSnapshot = null
+        groupCaption = getString(R.string.group)
+        checkAuthor = AppConfig.changeSourceCheckAuthor
+        loadInfo = AppConfig.changeSourceLoadInfo
+        loadToc = AppConfig.changeSourceLoadToc
+        loadWordCount = AppConfig.changeSourceLoadWordCount
+        searching = null
 
-    private fun initMenu() {
-        binding.toolBar.inflateMenu(R.menu.change_source)
-        binding.toolBar.menu.applyTint(requireContext())
-        binding.toolBar.setOnMenuItemClickListener(this)
-        binding.toolBar.menu.findItem(R.id.menu_check_author)
-            ?.isChecked = AppConfig.changeSourceCheckAuthor
-        binding.toolBar.menu.findItem(R.id.menu_load_info)
-            ?.isChecked = AppConfig.changeSourceLoadInfo
-        binding.toolBar.menu.findItem(R.id.menu_load_toc)
-            ?.isChecked = AppConfig.changeSourceLoadToc
-        binding.toolBar.menu.findItem(R.id.menu_load_word_count)
-            ?.isChecked = AppConfig.changeSourceLoadWordCount
+        binding.composeHeader.consumeWindowInsets = false
+        binding.composeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.composeHeader.setLegadoContent {
+            val expanded = header.expanded
+            RouteHeader(
+                title = viewModel.name,
+                subtitle = if (expanded) null else viewModel.author,
+                showBack = !expanded,
+                includeStatusBarInsets = false,
+                backgroundOverride = Color(primaryColor.forceOpaque()),
+                foregroundOverride = Color(requireContext().getPrimaryTextColor(ColorUtils.isColorLight(primaryColor))),
+                forceOpaque = true,
+                onBack = { if (canAct(header) && !header.expanded) dismissAllowingStateLoss() },
+                titleContentOverride = if (expanded) ({ header.SearchInput() }) else null,
+                onOverflowOpening = {
+                    checkAuthor = AppConfig.changeSourceCheckAuthor
+                    loadInfo = AppConfig.changeSourceLoadInfo
+                    loadToc = AppConfig.changeSourceLoadToc
+                    loadWordCount = AppConfig.changeSourceLoadWordCount
+                    if (groupSnapshot != null) refreshCurrentGroupSnapshot()
+                },
+                actions = listOf(
+                    RouteHeaderAction(
+                        id = R.id.menu_screen,
+                        label = stringResource(R.string.screen),
+                        icon = painterResource(R.drawable.ic_screen),
+                        iconTint = Color(requireContext().titleTextColor),
+                        visible = !expanded,
+                        onClick = { header.openSearch() },
+                    ),
+                    RouteHeaderAction(
+                        id = R.id.menu_start_stop,
+                        label = stringResource(if (searching == false) R.string.refresh else R.string.stop),
+                        icon = painterResource(when (searching) {
+                            true -> R.drawable.ic_stop_black_24dp
+                            false -> R.drawable.ic_refresh_black_24dp
+                            null -> R.drawable.ic_refresh_white_24dp
+                        }),
+                        iconTint = Color(requireContext().titleTextColor),
+                        onClick = { onHeaderAction(header, R.id.menu_start_stop) },
+                    ),
+                    RouteHeaderAction(
+                        id = R.id.menu_source_manage,
+                        label = stringResource(R.string.book_source_manage),
+                        placement = RouteHeaderPlacement.NEVER,
+                        onClick = { onHeaderAction(header, R.id.menu_source_manage) },
+                    ),
+                    RouteHeaderAction(
+                        id = R.id.menu_refresh_list,
+                        label = stringResource(R.string.refresh_list),
+                        placement = RouteHeaderPlacement.NEVER,
+                        onClick = { onHeaderAction(header, R.id.menu_refresh_list) },
+                    ),
+                    RouteHeaderAction(
+                        id = R.id.menu_check_author,
+                        label = stringResource(R.string.checkAuthor),
+                        checked = checkAuthor,
+                        placement = RouteHeaderPlacement.NEVER,
+                        onClick = { onHeaderAction(header, R.id.menu_check_author) },
+                    ),
+                    RouteHeaderAction(
+                        id = R.id.menu_load_word_count,
+                        label = stringResource(R.string.load_word_count),
+                        checked = loadWordCount,
+                        placement = RouteHeaderPlacement.NEVER,
+                        onClick = { onHeaderAction(header, R.id.menu_load_word_count) },
+                    ),
+                    RouteHeaderAction(
+                        id = R.id.menu_load_info,
+                        label = stringResource(R.string.load_info),
+                        checked = loadInfo,
+                        placement = RouteHeaderPlacement.NEVER,
+                        onClick = { onHeaderAction(header, R.id.menu_load_info) },
+                    ),
+                    RouteHeaderAction(
+                        id = R.id.menu_load_toc,
+                        label = stringResource(R.string.load_toc),
+                        checked = loadToc,
+                        placement = RouteHeaderPlacement.NEVER,
+                        onClick = { onHeaderAction(header, R.id.menu_load_toc) },
+                    ),
+                    RouteHeaderAction(
+                        id = R.id.menu_group,
+                        label = groupCaption,
+                        placement = RouteHeaderPlacement.NEVER,
+                        children = groupSnapshot?.choices.orEmpty().map { choice ->
+                            RouteHeaderAction(
+                                id = choice.id,
+                                label = choice.label,
+                                checked = choice.checked,
+                                onClick = { selectHeaderGroup(header, choice) },
+                            )
+                        },
+                    ),
+                    RouteHeaderAction(
+                        id = R.id.menu_close,
+                        label = stringResource(R.string.close),
+                        placement = RouteHeaderPlacement.NEVER,
+                        onClick = { onHeaderAction(header, R.id.menu_close) },
+                    ),
+                ),
+            )
+        }
     }
 
     private fun initRecyclerView() {
@@ -184,49 +309,6 @@ class ChangeBookSourceDialog() : BaseDialogFragment(R.layout.dialog_book_change_
         return view != null && owner.lifecycle.currentState.isAtLeast(STARTED)
     }
 
-    private fun initSearchView() {
-        val searchView = binding.toolBar.menu.findItem(R.id.menu_screen).actionView as SearchView
-        searchView.setOnCloseListener {
-            showTitle()
-            false
-        }
-        searchView.setOnSearchClickListener {
-            binding.toolBar.title = ""
-            binding.toolBar.subtitle = ""
-            binding.toolBar.navigationIcon = null
-        }
-        searchView.setOnQueryTextListener(object : SearchView.OnQueryTextListener {
-            override fun onQueryTextSubmit(query: String?): Boolean {
-                return false
-            }
-
-            override fun onQueryTextChange(newText: String?): Boolean {
-                viewModel.screen(newText)
-                return false
-            }
-
-        })
-    }
-
-    private fun initNavigationView() {
-        binding.toolBar.navigationIcon =
-            getCompatDrawable(androidx.appcompat.R.drawable.abc_ic_ab_back_material)
-        binding.toolBar.setNavigationContentDescription(
-            androidx.appcompat.R.string.abc_action_bar_up_description
-        )
-        binding.toolBar.setNavigationOnClickListener {
-            dismissAllowingStateLoss()
-        }
-        kotlin.runCatching {
-            val mNavButtonViewField = Toolbar::class.java.getDeclaredField("mNavButtonView")
-            mNavButtonViewField.isAccessible = true
-            val navigationView = mNavButtonViewField.get(binding.toolBar) as ImageButton
-            val isLight = ColorUtils.isColorLight(primaryColor)
-            val textColor = requireContext().getPrimaryTextColor(isLight)
-            navigationView.setColorFilter(textColor)
-        }
-    }
-
     private fun initBottomBar() {
         val textColor = requireContext().primaryTextColor
         binding.tvDur.text = callBack?.oldBook?.originName
@@ -248,18 +330,7 @@ class ChangeBookSourceDialog() : BaseDialogFragment(R.layout.dialog_book_change_
     private fun initLiveData() {
         viewModel.searchStateData.observe(viewLifecycleOwner) {
             binding.refreshProgressBar.isAutoLoading = it
-            if (it) {
-                startStopMenuItem?.let { item ->
-                    item.setIcon(R.drawable.ic_stop_black_24dp)
-                    item.setTitle(R.string.stop)
-                }
-            } else {
-                startStopMenuItem?.let { item ->
-                    item.setIcon(R.drawable.ic_refresh_black_24dp)
-                    item.setTitle(R.string.refresh)
-                }
-            }
-            binding.toolBar.menu.applyTint(requireContext())
+            searching = it
         }
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(STARTED) {
@@ -299,54 +370,54 @@ class ChangeBookSourceDialog() : BaseDialogFragment(R.layout.dialog_book_change_
         }
     }
 
-    private val startStopMenuItem: MenuItem?
-        get() = binding.toolBar.menu.findItem(R.id.menu_start_stop)
+    private fun canAct(header: ChangeSourceDialogHeaderAdapter): Boolean =
+        headerAdapter === header && isViewAlive() && view?.isAttachedToWindow == true &&
+            dialog?.isShowing == true
 
-    override fun onMenuItemClick(item: MenuItem?): Boolean {
-        when (item?.itemId) {
+    private fun onHeaderAction(header: ChangeSourceDialogHeaderAdapter, id: Int) {
+        if (!canAct(header)) return
+        when (id) {
             R.id.menu_check_author -> {
-                AppConfig.changeSourceCheckAuthor = !item.isChecked
-                item.isChecked = !item.isChecked
+                AppConfig.changeSourceCheckAuthor = !checkAuthor
+                checkAuthor = !checkAuthor
                 viewModel.refresh()
             }
 
             R.id.menu_load_info -> {
-                AppConfig.changeSourceLoadInfo = !item.isChecked
-                item.isChecked = !item.isChecked
+                AppConfig.changeSourceLoadInfo = !loadInfo
+                loadInfo = !loadInfo
             }
 
             R.id.menu_load_toc -> {
-                AppConfig.changeSourceLoadToc = !item.isChecked
-                item.isChecked = !item.isChecked
+                AppConfig.changeSourceLoadToc = !loadToc
+                loadToc = !loadToc
             }
 
             R.id.menu_load_word_count -> {
-                AppConfig.changeSourceLoadWordCount = !item.isChecked
-                item.isChecked = !item.isChecked
-                viewModel.onLoadWordCountChecked(item.isChecked)
+                AppConfig.changeSourceLoadWordCount = !loadWordCount
+                loadWordCount = !loadWordCount
+                viewModel.onLoadWordCountChecked(loadWordCount)
             }
 
             R.id.menu_start_stop -> viewModel.startOrStopSearch()
             R.id.menu_source_manage -> startActivity<BookSourceActivity>()
             R.id.menu_close -> dismissAllowingStateLoss()
             R.id.menu_refresh_list -> viewModel.startRefreshList()
-            else -> if (item?.groupId == R.id.source_group && !item.isChecked) {
-                item.isChecked = true
-                if (item.title.toString() == getString(R.string.all_source)) {
-                    AppConfig.searchGroup = ""
-                } else {
-                    AppConfig.searchGroup = item.title.toString()
-                }
-                upGroupMenuName()
-                lifecycleScope.launch(IO) {
-                    viewModel.stopSearch()
-                    if (viewModel.refresh()) {
-                        viewModel.startSearch()
-                    }
-                }
+        }
+    }
+
+    private fun selectHeaderGroup(header: ChangeSourceDialogHeaderAdapter, choice: ChangeSourceGroupChoice) {
+        if (!canAct(header) || groupSnapshot == null) return
+        val current = refreshCurrentGroupSnapshot()
+        val selected = groupMenu.select(choice, current) ?: return
+        AppConfig.searchGroup = selected
+        upGroupMenuName()
+        lifecycleScope.launch(IO) {
+            viewModel.stopSearch()
+            if (viewModel.refresh()) {
+                viewModel.startSearch()
             }
         }
-        return false
     }
 
     private fun scrollToDurSource() {
@@ -449,42 +520,42 @@ class ChangeBookSourceDialog() : BaseDialogFragment(R.layout.dialog_book_change_
     /**
      * 更新分组菜单
      */
-    private fun upGroupMenu() {
-        binding.toolBar.menu.findItem(R.id.menu_group)?.run {
-            subMenu?.transaction { menu ->
-                val selectedGroup = AppConfig.searchGroup
-                menu.removeGroup(R.id.source_group)
-                val allItem = menu.add(R.id.source_group, Menu.NONE, Menu.NONE, R.string.all_source)
-                var hasSelectedGroup = false
-                groups.forEach { group ->
-                    menu.add(R.id.source_group, Menu.NONE, Menu.NONE, group)?.let {
-                        if (group == selectedGroup) {
-                            it.isChecked = true
-                            hasSelectedGroup = true
-                        }
-                    }
-                }
-                menu.setGroupCheckable(R.id.source_group, true, true)
-                if (hasSelectedGroup) {
-                    title = getString(R.string.group) + "(" + AppConfig.searchGroup + ")"
-                } else {
-                    allItem.isChecked = true
-                    title = getString(R.string.group)
-                }
-            }
+    private fun refreshCurrentGroupSnapshot(): ChangeSourceGroupSnapshot {
+        val current = groupMenu.snapshot(
+            groups, AppConfig.searchGroup,
+            getString(R.string.group), getString(R.string.all_source),
+            includeSelectedCaption = true,
+        )
+        // Preserve Book's explicit upGroupMenuName caption until actual
+        // group data or persisted selection changed from the last snapshot.
+        if (groupSnapshot != current) {
+            groupSnapshot = current
+            groupCaption = current.caption
         }
+        return current
     }
 
-    /**
-     * 更新分组菜单名
-     */
+    private fun upGroupMenu() {
+        val snapshot = groupMenu.snapshot(
+            groups, AppConfig.searchGroup,
+            getString(R.string.group), getString(R.string.all_source),
+            includeSelectedCaption = true,
+        )
+        groupSnapshot = snapshot
+        groupCaption = snapshot.caption
+    }
+
     private fun upGroupMenuName() {
-        val menuGroup = binding.toolBar.menu.findItem(R.id.menu_group)
-        val searchGroup = AppConfig.searchGroup
-        if (searchGroup.isEmpty()) {
-            menuGroup?.title = getString(R.string.group)
-        } else {
-            menuGroup?.title = getString(R.string.group) + "($searchGroup)"
+        val selected = AppConfig.searchGroup
+        groupCaption = if (selected.isEmpty()) getString(R.string.group)
+            else getString(R.string.group) + "($selected)"
+        // Unlike the old MenuItem title update, the checked projection must
+        // also be refreshed for the next Compose submenu opening.
+        if (groupSnapshot != null) {
+            groupSnapshot = groupMenu.snapshot(
+                groups, selected, getString(R.string.group), getString(R.string.all_source),
+                includeSelectedCaption = true,
+            )
         }
     }
 

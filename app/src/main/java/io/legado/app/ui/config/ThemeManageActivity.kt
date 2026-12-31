@@ -5,8 +5,6 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -54,6 +52,10 @@ import io.legado.app.ui.widget.compose.setLegadoContent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.painterResource
+import io.legado.app.ui.widget.compose.RouteHeader
+import io.legado.app.ui.widget.compose.RouteHeaderAction
+import io.legado.app.ui.widget.compose.RouteHeaderAnchor
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -135,6 +137,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.SupervisorJob
@@ -189,7 +192,9 @@ class ThemeManageActivity : BaseActivity<ActivityThemeManageBinding>(),
     private var pendingFontTarget = FontTarget.UI
     private var loadVersion = 0
     private var cloudContainerId: String? = null
-    private var containerMenuItem: MenuItem? = null
+    private var containerMenuTitle by mutableStateOf<String?>(null)
+    private var containerMenuGeneration = 0L
+    private var containerMenuJob: Job? = null
     private var containerMenuPopup: ModernActionPopup.Handle? = null
     private val pendingRemoteSyncTasks = linkedMapOf<String, RemoteSyncTask>()
     @Volatile
@@ -251,6 +256,8 @@ class ThemeManageActivity : BaseActivity<ActivityThemeManageBinding>(),
         // Consume once: ordinary Activity recreation must not stack another editor dialog.
         intent.removeExtra(AppearanceSettingsRoutes.EDITOR_GROUP_EXTRA)
         if (editorGroup != null) isNightTheme = AppConfig.isNightTheme
+        updateContainerButton()
+        initComposeHeader()
         initView()
         lifecycleScope.launch {
             kotlin.runCatching {
@@ -276,7 +283,17 @@ class ThemeManageActivity : BaseActivity<ActivityThemeManageBinding>(),
 
     override fun onResume() {
         super.onResume()
-        invalidateOptionsMenu()
+        updateContainerButton()
+    }
+
+    override fun onPause() {
+        closeContainerSelector()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        closeContainerSelector()
+        super.onDestroy()
     }
 
     private fun initView() {
@@ -317,70 +334,98 @@ class ThemeManageActivity : BaseActivity<ActivityThemeManageBinding>(),
         container.addView(cv, index.coerceAtMost(container.childCount))
     }
 
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        containerMenuItem = menu.add(0, MENU_CONTAINER, 0, R.string.theme_s3_container_switch).apply {
-            setIcon(R.drawable.ic_outline_cloud_24)
-            setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+    private fun initComposeHeader() {
+        installManagementRouteHeader(binding.titleBar) {
+            RouteHeader(
+                title = stringResource(R.string.theme_manage_title),
+                onBack = { supportFinishAfterTransition() },
+                actions = listOf(
+                    RouteHeaderAction(
+                        id = MENU_CONTAINER,
+                        label = containerMenuTitle ?: stringResource(R.string.theme_s3_container_switch),
+                        icon = painterResource(R.drawable.ic_outline_cloud_24),
+                        visible = containerMenuTitle != null,
+                        onAnchoredClick = ::showContainerSelector,
+                    ),
+                    RouteHeaderAction(
+                        id = MENU_SYNC_TASKS,
+                        label = stringResource(R.string.package_sync_task_menu),
+                        icon = painterResource(R.drawable.ic_history),
+                        onClick = ::showThemeSyncTasks,
+                    ),
+                ),
+            )
         }
-        menu.add(0, MENU_SYNC_TASKS, 1, R.string.package_sync_task_menu).apply {
-            setIcon(R.drawable.ic_history)
-            setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-        }
-        updateContainerButton()
-        return true
-    }
-
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        if (item.itemId == MENU_CONTAINER) {
-            showContainerSelector()
-            return true
-        }
-        if (item.itemId == MENU_SYNC_TASKS) {
-            showThemeSyncTasks()
-            return true
-        }
-        return super.onCompatOptionsItemSelected(item)
     }
 
     private fun updateContainerButton() {
         val containers = AppCloudStorage.listContainers().filter { it.enabled }
         if (AppCloudStorage.type != CloudStorageType.S3) {
             cloudContainerId = containers.firstOrNull()?.id
-            containerMenuItem?.isVisible = false
+            containerMenuTitle = null
             return
         }
         cloudContainerId = AppCloudStorage.selectedContainer(CLOUD_SCOPE)?.id
             ?: containers.firstOrNull()?.id
-        containerMenuItem?.isVisible = true
-        containerMenuItem?.title = containers.firstOrNull { it.id == cloudContainerId }
+        containerMenuTitle = containers.firstOrNull { it.id == cloudContainerId }
             ?.let(AppCloudStorage::containerDisplayLabel)
             ?: getString(R.string.s3_bucket)
     }
 
-    private fun showContainerSelector() {
-        lifecycleScope.launch {
-            val containers = withContext(Dispatchers.IO) { AppCloudStorage.listContainers().filter { it.enabled } }
+    private fun closeContainerSelector() {
+        containerMenuGeneration++
+        containerMenuJob?.cancel()
+        containerMenuJob = null
+        containerMenuPopup?.dismiss()
+        containerMenuPopup = null
+    }
+
+    private fun showContainerSelector(anchor: RouteHeaderAnchor) {
+        if (containerMenuTitle == null || !anchor.isCurrent()) return
+        closeContainerSelector()
+        val generation = containerMenuGeneration
+        fun isCurrent(): Boolean =
+            generation == containerMenuGeneration && !isFinishing && !isDestroyed &&
+                containerMenuTitle != null && AppCloudStorage.type == CloudStorageType.S3 &&
+                anchor.isCurrent()
+
+        containerMenuJob = lifecycleScope.launch {
+            val containers = withContext(Dispatchers.IO) {
+                AppCloudStorage.listContainers().filter { it.enabled }.map {
+                    it.id to AppCloudStorage.containerDisplayLabel(it)
+                }
+            }
+            if (!isCurrent()) return@launch
             if (containers.isEmpty()) {
                 toastOnUi(R.string.cloud_storage_config_required)
                 return@launch
             }
             val selected = cloudContainerId ?: AppCloudStorage.selectedContainer(CLOUD_SCOPE)?.id
-            val actions = containers.map { container ->
-                ModernActionPopup.Action(AppCloudStorage.containerDisplayLabel(container)) {
-                    if (container.id == selected) return@Action
-                    AppCloudStorage.selectContainer(CLOUD_SCOPE, container.id)
-                    cloudContainerId = container.id
+            val actions = containers.map { (id, label) ->
+                ModernActionPopup.Action(label) {
+                    if (!isCurrent() || id == selected) return@Action
+                    if (AppCloudStorage.listContainers().none { it.enabled && it.id == id }) {
+                        updateContainerButton()
+                        return@Action
+                    }
+                    AppCloudStorage.selectContainer(CLOUD_SCOPE, id)
+                    cloudContainerId = id
                     updateContainerButton()
                     loadThemes()
                 }
             }
             containerMenuPopup = ModernActionPopup.show(
-                anchor = binding.titleBar.toolbar,
+                anchorHost = anchor.host,
+                anchorBoundsInWindow = anchor.boundsInWindow,
                 actions = actions,
-                previousPopup = containerMenuPopup
+                onClosed = {
+                    if (generation == containerMenuGeneration) containerMenuPopup = null
+                },
+                canDispatch = ::isCurrent,
             )
         }
     }
+
     private fun loadThemes() {
         val version = ++loadVersion
         val useCloud = AppConfig.syncThemePackages

@@ -4,11 +4,17 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import io.legado.app.ui.ruleedit.EditorRouteHeader
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import android.view.View
 import androidx.activity.viewModels
 import androidx.annotation.RequiresApi
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import io.legado.app.ui.ruleedit.codeEditorActions
 import androidx.core.view.isGone
 import androidx.core.view.isVisible
 import androidx.core.widget.addTextChangedListener
@@ -59,7 +65,10 @@ class CodeEditActivity :
     private val editor: CodeEditor by lazy { binding.editText }
     private val editorSearcher: EditorSearcher by lazy { editor.searcher }
     private var searchOptions: SearchOptions? = null
-    private var menuSaveBtn: MenuItem? = null
+    private var headerTitle by mutableStateOf<String?>(null)
+    // Mirrors the actual ViewModel initialization and existing wrap preference.
+    private var headerWritable by mutableStateOf(false)
+    private var headerWrap by mutableStateOf(false)
 
     private val isDark
         get() = AppConfig.editTemeAuto && ThemeConfig.isDarkTheme()
@@ -70,9 +79,7 @@ class CodeEditActivity :
         editor.colorScheme = TextMateColorScheme2.create(ThemeRegistry.getInstance()) //先设置颜色,避免一开始的白屏
         viewModel.initData(intent) {
             editor.apply {
-                viewModel.title?.let {
-                    binding.titleBar.title = it
-                }
+                headerTitle = viewModel.title
                 // IME 组合态和提交态同时触发配对时会出现 `())` 这类重复闭合
                 getProps().autoCompletionOnComposing = false
                 nonPrintablePaintingFlags = AppConfig.editNonPrintable
@@ -80,7 +87,7 @@ class CodeEditActivity :
                 upEdit(AppConfig.editFontScale, null, AppConfig.editAutoWrap)
                 setText(viewModel.initialText)
                 editable = viewModel.writable
-                menuSaveBtn?.isVisible = viewModel.writable
+                headerWritable = viewModel.writable
                 requestFocus()
                 postDelayed({
                     val pos = cursor.indexer.getCharPosition(viewModel.cursorPosition)
@@ -89,6 +96,25 @@ class CodeEditActivity :
             }
         }
         initView()
+        initHeader()
+    }
+
+    private fun initHeader() {
+        headerWrap = AppConfig.editAutoWrap
+        binding.composeHeader.consumeWindowInsets = false
+        binding.composeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.composeHeader.setContent {
+            LegadoComposeTheme {
+                EditorRouteHeader(
+                    title = headerTitle ?: getString(R.string.edit_code),
+                    actions = codeEditorActions(headerWritable, headerWrap),
+                    onBack = { supportFinishAfterTransition() },
+                    onAction = ::onHeaderAction,
+                    forceOpaque = true,
+                    onOverflowOpening = { headerWrap = AppConfig.editAutoWrap },
+                )
+            }
+        }
     }
 
     private fun initView() {
@@ -193,19 +219,6 @@ class CodeEditActivity :
             editor.setEditorLanguage(viewModel.language) //每次更改颜色后需要再执行一次语言设置,防止切换主题后高亮颜色不正确
             themeIndex = index
         }
-    }
-
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.code_edit_activity, menu)
-        menuSaveBtn = menu.findItem(R.id.menu_save).apply {
-            isVisible = viewModel.writable
-        }
-        return super.onCompatCreateOptionsMenu(menu)
-    }
-
-    override fun onPrepareOptionsMenu(menu: Menu): Boolean {
-        menu.findItem(R.id.menu_auto_wrap)?.isChecked = AppConfig.editAutoWrap
-        return super.onPrepareOptionsMenu(menu)
     }
 
     private fun setSearchOptions() {
@@ -327,21 +340,21 @@ class CodeEditActivity :
         }
     }
 
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
+    private fun onHeaderAction(id: Int) {
+        when (id) {
             R.id.menu_search -> search()
-            R.id.menu_save -> save(false)
+            R.id.menu_save -> if (headerWritable && viewModel.writable) save(false)
             R.id.menu_format_code -> viewModel.formatCode(editor)
             R.id.menu_change_theme -> showDialogFragment(ChangeThemeDialog())
             R.id.menu_config_settings -> showDialogFragment(SettingsDialog(this, this))
             R.id.menu_auto_wrap -> {
-                item.isChecked = !AppConfig.editAutoWrap
-                upEdit(autoWarp = !AppConfig.editAutoWrap)
-                putPrefBoolean(PreferKey.editAutoWrap, !AppConfig.editAutoWrap)
+                val wrap = !AppConfig.editAutoWrap
+                upEdit(autoWarp = wrap)
+                putPrefBoolean(PreferKey.editAutoWrap, wrap)
+                headerWrap = wrap
             }
             R.id.menu_log -> showDialogFragment<AppLogDialog>()
         }
-        return super.onCompatOptionsItemSelected(item)
     }
 
     override fun finish() {

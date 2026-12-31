@@ -1,8 +1,6 @@
 package io.legado.app.ui.book.bookmark
 
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
 import android.view.ViewGroup
 import androidx.activity.viewModels
 import androidx.compose.runtime.mutableStateOf
@@ -10,6 +8,12 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
+import io.legado.app.ui.widget.compose.setLegadoContent
+import io.legado.app.ui.widget.compose.RouteHeaderPlacement
+import io.legado.app.ui.widget.compose.RouteHeaderAction
+import io.legado.app.ui.widget.compose.RouteHeader
+import androidx.compose.ui.res.stringResource
+import androidx.compose.foundation.layout.consumeWindowInsets
 import io.legado.app.base.VMBaseActivity
 import io.legado.app.constant.AppLog
 import io.legado.app.data.appDb
@@ -46,6 +50,7 @@ class AllBookmarkActivity : VMBaseActivity<ActivityAllBookmarkBinding, AllBookma
     }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        initRouteHeader()
         initComposeContent()
         lifecycleScope.launch {
             appDb.bookmarkDao.flowAll().catch {
@@ -95,13 +100,23 @@ class AllBookmarkActivity : VMBaseActivity<ActivityAllBookmarkBinding, AllBookma
         showDialogFragment(BookmarkDialog(bookmark, position))
     }
 
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.bookmark, menu)
-        return super.onCompatCreateOptionsMenu(menu)
+    private fun initRouteHeader() {
+        binding.routeHeader.consumeWindowInsets = false
+        binding.routeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.routeHeader.setLegadoContent {
+            RouteHeader(
+                title = stringResource(R.string.all_bookmark),
+                onBack = { supportFinishAfterTransition() },
+                actions = listOf(
+                    RouteHeaderAction(id = R.id.menu_export, label = stringResource(R.string.export), placement = RouteHeaderPlacement.NEVER, onClick = { dispatchHeaderAction(R.id.menu_export) }),
+                    RouteHeaderAction(id = R.id.menu_export_md, label = stringResource(R.string.export_md), placement = RouteHeaderPlacement.NEVER, onClick = { dispatchHeaderAction(R.id.menu_export_md) }),
+                ),
+            )
+        }
     }
 
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
+    private fun dispatchHeaderAction(id: Int) {
+        when (id) {
             R.id.menu_export -> exportDir.launch {
                 requestCode = 1
             }
@@ -109,7 +124,6 @@ class AllBookmarkActivity : VMBaseActivity<ActivityAllBookmarkBinding, AllBookma
                 requestCode = 2
             }
         }
-        return super.onCompatOptionsItemSelected(item)
     }
 
 }

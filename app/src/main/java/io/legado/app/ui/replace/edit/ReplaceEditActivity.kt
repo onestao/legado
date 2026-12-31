@@ -4,14 +4,17 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import io.legado.app.ui.ruleedit.EditorRouteHeader
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import android.widget.EditText
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.annotation.RequiresApi
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
+import io.legado.app.ui.ruleedit.replaceEditorActions
 import io.legado.app.ui.ruleedit.RuleEditChrome
 import io.legado.app.base.VMBaseActivity
 import io.legado.app.data.entities.ReplaceRule
@@ -63,15 +66,21 @@ class ReplaceEditActivity :
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         softKeyboardTool.attachToWindow(window)
         initView()
+        binding.composeHeader.consumeWindowInsets = false
+        binding.composeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.composeHeader.setContent {
+            LegadoComposeTheme {
+                EditorRouteHeader(
+                    title = getString(R.string.replace_rule_edit),
+                    actions = replaceEditorActions(),
+                    onBack = { supportFinishAfterTransition() },
+                    onAction = ::onHeaderAction,
+                )
+            }
+        }
         viewModel.initData(intent) {
             upReplaceView(it)
         }
-    }
-
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.replace_edit, menu)
-        menu.findItem(R.id.menu_fullscreen_edit)?.setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
-        return super.onCompatCreateOptionsMenu(menu)
     }
 
     private val textEditLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -106,8 +115,8 @@ class ReplaceEditActivity :
         }
     }
 
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
+    private fun onHeaderAction(id: Int) {
+        when (id) {
             R.id.menu_fullscreen_edit -> onFullEditClicked()
             R.id.menu_save -> viewModel.save(getReplaceRule()) {
                 setResult(RESULT_OK)
@@ -119,7 +128,6 @@ class ReplaceEditActivity :
                 upReplaceView(it)
             }
         }
-        return true
     }
 
     override fun onDestroy() {

@@ -3,10 +3,13 @@ package io.legado.app.ui.book.import.remote
 import android.content.Context
 import android.content.DialogInterface
 import android.os.Bundle
-import android.view.MenuItem
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.widget.dialog.InlineOwnerHeader
+import io.legado.app.ui.widget.dialog.serverDialogActions
 import android.view.View
 import android.view.ViewGroup
-import androidx.appcompat.widget.Toolbar
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -18,14 +21,12 @@ import io.legado.app.constant.AppConst.DEFAULT_WEBDAV_ID
 import io.legado.app.constant.AppLog
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Server
-import io.legado.app.databinding.DialogRecyclerViewBinding
+import io.legado.app.databinding.DialogRecyclerViewComposeHeaderBinding
 import io.legado.app.databinding.ItemServerSelectBinding
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.backgroundColor
-import io.legado.app.lib.theme.primaryColor
 import io.legado.app.ui.widget.compose.ComposeConfirmDialog
 import io.legado.app.ui.widget.recycler.VerticalDivider
-import io.legado.app.utils.applyTint
 import io.legado.app.utils.setLayout
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.viewbindingdelegate.viewBinding
@@ -38,10 +39,9 @@ import kotlinx.coroutines.launch
 /**
  * 服务器配置
  */
-class ServersDialog : BaseDialogFragment(R.layout.dialog_recycler_view),
-    Toolbar.OnMenuItemClickListener {
+class ServersDialog : BaseDialogFragment(R.layout.dialog_recycler_view_compose_header) {
 
-    val binding by viewBinding(DialogRecyclerViewBinding::bind)
+    val binding by viewBinding(DialogRecyclerViewComposeHeaderBinding::bind)
     val viewModel by viewModels<ServersViewModel>()
 
     private val callback get() = (activity as? Callback)
@@ -54,16 +54,24 @@ class ServersDialog : BaseDialogFragment(R.layout.dialog_recycler_view),
 
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
-        binding.toolBar.setBackgroundColor(primaryColor)
-        binding.toolBar.setTitle(R.string.server_config)
         initView()
         initData()
     }
 
     private fun initView() {
-        binding.toolBar.inflateMenu(R.menu.servers)
-        binding.toolBar.menu.applyTint(requireContext())
-        binding.toolBar.setOnMenuItemClickListener(this)
+        binding.composeHeader.consumeWindowInsets = false
+        binding.composeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.composeHeader.setContent {
+            LegadoComposeTheme {
+                InlineOwnerHeader(
+                    title = getString(R.string.server_config),
+                    actions = serverDialogActions(),
+                    onAction = { id -> if (id == R.id.menu_add) showDialogFragment(ServerConfigDialog()) },
+                    dialog = true,
+                    onBack = { dismiss() },
+                )
+            }
+        }
         binding.recyclerView.layoutManager = LinearLayoutManager(requireContext())
         binding.recyclerView.addItemDecoration(VerticalDivider(requireContext()))
         binding.recyclerView.adapter = adapter
@@ -92,13 +100,6 @@ class ServersDialog : BaseDialogFragment(R.layout.dialog_recycler_view),
                 adapter.setItems(it)
             }
         }
-    }
-
-    override fun onMenuItemClick(item: MenuItem): Boolean {
-        when (item.itemId) {
-            R.id.menu_add -> showDialogFragment(ServerConfigDialog())
-        }
-        return true
     }
 
     override fun onDismiss(dialog: DialogInterface) {
