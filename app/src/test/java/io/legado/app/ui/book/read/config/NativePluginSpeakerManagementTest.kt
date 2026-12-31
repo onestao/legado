@@ -4,6 +4,7 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -54,6 +55,8 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
+import org.robolectric.shadows.ShadowChoreographer
+import org.robolectric.shadows.ShadowSystemClock
 import splitties.init.injectAsAppCtx
 import java.io.File
 import java.time.Duration
@@ -121,9 +124,11 @@ class NativePluginSpeakerManagementTest {
             }
             capture("speaker-management-${engine.name}-${widthDp}dp-${if (large) "large" else "normal"}-rows")
             click(play)
+            // Distinguish real semantics dispatch from a headless frame not yet recomposed.
+            assertEquals("Actual preview callback", listOf("preview:a"), callbacks)
             await("active row displays Stop") { description("停止试听 冰糖") != null }
-            assertEquals(listOf("preview:a"), callbacks)
             click(requiredDescription("停止试听 冰糖"))
+            assertEquals("Actual stop callback", listOf("preview:a", "preview:a"), callbacks)
             await("active row displays Play") { description("试听 冰糖") != null }
             click(requiredDescription("调音 冰糖"))
             assertEquals(listOf("preview:a", "preview:a", "tune:a"), callbacks)
@@ -195,14 +200,10 @@ class NativePluginSpeakerManagementTest {
         }) {
             await("speaker management menu anchor") { (description("管理 冰糖")?.boundsInRoot?.height ?: 0f) > 0 }
             click(requiredDescription("管理 冰糖"))
-            // Real separate Compose popup window; bounded individual looper steps avoid the
-            // observed Robolectric idleFor recurring Popup position callback stall.
-            repeat(200) {
-                if (windowLabel(action) == null) {
-                    Snapshot.sendApplyNotifications()
-                    shadowOf(Looper.getMainLooper()).runOneTask()
-                }
-            }
+            // Real PopupLayout gets its own Window. Like the existing native
+            // discovery fixture, process one task plus the remaining fixed frame time;
+            // a queued task alone does not advance paused Choreographer VSYNC.
+            await("actual opened speaker popup: $action", modal = true) { windowLabel(action) != null }
             assertNotNull(windowLabel("从本地目录移除"))
             if (status == PluginSpeakerStatus.ENABLED) assertNotNull(windowLabel("停用")) else assertNull(windowLabel("停用"))
             click(checkNotNull(windowLabel(action)))
@@ -279,7 +280,14 @@ class NativePluginSpeakerManagementTest {
         val density = activity.resources.displayMetrics.density
         val width = (widthDp * density).toInt()
         val height = (780 * density).toInt()
+        val oldFramePaused = ShadowChoreographer.isPaused()
+        val oldFrameDelay = ShadowChoreographer.getFrameDelay()
+        val native = NativeHost(frame, host, width, height, density)
         try {
+            // Do not inherit automatic vsync/clock behavior from another native test.
+            // Use the same fixed, manually stepped frames as the real player native QA.
+            ShadowChoreographer.setPaused(true)
+            ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
             val mode = if (night) "2" else "1"
             prefs.edit().putString(PreferKey.themeMode, mode).commit()
             AppConfig.themeMode = mode
@@ -297,33 +305,60 @@ class NativePluginSpeakerManagementTest {
                     }
                 }
             }
-            NativeHost(frame, host, width, height, density).verify()
+            native.verify()
         } finally {
-            host.disposeComposition()
-            owner.pause().stop().destroy()
-            AppConfig.themeMode = oldMode
-            AppConfig.isEInkMode = oldInk
-            prefs.edit().also { edit ->
-                keys.forEach { edit.remove(it) }
-                saved.forEach { (k, v) -> when(v) {
-                    is String -> edit.putString(k,v); is Int -> edit.putInt(k,v)
-                    is Boolean -> edit.putBoolean(k,v); is Long -> edit.putLong(k,v)
-                    is Float -> edit.putFloat(k,v); is Set<*> -> edit.putStringSet(k,v.filterIsInstance<String>().toSet())
-                    else -> Unit
-                } }
-            }.commit()
+            try {
+                host.disposeComposition()
+                owner.pause().stop().destroy()
+                AppConfig.themeMode = oldMode
+                AppConfig.isEInkMode = oldInk
+                prefs.edit().also { edit ->
+                    keys.forEach { edit.remove(it) }
+                    saved.forEach { (k, v) -> when(v) {
+                        is String -> edit.putString(k,v); is Int -> edit.putInt(k,v)
+                        is Boolean -> edit.putBoolean(k,v); is Long -> edit.putLong(k,v)
+                        is Float -> edit.putFloat(k,v); is Set<*> -> edit.putStringSet(k,v.filterIsInstance<String>().toSet())
+                        else -> Unit
+                    } }
+                }.commit()
+            } finally {
+                native.close()
+                ShadowChoreographer.setFrameDelay(oldFrameDelay)
+                ShadowChoreographer.setPaused(oldFramePaused)
+            }
         }
     }
 
     private class NativeHost(val frame: FrameLayout, val host: ComposeView, val width: Int, val height: Int, val density: Float) {
-        fun settle() {
+        private val renderBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        private val renderCanvas = Canvas(renderBitmap)
+        fun close() { renderBitmap.recycle() }
+        fun settle(modal: Boolean = false) {
             Snapshot.sendApplyNotifications()
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+            val looper = shadowOf(Looper.getMainLooper())
+            if (modal || windowViews().any { it.javaClass.name == "androidx.compose.ui.window.PopupLayout" }) {
+                val start = SystemClock.uptimeMillis()
+                looper.runOneTask()
+                val elapsed = (SystemClock.uptimeMillis() - start).coerceAtLeast(0L)
+                if (elapsed < 16L) ShadowSystemClock.advanceBy(Duration.ofMillis(16L - elapsed))
+            } else looper.idleFor(Duration.ofMillis(16))
             findRoot(host)?.view?.requestLayout()
             host.forceLayout(); frame.forceLayout()
             frame.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
             frame.layout(0, 0, width, height)
+            if (frame.isAttachedToWindow && frame.width > 0 && frame.height > 0) {
+                renderBitmap.eraseColor(0)
+                frame.draw(renderCanvas)
+            }
+            if (modal) {
+                // WindowManager owns actual popup placement; don't synthesize an attach or node.
+                windowViews().filter { it.javaClass.name == "androidx.compose.ui.window.PopupLayout" &&
+                    it.width > 0 && it.height > 0 }.forEach { popup ->
+                    renderBitmap.eraseColor(0)
+                    popup.draw(renderCanvas)
+                }
+            }
         }
         fun nodes() = findRoot(host)?.semanticsOwner?.getAllSemanticsNodes(true).orEmpty()
         fun label(text: String) = nodes().firstOrNull {
@@ -344,16 +379,20 @@ class NativePluginSpeakerManagementTest {
             assertTrue("Action under 48dp: $bounds", bounds.height >= 48f*density-1 && bounds.width >= 48f*density-1)
             assertTrue("Action outside viewport: $bounds", bounds.left >= -1f && bounds.right <= width+1f)
         }
-        fun await(what: String, predicate: () -> Boolean) {
-            repeat(300) { settle(); if (predicate()) return }
-            fail("Timed out waiting for $what")
+        fun await(what: String, modal: Boolean = false, predicate: () -> Boolean) {
+            repeat(300) { settle(modal); if (predicate()) return }
+            val visibleLabels = nodes().mapNotNull { it.config.getOrNull(SemanticsProperties.ContentDescription) }
+            fail("Timed out waiting for $what; actual labels=$visibleLabels; popup windows=${windowViews().map { it.javaClass.simpleName }}")
         }
-        fun windowLabel(text: String): SemanticsNode? {
+        private fun windowViews(): List<View> {
             val type = Class.forName("android.view.WindowManagerGlobal")
             val global = type.getMethod("getInstance").invoke(null)
             val views = type.getDeclaredField("mViews").apply { isAccessible = true }.get(global) as List<*>
-            return views.filterIsInstance<View>().mapNotNull(::findRoot)
-                .flatMap { it.semanticsOwner.getAllSemanticsNodes(true) }.firstOrNull {
+            return views.filterIsInstance<View>().filter { it.isAttachedToWindow }
+        }
+        fun windowLabel(text: String): SemanticsNode? {
+            return windowViews().filter { it.javaClass.name == "androidx.compose.ui.window.PopupLayout" }
+                .mapNotNull(::findRoot).flatMap { it.semanticsOwner.getAllSemanticsNodes(true) }.firstOrNull {
                     it.config.getOrNull(SemanticsProperties.Text)?.any { value -> value.text == text } == true &&
                         SemanticsActions.OnClick in it.config
                 }

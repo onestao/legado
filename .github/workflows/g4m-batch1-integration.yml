@@ -1,4 +1,4 @@
-name: Legado P0ABC scoped runtime, legacy catalog and casting regression (NOT RELEASE)
+name: Legado P0ABC native speaker management targeted fixture retest (NOT RELEASE)
 on:
   push:
     branches: [gate/legado-combined-m3d-g4m-20261231]
@@ -23,12 +23,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = a18464fe24d9ab30a982f6679502ebeea36dbb2e
+          test "$(git rev-parse HEAD^)" = 7cca6da30a62407a8bc935a6db91afd2c8c82ff5
 
           mkdir -p m3d-integration-results
           git rev-parse HEAD HEAD^{tree} > m3d-integration-results/identity.txt
-          git diff --name-status a18464fe24d9ab30a982f6679502ebeea36dbb2e HEAD > m3d-integration-results/scope.txt
-          git diff --check a18464fe24d9ab30a982f6679502ebeea36dbb2e HEAD
+          git diff --name-status 7cca6da30a62407a8bc935a6db91afd2c8c82ff5 HEAD > m3d-integration-results/scope.txt
+          git diff --check 7cca6da30a62407a8bc935a6db91afd2c8c82ff5 HEAD
           # Before publishing candidate, root replaces this marker with exact reviewed
           # path + blob identities. Fail closed until the scope is fully sealed.
           test -f .github/scripts/legado-bc-expected.json
@@ -36,7 +36,7 @@ jobs:
           import json, subprocess, pathlib
           path = pathlib.Path('.github/scripts/legado-bc-expected.json')
           expected = json.loads(path.read_text())
-          actual = subprocess.check_output(['git','diff','--name-only','a18464fe24d9ab30a982f6679502ebeea36dbb2e','HEAD'],text=True).splitlines()
+          actual = subprocess.check_output(['git','diff','--name-only','7cca6da30a62407a8bc935a6db91afd2c8c82ff5','HEAD'],text=True).splitlines()
           assert set(actual) == set(expected) | {str(path)}
           for f, sha in expected.items():
               got = subprocess.check_output(['git','rev-parse','HEAD:'+f],text=True).strip()
@@ -70,7 +70,7 @@ jobs:
           set -euo pipefail
           bash ./gradlew :app:dependencies --configuration appDebugRuntimeClasspath --console=plain > m3d-integration-results/runtime-graph.txt
           ! grep -q 'FAILED' m3d-integration-results/runtime-graph.txt
-      - name: Compile unified runtime and legacy voice management with affected regressions
+      - name: Compile candidate and retest native speaker management only
         shell: bash
         env:
           NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
@@ -83,7 +83,7 @@ jobs:
           IDENTITY=(-Pabi=x86_64 -PRELEASE_STORE_FILE=ci-debug.keystore -PRELEASE_STORE_PASSWORD=legado-ci-debug -PRELEASE_KEY_ALIAS=legado-ci-debug -PRELEASE_KEY_PASSWORD=legado-ci-debug)
           NATIVE=(-PnativeQaResources=true "-Porg.gradle.java.installations.paths=$NATIVE_QA_JAVA_HOME")
           COMMON=(--continue --console=plain --no-daemon --max-workers=2 --build-cache --stacktrace '-Dorg.gradle.jvmargs=-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8')
-          FILTERS=(--tests "*BookRoleCastingPlanTest" --tests "*LegacyDynamicVoiceReviewTest" --tests "*NativePluginSpeakerManagementTest" --tests "*HostProviderAttemptBoundaryTest" --tests "*NormalRouteRuntimeHealthTest" --tests "*PluginSpeakerPolicyTest" --tests "*TtsPluginCatalogAndRoutingTest" --tests "*DynamicSpeakerCatalogSafetyTest" --tests "*GuardedReadAloudCueTest" --tests "*ReadAloudAutoWireAdmissionTest" --tests "*ReadAloudOfflinePolicyTest" --tests "*ReadAloudOfflineVoiceEvidenceTest" --tests "*ReadAloudQueueEpochTest" --tests "*NextChapterReadAloudPolicyTest" --tests "*HttpTtsGatewayConfigTest")
+          FILTERS=(--tests "*NativePluginSpeakerManagementTest")
           set +e
           bash ./gradlew :app:checkAppDebugAarMetadata :app:checkAppDebugDuplicateClasses :app:processAppDebugMainManifest :app:compileAppDebugKotlin :app:compileAppDebugJavaWithJavac :app:compileAppDebugAndroidTestKotlin :app:compileAppDebugAndroidTestJavaWithJavac :app:assembleAppDebug :app:assembleAppDebugAndroidTest :app:testAppDebugUnitTest "${FILTERS[@]}" "${IDENTITY[@]}" "${NATIVE[@]}" "${COMMON[@]}" 2>&1 | tee m3d-integration-results/compile.log
           status=${PIPESTATUS[0]}
@@ -95,7 +95,7 @@ jobs:
           elif (( status != 0 )); then
             exit "$status"
           fi
-          printf '%s\n' 'M3D_G4M_P0ABC_COMPILED_AFFECTED_REGRESSIONS_NOT_DEVICE_OR_RELEASE' > m3d-integration-results/compile-status.txt
+          printf '%s\n' 'M3D_G4M_P0ABC_NATIVE_SPEAKER_RETEST_NOT_DEVICE_OR_RELEASE' > m3d-integration-results/compile-status.txt
       - name: Retain signed test pair and exact identity
         if: always()
         shell: bash
@@ -118,14 +118,14 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: legado-abc-debug-pair-NOT-RELEASE
+          name: legado-abc-native-retest-debug-pair-NOT-RELEASE
           path: m3d-integration-apks/
           if-no-files-found: ignore
           retention-days: 7
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: legado-abc-results
+          name: legado-abc-native-retest-results
           path: |
             m3d-integration-results/
             modules/tts-plugin-api/build/test-results/

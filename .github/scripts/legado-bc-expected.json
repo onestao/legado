@@ -1,15 +1,4 @@
 {
-  "app/src/main/java/io/legado/app/help/readaloud/plugin/LegacyDynamicVoiceReview.kt": "4975e3cbc8d59fddb5597860596636b74c7b409d",
-  "app/src/main/java/io/legado/app/help/readaloud/plugin/TtsPluginManager.kt": "a47c5b60e68e19a6e0effe92a5f6e93cfb2d65d1",
-  "app/src/main/java/io/legado/app/help/readaloud/speech/SpeechRouteAvailability.kt": "4bc357cd3c6018fc5101d010e666da141d1c7b96",
-  "app/src/main/java/io/legado/app/ui/book/read/config/TtsPluginManageDialog.kt": "7abb05e55a77ab7470aea11a3fc55cc6ba634566",
-  "app/src/main/java/io/legado/app/ui/book/read/config/VoiceSamplePlayer.kt": "ea37f67f40d21f7cb593fb6496fd6adcffbb9125",
-  "app/src/test/java/io/legado/app/help/readaloud/plugin/LegacyDynamicVoiceReviewTest.kt": "6e6a4d8ea1641c88b33915a5e0387eb5799843f1",
-  "app/src/test/java/io/legado/app/ui/book/read/config/NativePluginSpeakerManagementTest.kt": "22adc73e759799548c1ab051f6f0079e8e83930c",
-  "app/src/test/java/io/legado/app/help/readaloud/plugin/HostProviderAttemptBoundaryTest.kt": "4edcfcb63d6f9312fc75cbd8b19e1f117426bf92",
-  "app/src/test/java/io/legado/app/help/readaloud/speech/BookRoleCastingPlanTest.kt": "1684f0eeaa1305ecccab550975a6d06ac595e30e",
-  "app/src/main/java/io/legado/app/help/readaloud/speech/NormalRouteRuntimeHealth.kt": "3f0b25543960958c00be26b5d4925cdcbda77c06",
-  "app/src/main/java/io/legado/app/service/HttpReadAloudService.kt": "04f75e7c3ba59efe1ed33edb287335a705f45902",
-  "app/src/test/java/io/legado/app/help/readaloud/speech/NormalRouteRuntimeHealthTest.kt": "c4795b6c868f997b815a050a7495d138d6efd3cd",
-  ".github/workflows/g4m-batch1-integration.yml": "68d5619eb4b88398ca5e6f6913379b232fcad07a"
+  "app/src/test/java/io/legado/app/ui/book/read/config/NativePluginSpeakerManagementTest.kt": "bcb5069d441f3be4cf8d69c3f7407016f462042d",
+  ".github/workflows/g4m-batch1-integration.yml": "ccd0546d301890d50a56d0621a9279f7a26aaab8"
 }
