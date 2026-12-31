@@ -1,0 +1,6 @@
+{
+  ".github/workflows/g4m-batch1-integration.yml": "0d6a37c7d2f4365545dff374e16334cbbb24b446",
+  "app/src/main/java/io/legado/app/ui/book/read/ReadBookActivity.kt": "25d29d7ed004562272277d1b2f644f934dd9f36a",
+  "app/src/main/java/io/legado/app/ui/book/read/ReaderSearchNavigationState.kt": "8548347481fc832e76663efae3560c5dea87188b",
+  "app/src/test/java/io/legado/app/ui/book/read/ReaderSearchNavigationCompletionTest.kt": "bb24d234e4346755d68e2d86ea2673ba0263b08f"
+}

@@ -1,15 +1,15 @@
-name: G4-M OFF03 and Android Fixture Compilation Gate (NOT RELEASE)
+name: Legado M3D Reader and G4M unified candidate (NOT RELEASE)
 on:
   push:
-    branches: [gate/g4m-offline-integration-20261231]
+    branches: [gate/legado-combined-m3d-g4m-20261231]
 permissions:
   contents: read
 concurrency:
-  group: g4m-offline-integration
+  group: legado-m3d-g4m-unified
   cancel-in-progress: false
 jobs:
   compile-and-unit:
-    if: github.repository == 'onestao/legado' && github.ref_name == 'gate/g4m-offline-integration-20261231'
+    if: github.repository == 'onestao/legado' && github.ref_name == 'gate/legado-combined-m3d-g4m-20261231'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -23,20 +23,20 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = c9e76e0ca01d2aad222eba676f127b6192c00c29
+          test "$(git rev-parse HEAD^)" = 9fa36a2d6c8e93057a89e34d00d12d4de78650c9
 
           mkdir -p m3d-integration-results
           git rev-parse HEAD HEAD^{tree} > m3d-integration-results/identity.txt
-          git diff --name-status c9e76e0ca01d2aad222eba676f127b6192c00c29 HEAD > m3d-integration-results/scope.txt
-          git diff --check c9e76e0ca01d2aad222eba676f127b6192c00c29 HEAD
+          git diff --name-status 9fa36a2d6c8e93057a89e34d00d12d4de78650c9 HEAD > m3d-integration-results/scope.txt
+          git diff --check 9fa36a2d6c8e93057a89e34d00d12d4de78650c9 HEAD
           # Before publishing candidate, root replaces this marker with exact reviewed
           # path + blob identities. Fail closed until the scope is fully sealed.
-          test -f .github/scripts/g4m-batch3-expected.json
+          test -f .github/scripts/legado-combined-expected.json
           python3 - <<'PY'
           import json, subprocess, pathlib
-          path = pathlib.Path('.github/scripts/g4m-batch3-expected.json')
+          path = pathlib.Path('.github/scripts/legado-combined-expected.json')
           expected = json.loads(path.read_text())
-          actual = subprocess.check_output(['git','diff','--name-only','c9e76e0ca01d2aad222eba676f127b6192c00c29','HEAD'],text=True).splitlines()
+          actual = subprocess.check_output(['git','diff','--name-only','9fa36a2d6c8e93057a89e34d00d12d4de78650c9','HEAD'],text=True).splitlines()
           assert set(actual) == set(expected) | {str(path)}
           for f, sha in expected.items():
               got = subprocess.check_output(['git','rev-parse','HEAD:'+f],text=True).strip()
@@ -70,7 +70,7 @@ jobs:
           set -euo pipefail
           bash ./gradlew :app:dependencies --configuration appDebugRuntimeClasspath --console=plain > m3d-integration-results/runtime-graph.txt
           ! grep -q 'FAILED' m3d-integration-results/runtime-graph.txt
-      - name: Compile corrected OFF03 with both Android fixtures and affected regressions
+      - name: Compile unified Reader and G4M source with only affected regressions
         shell: bash
         env:
           NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
@@ -83,7 +83,7 @@ jobs:
           IDENTITY=(-Pabi=x86_64 -PRELEASE_STORE_FILE=ci-debug.keystore -PRELEASE_STORE_PASSWORD=legado-ci-debug -PRELEASE_KEY_ALIAS=legado-ci-debug -PRELEASE_KEY_PASSWORD=legado-ci-debug)
           NATIVE=(-PnativeQaResources=true "-Porg.gradle.java.installations.paths=$NATIVE_QA_JAVA_HOME")
           COMMON=(--continue --console=plain --no-daemon --max-workers=2 --build-cache --stacktrace '-Dorg.gradle.jvmargs=-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8')
-          FILTERS=(--tests "*FileTtsHostRegistryTest" --tests "*FileTtsRouteIdentityTest" --tests "*ReadAloudOfflinePolicyTest" --tests "*ReadAloudOfflineVoiceEvidenceTest" --tests "*ReadBookReadAloudContractTest" --tests "*ReadAloudQueueEpochTest" --tests "*NextChapterReadAloudPolicyTest" --tests "*FrozenNextRoleProviderTest" --tests "*NextRoleHandoffLeaseTest" --tests "*RoleCacheAtomicCommitRoomTest" --tests "*HttpTtsGatewayConfigTest")
+          FILTERS=(--tests "*ReaderSearchNavigationCompletionTest" --tests "*ReadBookReadAloudContractTest" --tests "*ReadAloudQueueEpochTest" --tests "*NextChapterReadAloudPolicyTest")
           set +e
           bash ./gradlew :app:checkAppDebugAarMetadata :app:checkAppDebugDuplicateClasses :app:processAppDebugMainManifest :app:compileAppDebugKotlin :app:compileAppDebugJavaWithJavac :app:compileAppDebugAndroidTestKotlin :app:compileAppDebugAndroidTestJavaWithJavac :app:assembleAppDebug :app:assembleAppDebugAndroidTest :app:testAppDebugUnitTest "${FILTERS[@]}" "${IDENTITY[@]}" "${NATIVE[@]}" "${COMMON[@]}" 2>&1 | tee m3d-integration-results/compile.log
           status=${PIPESTATUS[0]}
@@ -95,7 +95,7 @@ jobs:
           elif (( status != 0 )); then
             exit "$status"
           fi
-          printf '%s\n' 'G4M_OFF03_R3_HIDDEN_COMPILED_FOCUSED_TESTS_NOT_DEVICE_OR_RELEASE' > m3d-integration-results/compile-status.txt
+          printf '%s\n' 'M3D_G4M_UNIFIED_COMPILED_AFFECTED_REGRESSIONS_NOT_DEVICE_OR_RELEASE' > m3d-integration-results/compile-status.txt
       - name: Retain signed test pair and exact identity
         if: always()
         shell: bash
@@ -118,14 +118,14 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: g4m-batch3-debug-pair-NOT-RELEASE
+          name: legado-combined-debug-pair-NOT-RELEASE
           path: m3d-integration-apks/
           if-no-files-found: ignore
           retention-days: 7
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: g4m-batch3-results
+          name: legado-combined-results
           path: |
             m3d-integration-results/
             modules/tts-plugin-api/build/test-results/
