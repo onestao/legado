@@ -158,14 +158,15 @@ internal class ReaderRouteLiveSourceHub(val root:ReaderGlassRootLayout,val sourc
 
 /** One menu/search/pill/popover group in the Activity's actual source owner.
  * Closing or changing one visual presentation does not clear other groups. */
-internal class ReaderRouteLiveSourceGroup(private val root:View) {
+internal class ReaderRouteLiveSourceGroup(private val root:View,private val directMenu:Boolean=false) {
     private class Rail(val identity:Any,val surface:View,
-        val prepare:(Long)->Unit,val current:()->Boolean,val revision:()->Long?,val damage:()->Unit)
+        val prepare:(Long)->Unit,val current:()->Boolean,val revision:()->Long?,val damage:()->Unit,
+        val placementCurrent:()->Boolean,val invalidateDraw:()->Unit)
     private var boundHub:ReaderRouteLiveSourceHub?=null
     private var desired=emptyMap<ReaderRouteMaterialRegion,ReaderRouteCaptureCharge>()
     private val hub:ReaderRouteLiveSourceHub? get() {
         if(closed)return null
-        val candidate=(root.parent as? ReaderGlassRootLayout)?.readerLiveSourceHub()?:return null
+        val candidate=(root.parent as? ReaderGlassRootLayout)?.readerLiveSourceHub(directMenu)?:return null
         if(boundHub!==candidate) {
             boundHub=candidate
             if(desired.isNotEmpty())candidate.reserve(this,desired)
@@ -222,15 +223,23 @@ internal class ReaderRouteLiveSourceGroup(private val root:View) {
     internal fun cancelAllocationWait(){boundHub?.cancelAllocationWait(this)}
     internal fun isRegistered(slot:ReaderRouteMaterialRegion,identity:Any):Boolean =
         rails[slot]?.identity===identity&&boundHub?.closed==false
+    /** Direct draw separately proves live per-slot geometry; this check keeps
+     * even settled interval draws anchored to the real current root/source. */
+    internal fun directAnchorCurrent(slot:ReaderRouteMaterialRegion,identity:Any,content:ViewGroup,allocation:Int):Boolean {
+        val rail=rails[slot]?:return false
+        val route=boundHub?:return false
+        return directMenu&&rail.identity===identity&&source===content&&
+            route.plan(this)[slot]?.pixels==allocation&&validBinding(content,rail.surface,route)
+    }
     internal fun invalidateReceipt(){coherentRevision=null;coherentGeneration=null}
     internal fun retireReceipt(){
         invalidateReceipt()
         // Invalidate actual consumer, not merely root display list. RenderNode
         // may otherwise replay a previously recorded hardware display list.
-        rails.values.toList().forEach{it.surface.invalidate();it.damage()}
+        rails.values.toList().forEach{it.invalidateDraw();it.damage()}
     }
-    private fun validBinding(content:ViewGroup,surface:View):Boolean {
-        val route=hub?:return false
+    private fun validBinding(content:ViewGroup,surface:View,selected:ReaderRouteLiveSourceHub?=hub):Boolean {
+        val route=selected?:return false
         return !closed&&!route.closed&&root.isAttachedToWindow&&surface.isAttachedToWindow&&content.isAttachedToWindow&&
             root.parent===route.root&&content===route.source&&content.parent===route.root&&content!==root&&
             readerRouteOwnsSurface(root,surface){it.parent as? View}&&
@@ -238,13 +247,26 @@ internal class ReaderRouteLiveSourceGroup(private val root:View) {
             route.root.viewTreeObserver.isAlive&&surface.viewTreeObserver===route.root.viewTreeObserver&&
             content.viewTreeObserver===route.root.viewTreeObserver
     }
+    private fun validRail(content:ViewGroup,rail:Rail):Boolean =
+        validBinding(content,rail.surface)&&rail.placementCurrent()
     fun observe(slot:ReaderRouteMaterialRegion,identity:Any,content:ViewGroup,surface:View,prepare:(Long)->Unit,
-        current:()->Boolean,revision:()->Long?,onDamage:()->Unit):Boolean {
+        current:()->Boolean,revision:()->Long?,onDamage:()->Unit):Boolean =
+        !directMenu&&observeBinding(slot,identity,content,surface,prepare,current,revision,onDamage,{true},{surface.invalidate()},null)
+    /** Direct Compose consumer still anchors to the actual descendant Compose
+     * View. Its per-slot live coordinates are separately validated every pass. */
+    fun observeDirect(slot:ReaderRouteMaterialRegion,identity:Any,content:ViewGroup,composeHost:View,
+        allocation:Int,prepare:(Long)->Unit,current:()->Boolean,revision:()->Long?,onDamage:()->Unit,
+        placementCurrent:()->Boolean,invalidateDraw:()->Unit):Boolean =
+        directMenu&&slot in setOf(ReaderRouteMaterialRegion.TOP,ReaderRouteMaterialRegion.BOTTOM)&&
+            observeBinding(slot,identity,content,composeHost,prepare,current,revision,onDamage,placementCurrent,invalidateDraw,allocation)
+    private fun observeBinding(slot:ReaderRouteMaterialRegion,identity:Any,content:ViewGroup,surface:View,
+        prepare:(Long)->Unit,current:()->Boolean,revision:()->Long?,onDamage:()->Unit,
+        placementCurrent:()->Boolean,invalidateDraw:()->Unit,expectedPixels:Int?):Boolean {
         val p=content as? GlassContentRevisionSource ?:return false
         val route=hub?:return false
-        if(slot !in required||!validBinding(content,surface))return false
+        if(slot !in required||!validBinding(content,surface)||!placementCurrent())return false
         if(slot !in route.plan(this)&&!route.reserve(this,desired))return false
-        if(slot !in route.plan(this))return false
+        if(slot !in route.plan(this)||expectedPixels!=null&&route.plan(this)[slot]?.pixels!=expectedPixels)return false
         val existing=rails[slot]
         if(existing!=null)return existing.identity===identity&&existing.surface===surface&&source===content&&producer===p
         if(rails.isNotEmpty()&&(source!==content||producer!==p))return false
@@ -252,7 +274,7 @@ internal class ReaderRouteLiveSourceGroup(private val root:View) {
             if(!route.activate(this))return false
             source=content;producer=p
         }
-        rails[slot]=Rail(identity,surface,prepare,current,revision,onDamage)
+        rails[slot]=Rail(identity,surface,prepare,current,revision,onDamage,placementCurrent,invalidateDraw)
         route.changed()
         return true
     }
@@ -268,7 +290,7 @@ internal class ReaderRouteLiveSourceGroup(private val root:View) {
         source=null;producer=null;boundHub?.release(this);boundHub=null
     }
     internal fun routeClosed() {
-        rails.values.toList().forEach{it.surface.invalidate()}
+        rails.values.toList().forEach{it.invalidateDraw()}
         rails.clear();wakes.clear();invalidateReceipt();source=null;producer=null;boundHub=null
     }
     internal fun onSourceDamage(routePreparing:Boolean) {
@@ -281,7 +303,7 @@ internal class ReaderRouteLiveSourceGroup(private val root:View) {
     }
     fun requestMotionFrame(slots:Set<ReaderRouteMaterialRegion>):Boolean {
         val content=source?:return false
-        if(closed||slots.isEmpty()||required!=slots||slots.any{rails[it]?.let{r->validBinding(content,r.surface)}!=true})return false
+        if(closed||slots.isEmpty()||required!=slots||slots.any{rails[it]?.let{r->validRail(content,r)}!=true})return false
         sharedMotionFrames++;hub?.invalidate();return true
     }
     fun requestWake(slot:ReaderRouteMaterialRegion,identity:Any,delayMs:Long) {
@@ -299,14 +321,14 @@ internal class ReaderRouteLiveSourceGroup(private val root:View) {
         if(closed||preparing)return
         val previousReceipt=coherentRevision!=null
         invalidateReceipt()
-        fun reject(){if(previousReceipt)rails.values.toList().forEach{it.surface.invalidate()}}
+        fun reject(){if(previousReceipt)rails.values.toList().forEach{it.invalidateDraw()}}
         val content=source?:run{reject();return}
         val p=producer?:run{reject();return}
         val route=hub?:run{reject();return}
         if(expected==null||route.generation!=planGeneration){reject();return}
         val slots=required.toList().sortedBy{it.ordinal}
         if(slots.isEmpty()||route.plan(this).keys!=required||
-            slots.any{rails[it]?.let{r->validBinding(content,r.surface)}!=true}){reject();return}
+            slots.any{rails[it]?.let{r->validRail(content,r)}!=true}){reject();return}
         val snapshot=slots.map{it to checkNotNull(rails[it])}
         preparePasses++;preparing=true
         val rev=try {
@@ -318,14 +340,14 @@ internal class ReaderRouteLiveSourceGroup(private val root:View) {
                     rails[slot]===rail&&source===content&&producer===p
                 },{slot,wanted->
                     val rail=snapshot.first{it.first==slot}.second
-                    rails[slot]===rail&&source===content&&producer===p&&validBinding(content,rail.surface)&&
+                    rails[slot]===rail&&source===content&&producer===p&&validRail(content,rail)&&
                         rail.revision()==wanted&&rail.current()
                 },{preparationExceptions++})
         }finally{preparing=false}
         val accepted=try {
             rev==expected&&route.generation==planGeneration&&required==slots.toSet()&&
                 route.plan(this).keys==required&&source===content&&producer===p&&
-                snapshot.all{(slot,rail)->rails[slot]===rail&&validBinding(content,rail.surface)}&&p.glassContentRevision==rev
+                snapshot.all{(slot,rail)->rails[slot]===rail&&validRail(content,rail)}&&p.glassContentRevision==rev
         }catch(_:RuntimeException){preparationExceptions++;false}
         if(accepted){coherentRevision=rev;coherentGeneration=planGeneration;coherentPasses++}
         else {
@@ -342,7 +364,7 @@ internal class ReaderRouteLiveSourceGroup(private val root:View) {
         val valid=try {
             !closed&&route.generation==planGeneration&&required==slots&&route.plan(this).keys==slots&&slots.isNotEmpty()&&
                 p.glassContentRevision==rev&&slots.all{slot->rails[slot]?.let{rail->
-                    validBinding(content,rail.surface)&&rail.revision()==rev&&rail.current()&&rails[slot]===rail
+                    validRail(content,rail)&&rail.revision()==rev&&rail.current()&&rails[slot]===rail
                 }==true}&&source===content&&producer===p&&required==slots&&
                 route.generation==planGeneration&&p.glassContentRevision==rev
         }catch(_:RuntimeException){receiptExceptions++;false}
@@ -358,7 +380,7 @@ internal class ReaderRouteLiveSourceGroup(private val root:View) {
         return try {
             val rev=p.glassContentRevision?:return false
             if(closed||required!=slots||route.plan(this).keys!=slots||slots.isEmpty()||slots.any{slot->
-                rails[slot]?.let{rail->validBinding(content,rail.surface)&&rail.revision()==rev&&
+                rails[slot]?.let{rail->validRail(content,rail)&&rail.revision()==rev&&
                     rail.current()&&rails[slot]===rail}!=true
             }||source!==content||producer!==p||required!=slots||route.generation!=planGeneration||p.glassContentRevision!=rev)return false
             coherentRevision=rev;coherentGeneration=planGeneration;true
@@ -574,7 +596,7 @@ private class ReaderMenuIncumbentLiveSourceOwner(private val root:View) {
 
 /** In production this facade delegates to the unchanged incumbent owner.
  * A synthetic DEBUG route explicitly opts into the entire route group. */
-internal class ReaderMenuSharedLiveSourceOwner(private val root:View) {
+internal class ReaderMenuSharedLiveSourceOwner(private val root:View,private val directMenu:Boolean=false) {
     private var current:ReaderRouteLiveSourceGroup?=null
     private var incumbent:ReaderMenuIncumbentLiveSourceOwner?=null
     private var configured=emptySet<ReaderRouteMaterialRegion>()
@@ -586,12 +608,12 @@ internal class ReaderMenuSharedLiveSourceOwner(private val root:View) {
         // Selector does not depend on attachment or actual renderer readiness.
         // If parent isn't assigned yet, resolve on the first real observation.
         if(root.parent==null)return
-        if(parent?.readerRouteFixtureRequested()==true) {
-            val group=ReaderRouteLiveSourceGroup(root)
+        if(parent!=null&&(directMenu||parent.readerRouteFixtureRequested())) {
+            val group=ReaderRouteLiveSourceGroup(root,directMenu)
             current=group
             group.configure(configured)
             if(requested.keys==configured)group.configureAllocations(requested)
-        } else {
+        } else if(!directMenu) {
             incumbent=ReaderMenuIncumbentLiveSourceOwner(root).also{it.configure(oldSlots(configured))}
         }
     }
@@ -618,12 +640,21 @@ internal class ReaderMenuSharedLiveSourceOwner(private val root:View) {
     fun waitForAllocation(retry:()->Unit){current?.waitForAllocation(retry)}
     fun cancelAllocationWait(){current?.cancelAllocationWait()}
     fun isRegistered(slot:ReaderRouteMaterialRegion,identity:Any)=current?.isRegistered(slot,identity)==true
+    fun directAnchorCurrent(slot:ReaderRouteMaterialRegion,identity:Any,content:ViewGroup,allocation:Int)=
+        directMenu&&current?.directAnchorCurrent(slot,identity,content,allocation)==true
     fun observe(slot:ReaderRouteMaterialRegion,identity:Any,content:ViewGroup,surface:View,prepare:(Long)->Unit,
         current:()->Boolean,revision:()->Long?,onDamage:()->Unit):Boolean {
         choose()
         this.current?.let{return it.observe(slot,identity,content,surface,prepare,current,revision,onDamage)}
         val old=oldSlot(slot)?:return false
         return incumbent?.observe(old,identity,content,surface,prepare,current,revision,onDamage)==true
+    }
+    fun observeDirect(slot:ReaderRouteMaterialRegion,identity:Any,content:ViewGroup,composeHost:View,
+        allocation:Int,prepare:(Long)->Unit,current:()->Boolean,revision:()->Long?,onDamage:()->Unit,
+        placementCurrent:()->Boolean,invalidateDraw:()->Unit):Boolean {
+        choose()
+        return directMenu&&this.current?.observeDirect(slot,identity,content,composeHost,allocation,prepare,
+            current,revision,onDamage,placementCurrent,invalidateDraw)==true
     }
     fun unobserve(slot:ReaderRouteMaterialRegion,identity:Any) {
         current?.unobserve(slot,identity);oldSlot(slot)?.let{incumbent?.unobserve(it,identity)}

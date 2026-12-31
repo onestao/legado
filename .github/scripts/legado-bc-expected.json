@@ -1,3 +1,13 @@
 {
-  ".github/workflows/g4m-batch1-integration.yml": "db20bc94cdd8b982f27b80e9527a41260095bf2f"
+  "app/src/main/java/io/legado/app/ui/book/read/ReadMenu.kt": "c5068e182fca22712539be15bc05174c20d44db2",
+  "app/src/main/java/io/legado/app/ui/book/read/ReaderGlassSourceLayout.kt": "f65c9d48955bdc5f5fdc4dbe64adfa32091dd12c",
+  "app/src/main/java/io/legado/app/ui/book/read/ReaderMenuDirectGlassLayer.kt": "c8dc5566feba70260a2bf8efb69c5500b3c781e7",
+  "app/src/main/java/io/legado/app/ui/book/read/ReaderMenuGlass.kt": "edf7d342ef9fe4e9631b0a7a417bd6d9f3996d2d",
+  "app/src/main/java/io/legado/app/ui/widget/ReaderMenuDirectGradientConsumer.kt": "4c4772ae628694da03756128cfa2eb0ebf765f15",
+  "app/src/main/java/io/legado/app/ui/widget/ReaderMenuGradientCore.kt": "a029c40ba3c8597fe705ba0ebc0761bc4e09dd89",
+  "app/src/main/java/io/legado/app/ui/widget/ReaderMenuGradientGeometry.kt": "e06022a646b54c9d4853d1230352609ef34381ca",
+  "app/src/main/java/io/legado/app/ui/widget/ReaderMenuRenderNodeRenderer.kt": "4644e7bd573db571ec788fab232bd647b88adad8",
+  "app/src/main/java/io/legado/app/ui/widget/ReaderMenuSharedLiveSourceOwner.kt": "2e03f388256936d1225b148a8e9a8fe3310fc49a",
+  "app/src/test/java/io/legado/app/ui/widget/ReaderMenuGradientGeometryTest.kt": "6bf799e588af85bc428539ef8052dd365b32eef7",
+  ".github/workflows/g4m-batch1-integration.yml": "4b02fadc41adcf60dcef32c78697dbe1d37c2fc8"
 }

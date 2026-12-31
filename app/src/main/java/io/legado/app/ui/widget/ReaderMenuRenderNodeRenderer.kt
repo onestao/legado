@@ -2,23 +2,13 @@ package io.legado.app.ui.widget
 
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.BlendMode
-import android.graphics.LinearGradient
-import android.graphics.Paint
 import android.util.Log
 import io.legado.app.BuildConfig
-import android.graphics.RenderEffect
-import android.graphics.RenderNode
-import android.graphics.Shader
 import android.graphics.Rect
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
-import kotlin.math.ceil
-import kotlin.math.floor
-import kotlin.math.min
-import kotlin.math.sqrt
 
 internal object ReaderMenuMaskedStrongEffectExperiment {
     // Never a user preference or release behavior. Only the owned, offline
@@ -83,12 +73,8 @@ internal class ReaderMenuRenderNodeRenderer(
     private var lastState: String? = null
     private val preDraw = ViewTreeObserver.OnPreDrawListener { captureActual(); if(directional != null) prepareDirectionalBlend(); true }
     private var readyListener: ((Boolean) -> Unit)? = null
-    private val raw = RenderNode("ReaderMenuBoundedSource")
-    private val weak = RenderNode("ReaderMenuWeakBlur")
-    private val strong = RenderNode("ReaderMenuStrongBlur")
-    private val node = RenderNode("ReaderMenuGradientBlur")
-    private val maskPaint = Paint().apply { blendMode = BlendMode.DST_IN }
-    private val planeCount = 4
+    private val gradient = ReaderMenuGradientCore(edgeFromTop)
+    private val planeCount = ReaderMenuGradientCore.PLANE_COUNT
     private var directional: ReaderMenuDirectionalMotion? = null
     private val directionalSlot = if(edgeFromTop) ReaderMenuDirectionalMotion.Slot.BOTTOM else ReaderMenuDirectionalMotion.Slot.TOP
     private var directionalBlendOffset: Int? = null
@@ -202,7 +188,7 @@ internal class ReaderMenuRenderNodeRenderer(
         val content = source ?: return false
         val target = bounds ?: return false
         val producer = content as? GlassContentRevisionSource ?: return false
-        if (content !== expectedSource || !ready || !node.hasDisplayList() || sample == null ||
+        if (content !== expectedSource || !ready || !gradient.hasDisplayList || sample == null ||
             !surface.isAttachedToWindow || !surface.isShown || !host.isAttachedToWindow ||
             !host.isShown || !content.isAttachedToWindow || !content.isShown ||
             !host.isHardwareAccelerated || !content.isHardwareAccelerated ||
@@ -303,12 +289,8 @@ internal class ReaderMenuRenderNodeRenderer(
         sharedLiveSource?.cancelWake(directionalSlot.routeRegion(),this)
         surface.removeCallbacks(wake)
         pending = false
-        listOf(node, strong, weak, raw).forEach {
-            it.discardDisplayList()
-            it.setRenderEffect(null)
-        }
+        gradient.clear()
         directionalBlendOffset = null
-        maskPaint.shader = null
         bounds = null
         sample = null
         revision = null
@@ -388,107 +370,29 @@ internal class ReaderMenuRenderNodeRenderer(
                 !changedGeometry && generation!=revision && now-lastMs<interval && !urgentDirectionalRefreshUsed
             if (!ready || changedGeometry || now-lastMs>=interval || urgent) {
                 if(urgent)urgentDirectionalRefreshUsed=true
-                val halo = ceil(3f*blur).toInt()
-                val crop = Rect((target.left-halo).coerceAtLeast(0),
-                    (target.top-halo).coerceAtLeast(0),
-                    (target.right+halo).coerceAtMost(content.width),
-                    (target.bottom+halo).coerceAtMost(content.height))
-                val scale = min(1.0,sqrt(budget.toDouble()/(planeCount.toDouble()*crop.width()*crop.height())))
-                val w = floor(crop.width()*scale).toInt().coerceAtLeast(1)
-                val h = floor(crop.height()*scale).toInt().coerceAtLeast(1)
-                val charge=planeCount.toLong()*w*h
-                if(charge>budget) { state("CHARGE_REJECTED"); recordFailure(target,generation,false); return }
-                val sx=w.toFloat()/crop.width()
-                val sy=h.toFloat()/crop.height()
-                var stage = "RAW"
-                var maskMode: String? = null
-                var maskExtentPx: Float? = null
                 captureInProgress = true
                 val recordStartedNs = if (BuildConfig.DEBUG) System.nanoTime() else 0L
                 val result=try { runCatching {
-                    raw.setPosition(0,0,w,h)
-                    val record=raw.beginRecording(w,h)
-                    try {
-                        record.clipRect(0,0,w,h)
-                        record.scale(sx,sy)
-                        record.translate(-crop.left.toFloat(),-crop.top.toFloat())
-                        producer.withGlassProxyRecord { content.draw(record) }
-                    } finally { raw.endRecording() }
-
-                    fun effect(targetNode: RenderNode, factor: Float): RenderEffect {
-                        targetNode.setPosition(0,0,w,h)
-                        val layer = targetNode.beginRecording(w,h)
-                        try { layer.drawRenderNode(raw) } finally { targetNode.endRecording() }
-                        return RenderEffect.createBlurEffect(
-                            (blur*sx*factor).coerceAtLeast(.01f),
-                            (blur*sy*factor).coerceAtLeast(.01f),Shader.TileMode.CLAMP)
+                    gradient.record(target,content.width,content.height,blur,budget,
+                        host.resources.displayMetrics.density,
+                        BuildConfig.DEBUG && ReaderMenuMaskedStrongEffectExperiment.enabled) { canvas ->
+                        producer.withGlassProxyRecord { content.draw(canvas) }
                     }
-                    stage = "WEAK"
-                    weak.setRenderEffect(effect(weak,.26f))
-                    stage = "STRONG"
-                    val strongBlur = effect(strong,1f)
-                    stage = "BLEND"
-
-                    // In reduced-resolution coordinates only. No full-size
-                    // View layer, bitmap, repeated source.draw, or animation ticker.
-                    val span = min(56f*host.resources.displayMetrics.density, target.height()*.36f)
-                    val edge = if(edgeFromTop) (target.top-crop.top)*sy
-                        else (target.bottom-crop.top)*sy
-                    val extent = (span*sy).coerceAtLeast(1f)
-                    val y0 = if(edgeFromTop) edge else edge-extent
-                    val y1 = y0+extent
-                    val mask = LinearGradient(0f,y0,0f,y1,
-                        if(edgeFromTop) 0x00000000 else 0xff000000.toInt(),
-                        if(edgeFromTop) 0xff000000.toInt() else 0x00000000,
-                        Shader.TileMode.CLAMP)
-                    // Same local gradient and blur halo, but mask before
-                    // layer upsampling. This changes finite sampling order
-                    // and is a diagnostic candidate, not pixel identity.
-                    val experiment = BuildConfig.DEBUG && ReaderMenuMaskedStrongEffectExperiment.enabled
-                    val fused = if (experiment && extent.isFinite() && extent >= 32f) {
-                        runCatching {
-                            strong.setRenderEffect(RenderEffect.createBlendModeEffect(strongBlur,
-                                RenderEffect.createShaderEffect(mask), BlendMode.DST_IN))
-                        }.isSuccess
-                    } else false
-                    if (experiment) {
-                        maskExtentPx = extent
-                        maskMode = when {
-                            fused -> "FUSED"
-                            extent < 32f -> "ORIGINAL_SHORT_SPAN"
-                            else -> "ORIGINAL_CREATION_FAILED"
-                        }
-                    }
-                    if (!fused) strong.setRenderEffect(strongBlur)
-                    maskPaint.shader = if (fused) null else mask
-                    node.setPosition(0,0,w,h)
-                    val blend = node.beginRecording(w,h)
-                    try {
-                        blend.drawRenderNode(weak)
-                        if (fused) {
-                            // Single strong draw, exact full crop; no split
-                            // clip or duplicate filter ROI/cache eviction.
-                            val cropClip = blend.save()
-                            try {
-                                blend.clipRect(0,0,w,h)
-                                blend.drawRenderNode(strong)
-                            } finally { blend.restoreToCount(cropClip) }
-                        } else {
-                            val layer = blend.saveLayer(0f,0f,w.toFloat(),h.toFloat(),null)
-                            try {
-                                blend.drawRenderNode(strong)
-                                blend.drawRect(0f,0f,w.toFloat(),h.toFloat(),maskPaint)
-                            } finally { blend.restoreToCount(layer) }
-                        }
-                    } finally { node.endRecording() }
-                    if (BuildConfig.DEBUG && changedGeometry) Log.d("LegadoReaderMenuGlass",
-                        "gradientNode=${w}x$h planes=$planeCount charge=$charge budget=$budget " +
-                            "target=${target.width()}x${target.height()} blur=$blur span=$span edgeFromTop=$edgeFromTop")
                 } } finally { captureInProgress = false }
-                if(result.isFailure) {
-                    state("RECORD_FAILED_$stage ${result.exceptionOrNull()?.javaClass?.simpleName}")
-                    recordFailure(target, producer.glassContentRevision ?: generation, true); return
+                val recording=result.getOrElse { error ->
+                    val failure=error as? ReaderMenuGradientCore.RecordFailure
+                    val stage=failure?.stage ?: "RAW"
+                    if(stage=="CHARGE_REJECTED") {
+                        state(stage);recordFailure(target,generation,false)
+                    } else {
+                        state("RECORD_FAILED_$stage ${(failure?.cause ?:error).javaClass.simpleName}")
+                        recordFailure(target,producer.glassContentRevision ?: generation,true)
+                    }
+                    return
                 }
+                if (BuildConfig.DEBUG && changedGeometry) Log.d("LegadoReaderMenuGlass",
+                    "gradientNode=${recording.width}x${recording.height} planes=$planeCount charge=${recording.charge} budget=$budget " +
+                        "target=${target.width()}x${target.height()} blur=$blur span=${kotlin.math.min(56f*host.resources.displayMetrics.density,target.height()*.36f)} edgeFromTop=$edgeFromTop")
                 if(expectedGeneration!=null&&producer.glassContentRevision!=expectedGeneration) {
                     // The overwritten native recording is no longer a current
                     // member of this pair. Do not publish a stale ready bit.
@@ -497,12 +401,12 @@ internal class ReaderMenuRenderNodeRenderer(
                 sharedLiveSource?.cancelWake(directionalSlot.routeRegion(),this)
                 surface.removeCallbacks(wake); pending=false
                 resetFailure()
-                captureCharge=charge.toInt()
+                captureCharge=recording.charge
                 if (BuildConfig.DEBUG) {
                     lastRecordStartedNs = recordStartedNs
                     lastRecordDurationNs = (System.nanoTime()-recordStartedNs).coerceAtLeast(0L)
-                    lastMaskMode = maskMode
-                    lastMaskExtentPx = maskExtentPx
+                    lastMaskMode = recording.maskMode
+                    lastMaskExtentPx = recording.maskExtentPx
                     if (captures == 0) {
                         firstMaskMode = lastMaskMode
                         firstMaskExtentPx = lastMaskExtentPx
@@ -512,9 +416,9 @@ internal class ReaderMenuRenderNodeRenderer(
                 }
                 captures++
                 bounds=target
-                sample=crop
-                outputScaleX=1f/sx
-                outputScaleY=1f/sy
+                sample=recording.crop
+                outputScaleX=recording.scaleX
+                outputScaleY=recording.scaleY
                 revision=generation
                 if(directional != null) directionalBlendOffset = 0
                 lastBlur=blur
@@ -537,33 +441,10 @@ internal class ReaderMenuRenderNodeRenderer(
         if (kotlin.math.abs(offset) == host.height || directionalBlendOffset == offset) return
         val target = bounds ?: return
         val crop = sample ?: return
-        if (!node.hasDisplayList() || !weak.hasDisplayList() || !strong.hasDisplayList()) return
-        val w = node.width
-        val h = node.height
-        if (w <= 0 || h <= 0 || crop.height() <= 0 || ReaderMenuMaskedStrongEffectExperiment.enabled) return
-        val sy = h.toFloat()/crop.height()
-        val span = min(56f*host.resources.displayMetrics.density, target.height()*.36f)
-        val edge = (if(edgeFromTop) target.top + offset - crop.top else target.bottom + offset - crop.top)*sy
-        val extent = (span*sy).coerceAtLeast(1f)
-        val y0 = if(edgeFromTop) edge else edge-extent
-        val y1 = y0+extent
+        if (!gradient.canReblend(crop,ReaderMenuMaskedStrongEffectExperiment.enabled)) return
         directionalBlendOffset = null
-        val done = runCatching {
-            maskPaint.shader = LinearGradient(0f,y0,0f,y1,
-                if(edgeFromTop) 0x00000000 else 0xff000000.toInt(),
-                if(edgeFromTop) 0xff000000.toInt() else 0x00000000,
-                Shader.TileMode.CLAMP)
-            val blend = node.beginRecording(w,h)
-            try {
-                blend.drawRenderNode(weak)
-                val layer = blend.saveLayer(0f,0f,w.toFloat(),h.toFloat(),null)
-                try {
-                    blend.drawRenderNode(strong)
-                    blend.drawRect(0f,0f,w.toFloat(),h.toFloat(),maskPaint)
-                } finally { blend.restoreToCount(layer) }
-            } finally { node.endRecording() }
-            check(node.hasDisplayList())
-        }.isSuccess
+        val done=gradient.reblend(target,crop,offset,host.resources.displayMetrics.density,
+            ReaderMenuMaskedStrongEffectExperiment.enabled)
         if (done) { directionalBlendOffset = offset; surface.invalidate() }
         else state("DIRECTIONAL_BLEND_FAILED")
     }
@@ -586,7 +467,7 @@ internal class ReaderMenuRenderNodeRenderer(
         if (!canvas.isHardwareAccelerated || !host.isShown) return
         val content = source ?: return
         val crop=sample ?: return
-        if (!ready || !node.hasDisplayList() || !content.isShown ||
+        if (!ready || !gradient.hasDisplayList || !content.isShown ||
             host.windowToken != content.windowToken) return
         host.getLocationInWindow(hostPos)
         content.getLocationInWindow(sourcePos)
@@ -598,19 +479,6 @@ internal class ReaderMenuRenderNodeRenderer(
         val offset=currentOffset()
         if (directional != null && (kotlin.math.abs(offset)==host.height || directionalBlendOffset!=offset ||
                 (directional?.motionProofRequired == true && !directionalRecordingCurrent(content)))) return
-        val saved=canvas.save()
-        try {
-            if(directional==null) {
-                canvas.clipRect(0,0,host.width,host.height)
-                canvas.translate((crop.left-target.left).toFloat(),(crop.top-target.top).toFloat())
-            } else {
-                canvas.clipRect(0,ReaderMenuDirectionalMotion.visibleLocalTop(host.height,offset),host.width,
-                    ReaderMenuDirectionalMotion.visibleLocalBottom(host.height,offset))
-                canvas.translate((crop.left-target.left).toFloat(),
-                    ReaderMenuDirectionalMotion.sampleOffsetY(crop.top,target.top,offset).toFloat())
-            }
-            canvas.scale(outputScaleX,outputScaleY)
-            canvas.drawRenderNode(node)
-        } finally { canvas.restoreToCount(saved) }
+        gradient.draw(canvas,target,crop,outputScaleX,outputScaleY,offset,directional!=null)
     }
 }

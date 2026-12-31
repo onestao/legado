@@ -1,4 +1,4 @@
-name: Legado Actual speaker operator witness and reader opening detail (NOT RELEASE)
+name: Legado direct Compose reader material candidate (NOT RELEASE)
 on:
   push:
     branches: [gate/legado-combined-m3d-g4m-20261231]
@@ -23,12 +23,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 990e3b3f21d849130dc69b57b7da29f65aebb98c
+          test "$(git rev-parse HEAD^)" = ae8e9832a4454c733c7c1f720d3d67107710707c
 
           mkdir -p m3d-integration-results
           git rev-parse HEAD HEAD^{tree} > m3d-integration-results/identity.txt
-          git diff --name-status 990e3b3f21d849130dc69b57b7da29f65aebb98c HEAD > m3d-integration-results/scope.txt
-          git diff --check 990e3b3f21d849130dc69b57b7da29f65aebb98c HEAD
+          git diff --name-status ae8e9832a4454c733c7c1f720d3d67107710707c HEAD > m3d-integration-results/scope.txt
+          git diff --check ae8e9832a4454c733c7c1f720d3d67107710707c HEAD
           # Before publishing candidate, root replaces this marker with exact reviewed
           # path + blob identities. Fail closed until the scope is fully sealed.
           test -f .github/scripts/legado-bc-expected.json
@@ -36,7 +36,7 @@ jobs:
           import json, subprocess, pathlib
           path = pathlib.Path('.github/scripts/legado-bc-expected.json')
           expected = json.loads(path.read_text())
-          actual = subprocess.check_output(['git','diff','--name-only','990e3b3f21d849130dc69b57b7da29f65aebb98c','HEAD'],text=True).splitlines()
+          actual = subprocess.check_output(['git','diff','--name-only','ae8e9832a4454c733c7c1f720d3d67107710707c','HEAD'],text=True).splitlines()
           assert set(actual) == set(expected) | {str(path)}
           for f, sha in expected.items():
               got = subprocess.check_output(['git','rev-parse','HEAD:'+f],text=True).strip()
@@ -70,7 +70,7 @@ jobs:
           set -euo pipefail
           bash ./gradlew :app:dependencies --configuration appDebugRuntimeClasspath --console=plain > m3d-integration-results/runtime-graph.txt
           ! grep -q 'FAILED' m3d-integration-results/runtime-graph.txt
-      - name: Compile same sources after Kotlin JVM heap exhaustion
+      - name: Compile direct reader candidate with verified bounded heap
         shell: bash
         env:
           NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
@@ -112,11 +112,11 @@ jobs:
           # Sequential focused unit phase after the large single-use compiler JVM exits;
           # Gradle reuses up-to-date compiled outputs. Test fork has its own heap.
           set +e
-          bash ./gradlew :app:testAppDebugUnitTest --tests "*ReaderMenuOpeningStageSummaryTest" "${IDENTITY[@]}" "${NATIVE[@]}" "${COMMON[@]}" "$TEST_JVM" 2>&1 | tee m3d-integration-results/unit.log
+          bash ./gradlew :app:testAppDebugUnitTest --tests "*ReaderMenuGradientGeometryTest" --tests "*ReaderMenuGlassControllerTest" --tests "*ReaderMenuGlassPlanTest" --tests "*ReaderMenuSharedLiveSourcePolicyTest" --tests "*ReaderRouteMaterialHubPolicyTest" --tests "*ReaderMenuRouteMaterialPolicyTest" --tests "*ReaderMenuDirectionalMotionTest" --tests "*ReaderMenuDirectionalRegularPolicyTest" --tests "*ReaderMenuCompositionLifecycleTest" --tests "*ReaderChromeContrastTest" --tests "*ReaderMenuBareGlassTintTest" "${IDENTITY[@]}" "${NATIVE[@]}" "${COMMON[@]}" "$TEST_JVM" 2>&1 | tee m3d-integration-results/unit.log
           status=${PIPESTATUS[0]}
           set -e
           if (( status != 0 )); then exit "$status"; fi
-          printf '%s\n' 'M3D_G4M_DEBUG_SPEAKER_READER_DETAIL_COMPILED_NOT_DEVICE_OR_RELEASE' > m3d-integration-results/compile-status.txt
+          printf '%s\n' 'M3D_DIRECT_COMPOSE_READER_COMPILED_NOT_DEVICE_OR_RELEASE' > m3d-integration-results/compile-status.txt
       - name: Retain signed test pair and exact identity
         if: always()
         shell: bash
@@ -139,14 +139,14 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: legado-debug-speaker-reader-detail-debug-pair-NOT-RELEASE
+          name: legado-direct-compose-reader-debug-pair-NOT-RELEASE
           path: m3d-integration-apks/
           if-no-files-found: ignore
           retention-days: 7
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: legado-debug-speaker-reader-detail-results
+          name: legado-direct-compose-reader-results
           path: |
             m3d-integration-results/
             modules/tts-plugin-api/build/test-results/

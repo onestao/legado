@@ -23,6 +23,7 @@ import io.legado.app.lib.theme.UiGlassBlurStrength
 import io.legado.app.ui.book.read.config.ReaderSheetStyle
 import io.legado.app.ui.widget.StableLiquidGlassView
 import io.legado.app.ui.widget.ReaderMenuDirectionalMotion
+import io.legado.app.ui.widget.ReaderMenuDirectGradientConsumer
 import io.legado.app.ui.widget.ReaderRouteCaptureCharge
 import io.legado.app.ui.widget.ReaderRouteMaterialRegion
 import io.legado.app.ui.widget.ReaderNativeRecordTiming
@@ -208,7 +209,35 @@ internal data class ReaderMenuGlassPlan(
  * The plan is reconfigured atomically on the UI thread: release both old
  * allocations before binding either new allocation. Each renderer rejects
  * any actual layout area larger than its assigned budget. No active ticker. */
-internal class ReaderMenuGlassController(private val directionalMotion: ReaderMenuDirectionalMotion? = null) {
+internal class ReaderMenuGlassController(private val directionalMotion: ReaderMenuDirectionalMotion? = null,
+    val directComposition:Boolean=false) {
+    private val directSlots=mutableMapOf<ReaderMenuGlassSlot,ReaderMenuDirectLayerState>()
+    var onDirectPlacement: (()->Unit)?=null
+    fun noteDirectPlacement(slot:ReaderMenuGlassSlot,layer:ReaderMenuDirectLayerState) {
+        if(!directComposition||directSlots[slot]!==layer)return
+        val content=source
+        if(plan.pixels(slot)>0&&content!=null&&!layer.consumer.isBound&&
+            layer.consumer.placedSize(content)!=null)bindDirect(slot,layer)
+        onDirectPlacement?.invoke()
+    }
+    fun registerDirect(slot:ReaderMenuGlassSlot,layer:ReaderMenuDirectLayerState) {
+        check(directComposition&&views.isEmpty())
+        if(directSlots[slot]===layer)return
+        directSlots.remove(slot)?.consumer?.release()
+        directSlots[slot]=layer
+        bindDirect(slot,layer)
+    }
+    fun unregisterDirect(slot:ReaderMenuGlassSlot,layer:ReaderMenuDirectLayerState) {
+        if(directSlots[slot]===layer)directSlots.remove(slot)
+        layer.consumer.release()
+    }
+    private fun bindDirect(slot:ReaderMenuGlassSlot,layer:ReaderMenuDirectLayerState) {
+        val pixels=if(directionalMotion?.pairLatched==true)0 else plan.pixels(slot)
+        val content=source
+        if(pixels<=0||content==null){layer.consumer.release();return}
+        val selected=if(slot==ReaderMenuGlassSlot.TOP)strength else secondaryStrength
+        layer.consumer.bind(content,pixels,selected.intervalMs,layer.blurPx)
+    }
     private val views = mutableMapOf<ReaderMenuGlassSlot, StableLiquidGlassView>()
     private var source: ViewGroup? = null
     private var strength = UiGlassBlurStrength.OFF
@@ -227,6 +256,7 @@ internal class ReaderMenuGlassController(private val directionalMotion: ReaderMe
         // A cross-composition geometry or strength change must never retain a
         // previous region beside its new allocation beyond the selected cap.
         views.values.forEach { it.bind(null) }
+        directSlots.values.forEach { it.consumer.release() }
         source = newSource
         strength = newStrength
         secondaryStrength = newBottomStrength
@@ -249,9 +279,11 @@ internal class ReaderMenuGlassController(private val directionalMotion: ReaderMe
             "admission=${plan.reason} strength=$strength requested=${plan.topRequested}+${plan.bottomRequested} " +
                 "allocated=${plan.topPixels}+${plan.bottomPixels} budget=${strength.capturePixels}")
         views.forEach { (slot, view) -> bind(slot, view) }
+        directSlots.forEach{(slot,layer)->bindDirect(slot,layer)}
     }
 
     fun register(slot: ReaderMenuGlassSlot, view: StableLiquidGlassView) {
+        check(!directComposition&&directSlots.isEmpty())
         if (views[slot] === view) return
         views.remove(slot)?.bind(null)
         views[slot] = view
@@ -266,9 +298,10 @@ internal class ReaderMenuGlassController(private val directionalMotion: ReaderMe
     /** The passive AndroidView hosts must actually be placed at the exact
      * measured card sizes. An already-admitted plan needs no early work.
      * This check itself cannot bind a renderer or allocate pixels. */
-    fun hasOpeningMeasuredHosts(candidate: ReaderMenuGlassPlan, top: IntSize, bottom: IntSize): Boolean {
+    fun hasOpeningMeasuredHosts(candidate: ReaderMenuGlassPlan, top: IntSize, bottom: IntSize,
+        expectedSource:ViewGroup?=source): Boolean {
         return plan.totalPixels == 0 && candidate.totalPixels > 0 &&
-            hasPlacedHosts(candidate,top,bottom)
+            hasPlacedHosts(candidate,top,bottom,expectedSource)
     }
 
     /** Opening draw lease must still describe the exact current canonical
@@ -278,20 +311,30 @@ internal class ReaderMenuGlassController(private val directionalMotion: ReaderMe
         bottomStrength: UiGlassBlurStrength): Boolean =
         expectedSource != null && source === expectedSource && candidate.totalPixels > 0 &&
             plan == candidate && strength == topStrength && secondaryStrength == bottomStrength &&
-            hasPlacedHosts(candidate,top,bottom)
+            hasPlacedHosts(candidate,top,bottom,expectedSource)
 
-    private fun hasPlacedHosts(candidate: ReaderMenuGlassPlan,top: IntSize,bottom: IntSize): Boolean =
+    private fun hasPlacedHosts(candidate: ReaderMenuGlassPlan,top: IntSize,bottom: IntSize,
+        expectedSource:ViewGroup?): Boolean =
         ReaderMenuGlassSlot.entries.all { slot ->
             if (candidate.pixels(slot) == 0) true else {
                 val size = if (slot == ReaderMenuGlassSlot.TOP) top else bottom
                 val view = views[slot]
-                view != null && view.isAttachedToWindow && view.isShown && view.isLaidOut &&
+                if(directComposition)expectedSource!=null&&size.width>0&&size.height>0&&
+                    directSlots[slot]?.consumer?.placedSize(expectedSource)==(size.width to size.height)
+                else view != null && view.isAttachedToWindow && view.isShown && view.isLaidOut &&
                     size.width > 0 && size.height > 0 && view.width == size.width && view.height == size.height
             }
         }
 
     internal fun searchDiagnostic():String {
         val expectedSource=source
+        if(directComposition)return "plan="+plan+" source="+(expectedSource!=null)+" direct="+
+            directSlots.entries.joinToString(";"){(slot,layer)->
+                val c=layer.consumer
+                slot.name+": ready="+c.isReady+" pixels="+c.capturePixels+" captures="+c.captureCount+
+                    " recorded="+c.diagnostics.recordedRevision+" current="+
+                    (expectedSource!=null&&c.currentOpeningRecording(expectedSource))
+            }
         return "plan="+plan+" source="+(expectedSource!=null)+" views="+views.entries.joinToString(";"){(slot,view)->
             slot.name+":"+view.readerMenuCaptureStatus()+" shown="+view.isShown+
                 " attached="+view.isAttachedToWindow+" geometry="+view.width+"x"+view.height+
@@ -302,13 +345,13 @@ internal class ReaderMenuGlassController(private val directionalMotion: ReaderMe
     }
 
     fun isReady(slot: ReaderMenuGlassSlot): Boolean =
-        plan.pixels(slot) > 0 && views[slot]?.glassReady == true
+        plan.pixels(slot) > 0 && (if(directComposition)directSlots[slot]?.consumer?.isReady else views[slot]?.glassReady)==true
 
     /** Reader's initial display only; do not alter the live interval policy.
      * The adaptive renderer supplies its actual revision receipt on all builds. */
     fun currentRevision(slot: ReaderMenuGlassSlot, expectedSource: ViewGroup?): Long? {
         if (expectedSource == null || source !== expectedSource || !isReady(slot)) return null
-        val receipt = views[slot]?.nativeCaptureDiagnostics ?: return null
+        val receipt = (if(directComposition)directSlots[slot]?.consumer?.diagnostics else views[slot]?.nativeCaptureDiagnostics) ?: return null
         return receipt.producerRevision?.takeIf { it == receipt.recordedRevision }
     }
 
@@ -316,6 +359,13 @@ internal class ReaderMenuGlassController(private val directionalMotion: ReaderMe
     fun currentOpeningRecording(slot: ReaderMenuGlassSlot, expectedSource: ViewGroup?): ReaderMenuOpeningRecording? {
         val currentSource = expectedSource ?: return null
         val revision = currentRevision(slot,currentSource) ?: return null
+        if(directComposition) {
+            val c=directSlots[slot]?.consumer?:return null
+            if(!c.currentOpeningRecording(currentSource)||revision<0||c.capturePixels<=0||
+                c.capturePixels>plan.pixels(slot)||c.captureCount<=0)return null
+            return ReaderMenuOpeningRecording(revision,c.capturePixels,c.captureCount,
+                if(BuildConfig.DEBUG)c.diagnostics.readerRecordTiming else null)
+        }
         val view = views[slot] ?: return null
         if (!view.hasCurrentReaderOpeningRecording(currentSource)) return null
         val pixels = view.nativeCapturePixels
@@ -328,6 +378,8 @@ internal class ReaderMenuGlassController(private val directionalMotion: ReaderMe
     fun clear() {
         views.values.forEach { it.bind(null) }
         views.clear()
+        directSlots.values.forEach{it.consumer.release()}
+        directSlots.clear();onDirectPlacement=null
         source = null
         strength = UiGlassBlurStrength.OFF
         secondaryStrength = UiGlassBlurStrength.OFF
@@ -458,6 +510,7 @@ internal fun BoxScope.ReaderMenuGlassLayer(
     onNativeReadyNotificationForTest: ((Boolean) -> Unit)? = null,
     prepareUnboundChildForTest: Boolean = false,
     directionalMotion: ReaderMenuDirectionalMotion? = null,
+    directEpoch:Long=0L,
     onReadyChanged: (Boolean) -> Unit
 ) {
     val density = LocalDensity.current
@@ -465,6 +518,12 @@ internal fun BoxScope.ReaderMenuGlassLayer(
     val blurPx = strength.blurDp * density.density
     val refractPx = 14 * density.density
     val offsetPx = 26 * density.density
+    if(controller.directComposition) {
+        check(directionalMotion!=null)
+        ReaderMenuDirectGlassLayer(controller,slot,directionalMotion,directEpoch,blurPx,opaque,tint,ready,
+            onNativeReadyNotificationForTest,onReadyChanged)
+        return
+    }
     val latestStatus = remember(controller, slot) { arrayOfNulls<String>(1) }
     fun report(view: StableLiquidGlassView) {
         if (!BuildConfig.DEBUG) return

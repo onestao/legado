@@ -1259,6 +1259,9 @@ class ReadMenu @JvmOverloads constructor(
     private var openingDrawReady: (() -> Boolean)? = null
     // One actual opening owns this single global-layout admission listener.
     private var openingLayoutAdmissionCancel: (() -> Unit)? = null
+    // Per-presentation internal opt-in until actual direct optical/motion
+    // and low-spec experience proof. Never a separate user theme or recorder.
+    private var directMenuMaterial=false
 
     private fun cancelOpeningLayoutAdmission() {
         val cancel = openingLayoutAdmissionCancel
@@ -1707,10 +1710,16 @@ class ReadMenu @JvmOverloads constructor(
             previewRouteLease = null
             if (eligible) initialFallbackReason = ReaderMenuGlassReason.UNSUPPORTED
         }
+        directMenuMaterial = nativeMaterial && io.legado.app.BuildConfig.DEBUG &&
+            activity?.intent?.getBooleanExtra("readerMenuDirectMaterialFixture",false)==true &&
+            activity?.intent?.getBooleanExtra("readerRoutePillMaterialFixture",false)!=true &&
+            !readerPassiveChildExperimentForTest && manualOpticsMode==null &&
+            !io.legado.app.ui.widget.ReaderMenuMaskedStrongEffectExperiment.enabled
+        if(directMenuMaterial) android.util.Log.d("LegadoReaderChrome","direct-menu-gradient route admitted")
         directionalMotionForPresentation = ReaderMenuDirectionalMotion(
             regularRecovery = true,
             sharedLiveSource = if (nativeMaterial)
-                io.legado.app.ui.widget.ReaderMenuSharedLiveSourceOwner(this) else null
+                io.legado.app.ui.widget.ReaderMenuSharedLiveSourceOwner(this,directMenuMaterial) else null
         )
         setDirectionalInputBlocked(true)
         if (nativeMaterial) startOpeningBarsObservation() else stopOpeningBarsObservation()
@@ -1738,8 +1747,15 @@ class ReadMenu @JvmOverloads constructor(
         stopDirectionalAnimator()
         directionalLastSuppressionsForTest=activeDirectionalMotion?.suppressedDraws ?: 0
         directionalLastFractionForTest=activeDirectionalMotion?.fraction ?: 0f
+        // Release the actual direct material nodes before surrendering
+        // their shared route allocation. Compose disposal may follow later.
+        val directEnded=directMenuMaterial
+        if(directEnded)routeNativeController?.clear()
+        directMenuMaterial=false
         directionalMotionForPresentation?.sharedLiveSource?.let { owner ->
             owner.close()
+            if(directEnded&&io.legado.app.BuildConfig.DEBUG)
+                android.util.Log.d("LegadoReaderMenuGlass","direct closed epoch=$presentationEpoch ${owner.diagnosticSummary()}")
             if(sharedManual && io.legado.app.BuildConfig.DEBUG)
                 android.util.Log.d("LegadoManualOptics","scope=13 stage=7 mode=6 epoch=$presentationEpoch ${owner.diagnosticSummary()}")
         }
@@ -1973,7 +1989,10 @@ class ReadMenu @JvmOverloads constructor(
         noteOpeningDetail("styleInputsReady", compositionEpoch)
         val nativeDirectional=if(prime)null else directionalMotionForPresentation
         val directional=if(prime)null else activeDirectionalMotion
-        val controller = remember(nativeDirectional) { ReaderMenuGlassController(nativeDirectional) }
+        val directComposition=!prime&&directMenuMaterial&&nativeDirectional!=null
+        val controller = remember(nativeDirectional,directComposition) {
+            ReaderMenuGlassController(nativeDirectional,directComposition)
+        }
         var measuredTop by remember { mutableStateOf(IntSize.Zero) }
         var measuredBottom by remember { mutableStateOf(IntSize.Zero) }
         var topNativeReady by remember { mutableStateOf(false) }
@@ -2089,13 +2108,15 @@ class ReadMenu @JvmOverloads constructor(
                     val expectedEpoch = compositionEpoch
                     val expectedColorTick = compositionColorTick
                     val expectedSource = sampleSource
-                    lateinit var listener: ViewTreeObserver.OnGlobalLayoutListener
+                    var listener: ViewTreeObserver.OnGlobalLayoutListener?=null
+                    lateinit var admit: ()->Unit
                     lateinit var remove: () -> Unit
                     remove = {
-                        if (observer.isAlive) observer.removeOnGlobalLayoutListener(listener)
+                        listener?.let{if(observer.isAlive)observer.removeOnGlobalLayoutListener(it)}
+                        if(controller.onDirectPlacement===admit)controller.onDirectPlacement=null
                         if (openingLayoutAdmissionCancel === remove) openingLayoutAdmissionCancel = null
                     }
-                    listener = ViewTreeObserver.OnGlobalLayoutListener {
+                    admit = {
                         val valid = openingLayoutAdmissionCancel === remove && presentationStarted && presentationEpoch == expectedEpoch &&
                             openingPhase == ReaderMenuOpeningPhase.WAITING && menuDrawWithheld &&
                             closeEpoch == null && topMenuVisibility.targetState && bottomMenuVisibility.targetState &&
@@ -2108,13 +2129,14 @@ class ReadMenu @JvmOverloads constructor(
                                 closeEpoch != null,presentationStartedMs,now) ?: 0L) <= 0L) {
                             remove()
                         } else {
-                            if (io.legado.app.BuildConfig.DEBUG) noteOpeningExtraDetail(expectedEpoch,13)
+                            if (io.legado.app.BuildConfig.DEBUG && !directComposition)
+                                noteOpeningExtraDetail(expectedEpoch,13)
                             val top = measuredTop
                             val bottom = measuredBottom
                             val earlyPlan = readerMenuEarlyMeasuredPlan(openingPhase,menuDrawWithheld,
                                 closeEpoch != null,valid,presentationStartedMs,now,top,bottom,
                                 topStrength,bottomStrength,unavailable)
-                            if (earlyPlan != null && controller.hasOpeningMeasuredHosts(earlyPlan,top,bottom)) {
+                            if (earlyPlan != null && controller.hasOpeningMeasuredHosts(earlyPlan,top,bottom,expectedSource)) {
                                 val remaining = readerMenuInitialWaitRemaining(openingPhase,menuDrawWithheld,
                                     closeEpoch != null,presentationStartedMs,SystemClock.uptimeMillis())
                                 remove()
@@ -2131,7 +2153,15 @@ class ReadMenu @JvmOverloads constructor(
                     }
                     cancelOpeningLayoutAdmission()
                     openingLayoutAdmissionCancel = remove
-                    observer.addOnGlobalLayoutListener(listener)
+                    if(directComposition) {
+                        // Both actual card draw nodes supply live coordinates.
+                        // There is no child AndroidView layout to wait for.
+                        controller.onDirectPlacement=admit
+                        admit()
+                    } else {
+                        listener=ViewTreeObserver.OnGlobalLayoutListener{admit()}
+                        observer.addOnGlobalLayoutListener(checkNotNull(listener))
+                    }
                     dispose = remove
                 }
             }
@@ -2427,12 +2457,13 @@ class ReadMenu @JvmOverloads constructor(
                                 if (measuredTop != it) measuredTop = it
                             }) {
                             if (mountTopHost && topAppearance != null) {
-                                if (io.legado.app.BuildConfig.DEBUG)
+                                if (io.legado.app.BuildConfig.DEBUG && !directComposition)
                                     noteOpeningExtraDetail(compositionEpoch,5)
                                 ReaderMenuGlassLayer(controller, ReaderMenuGlassSlot.TOP, topStrength,
                                     style.surface, topAppearance.tint, topRadius,topTintPrepared,
                                     prepareUnboundChildForTest = prepareUnboundGlassChild,
                                     directionalMotion = nativeDirectional,
+                                    directEpoch = compositionEpoch,
                                     onNativeReadyNotificationForTest = if (io.legado.app.BuildConfig.DEBUG) {
                                         { ready: Boolean -> if (ready) noteOpeningNativeReady(ReaderMenuGlassSlot.TOP) }
                                     } else null) {
@@ -2538,11 +2569,13 @@ class ReadMenu @JvmOverloads constructor(
                     if (mountBottomHost && bottomAppearance != null) {
                         {
                             val radius = style.panelRadius.coerceIn(24.dp, 32.dp)
-                            if (io.legado.app.BuildConfig.DEBUG) noteOpeningExtraDetail(compositionEpoch,12)
+                            if (io.legado.app.BuildConfig.DEBUG && !directComposition)
+                                noteOpeningExtraDetail(compositionEpoch,12)
                             ReaderMenuGlassLayer(controller, ReaderMenuGlassSlot.BOTTOM, bottomStrength,
                                 style.surface, bottomAppearance.tint, radius,bottomTintPrepared,
                                 prepareUnboundChildForTest = prepareUnboundGlassChild,
-                                    directionalMotion = nativeDirectional,
+                                directionalMotion = nativeDirectional,
+                                directEpoch = compositionEpoch,
                                 onNativeReadyNotificationForTest = if (io.legado.app.BuildConfig.DEBUG) {
                                     { ready: Boolean -> if (ready) noteOpeningNativeReady(ReaderMenuGlassSlot.BOTTOM) }
                                 } else null) {

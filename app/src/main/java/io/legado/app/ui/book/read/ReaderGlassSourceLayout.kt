@@ -25,8 +25,9 @@ class ReaderGlassRootLayout @JvmOverloads constructor(
         fixtureDecision.choose(io.legado.app.BuildConfig.DEBUG){fixtureRequested?.invoke()==true}
 
     /** The exact content-only direct sibling, once for this attached route. */
-    internal fun readerLiveSourceHub():ReaderRouteLiveSourceHub? {
-        if(detaching||!isAttachedToWindow||!readerRouteFixtureRequested())return null
+    internal fun readerLiveSourceHub(directMenu:Boolean=false):ReaderRouteLiveSourceHub? {
+        if(detaching||!isAttachedToWindow||!(readerRouteFixtureRequested()||
+                io.legado.app.BuildConfig.DEBUG&&directMenu))return null
         val content=findViewById<ReaderGlassContentLayout>(R.id.read_content_container)?:return null
         if(content.parent!==this)return null
         liveSourceHub?.takeIf{!it.closed&&it.source===content}?.let{return it}
