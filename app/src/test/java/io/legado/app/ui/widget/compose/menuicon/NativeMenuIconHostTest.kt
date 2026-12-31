@@ -175,6 +175,46 @@ class NativeMenuIconHostTest {
         } finally { controller.pause().stop().destroy() }
     }
 
+    @Test fun sharedReadRecordLayoutProvidesStandaloneHeaderAndPassiveComponentArtwork() {
+        val resources = RuntimeEnvironment.getApplication().resources
+        var routeHeaderCount = 0
+        var ownerCount = 0
+        var artworkCount = 0
+        var ownerDepth = -1
+        resources.getLayout(R.layout.activity_read_record).use { parser ->
+            while (parser.next() != XmlPullParser.END_DOCUMENT) {
+                if (parser.eventType != XmlPullParser.START_TAG) continue
+                when (parser.getAttributeResourceValue(androidNs, "id", 0)) {
+                    R.id.title_bar -> fail("The shared read-record layout must not reintroduce the old title bar")
+                    R.id.route_header -> {
+                        routeHeaderCount++
+                        assertEquals("androidx.compose.ui.platform.ComposeView", parser.name)
+                    }
+                    R.id.iv_component_menu -> {
+                        ownerCount++
+                        ownerDepth = parser.depth
+                        assertEquals("io.legado.app.ui.widget.NativeMenuArtworkHost", parser.name)
+                        assertDp(parser, 40)
+                        assertEquals(R.string.read_record_customize_components,
+                            parser.getAttributeResourceValue(androidNs, "contentDescription", 0))
+                        assertTrue(parser.getAttributeBooleanValue(androidNs, "clickable", false))
+                    }
+                    R.id.iv_component_menu_artwork -> {
+                        artworkCount++
+                        assertEquals(ownerDepth + 1, parser.depth)
+                        assertEquals("androidx.compose.ui.platform.ComposeView", parser.name)
+                        assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,
+                            parser.getAttributeIntValue(androidNs, "importantForAccessibility", -1))
+                        assertFalse(parser.getAttributeBooleanValue(androidNs, "clickable", false))
+                    }
+                }
+            }
+        }
+        assertEquals(1, routeHeaderCount)
+        assertEquals(1, ownerCount)
+        assertEquals(1, artworkCount)
+    }
+
     private fun checkHost(
         layout: Int, ownerId: Int, artId: Int, label: Int, ownerDp: Int, artDp: Int,
         initiallyGone: Boolean

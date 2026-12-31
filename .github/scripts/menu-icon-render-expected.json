@@ -1,6 +1,6 @@
 {
-  ".github/scripts/menu-icon-render-suites.json": "818ddcab644209a8a79628ef357507c4572ca287",
-  ".github/workflows/menu-icon-render.yml": "43eb30cddee83b4ecab3593182ba5ceda9b2423b",
+  ".github/scripts/menu-icon-render-suites.json": "8c05341a3405422d7101bb3b8df58af2455331a3",
+  ".github/workflows/menu-icon-render.yml": "4c46e9993c48b976a3b3fd81534ee02145dd66d7",
   "app/src/androidTest/java/io/legado/app/ui/main/MainChromeInteractiveDeviceTest.kt": "41dc9a0937055ed436195f70dcf537b2c75390df",
   "app/src/androidTest/java/io/legado/app/ui/widget/compose/menuicon/MenuIconValidationDeviceTest.kt": "daa45233f480e675d56434e271b8d1e929d2c78c",
   "app/src/main/java/io/legado/app/help/config/MenuPackageImportStaging.kt": "88e47d0a5f5a66717858e02a48a90456355aa01d",
@@ -72,6 +72,7 @@
   "app/src/main/java/io/legado/app/ui/main/MainActivity.kt": "f45306284b4ebca9cc0c12df24c7b26f5b6dda33",
   "app/src/main/java/io/legado/app/ui/main/MainNativeChrome.kt": "f29023577e6004f226082988b01ac69de3d5869d",
   "app/src/main/java/io/legado/app/ui/main/explore/DiscoverySuiteManageActivity.kt": "9cb48d79d4c16d850cfaa835e8fca6a97b7ca662",
+  "app/src/main/java/io/legado/app/ui/main/readrecord/ReadRecordFragment.kt": "d3732dbeb0011945d20ed1e6db2902d099d24f85",
   "app/src/main/java/io/legado/app/ui/media/MediaRouteHeader.kt": "17c10c1460e97ce64e6d884d39df6bc30b861ccb",
   "app/src/main/java/io/legado/app/ui/qrcode/QrCodeActivity.kt": "bf3943fc6c2358b5cec219b4a281c9e159b11257",
   "app/src/main/java/io/legado/app/ui/replace/edit/ReplaceEditActivity.kt": "c44ac2782bfe8177906c5418a4172532cf58e072",
@@ -175,7 +176,7 @@
   "app/src/test/java/io/legado/app/ui/widget/compose/menuicon/ComposePopupAnchorPolicyTest.kt": "d9586cf40b7f77e67f62698122c9c76eb17eb92e",
   "app/src/test/java/io/legado/app/ui/widget/compose/menuicon/MenuIconAssetCoilIntegrationTest.kt": "bb28b80ab5f86afb38671be5f85bd5019f9ed0b1",
   "app/src/test/java/io/legado/app/ui/widget/compose/menuicon/MenuIconImagesTest.kt": "e030bb59876e5b7d37dd5bec95031c5ecdc67a3d",
-  "app/src/test/java/io/legado/app/ui/widget/compose/menuicon/NativeMenuIconHostTest.kt": "4671fc96266edeae9491920887b370b521e8abfb",
+  "app/src/test/java/io/legado/app/ui/widget/compose/menuicon/NativeMenuIconHostTest.kt": "966d96a8c4cfe10cc6a42b3f78d82cf7377283a4",
   "app/src/test/java/io/legado/app/ui/widget/compose/menuicon/SecondaryMenuIconNativeTest.kt": "dcb167901aa7bc518ae011c7a91fe7e8c1ce0fd1",
   "app/src/test/java/io/legado/app/ui/widget/dialog/InlineOwnerActionPolicyTest.kt": "cd767a6a3e74b097b497efefc6a49d2e4b613420"
 }

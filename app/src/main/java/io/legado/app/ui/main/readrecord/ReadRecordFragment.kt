@@ -10,6 +10,9 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.content.ContextCompat
 import androidx.core.view.isVisible
@@ -59,6 +62,9 @@ import io.legado.app.ui.main.MainFragmentInterface
 import io.legado.app.ui.widget.MainTopBarView
 import io.legado.app.ui.widget.RoundedTagBarView
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.widget.compose.menuicon.MenuIcon
+import io.legado.app.ui.widget.compose.menuicon.MenuIconColors
+import io.legado.app.ui.widget.compose.menuicon.MenuIconView
 import io.legado.app.utils.ColorUtils
 import io.legado.app.utils.ImageCropHelper
 import io.legado.app.utils.applyMainBottomBarPadding
@@ -118,6 +124,7 @@ class ReadRecordFragment() : BaseFragment(R.layout.activity_read_record), MainFr
     private var currentTotalTime: Long = 0L
     private var currentReadBookCount: Int = 0
     private var currentDashboard: ReadRecordDashboard? = null
+    private val componentMenuTint = mutableStateOf(0)
     private val overviewUiState = mutableStateOf<ReadRecordOverviewUi?>(null)
     private val recentBooksUiState = mutableStateOf<List<ReadRecordRecentBookUi>>(emptyList())
     private val dailyRecordsUiState = mutableStateOf<List<ReadRecordDayUi>>(emptyList())
@@ -154,8 +161,8 @@ class ReadRecordFragment() : BaseFragment(R.layout.activity_read_record), MainFr
     }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
-        setSupportToolbar(binding.titleBar.toolbar)
-        binding.titleBar.visibility = View.GONE
+        // This embedded route has its own top bar; the shared standalone header stays unmounted.
+        binding.routeHeader.visibility = View.GONE
         binding.scrollView.applyMainBottomBarPadding(withInitialPadding = true)
         binding.llRecordHeader.applyStatusBarPadding(withInitialPadding = true)
         binding.topBar.applyStatusBarPadding(withInitialPadding = true)
@@ -188,6 +195,12 @@ class ReadRecordFragment() : BaseFragment(R.layout.activity_read_record), MainFr
             } else {
                 showDatePicker()
             }
+        }
+        componentMenuTint.value = primaryTextColor
+        binding.ivComponentMenu.bindArtwork(binding.ivComponentMenuArtwork) {
+            val tint = Color(componentMenuTint.value)
+            MenuIconView(MenuIcon.Painted(painterResource(R.drawable.ic_more_vert)),
+                colors = MenuIconColors(tint, tint), size = 24.dp)
         }
         binding.ivComponentMenu.setOnClickListener {
             showComponentConfigDialog()
@@ -822,7 +835,7 @@ class ReadRecordFragment() : BaseFragment(R.layout.activity_read_record), MainFr
         binding.panelGoalCard.background =
             createSurfaceDrawable(panelSurfaceColor, 14f)
         binding.ivComponentMenu.background = null
-        binding.ivComponentMenu.setColorFilter(primaryTextColor)
+        componentMenuTint.value = primaryTextColor
         binding.ivRankMore.background = null
         binding.ivGoalEdit.background = null
         binding.ivRankMore.setColorFilter(secondaryTextColor)

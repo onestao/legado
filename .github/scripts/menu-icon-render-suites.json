@@ -51,7 +51,7 @@
   "io.legado.app.ui.widget.compose.menuicon.MenuIconLocalAssetTest": 6,
   "io.legado.app.ui.widget.compose.menuicon.MenuIconPolicyTest": 6,
   "io.legado.app.ui.widget.compose.menuicon.MenuIconViewNativeTest": 1,
-  "io.legado.app.ui.widget.compose.menuicon.NativeMenuIconHostTest": 3,
+  "io.legado.app.ui.widget.compose.menuicon.NativeMenuIconHostTest": 4,
   "io.legado.app.ui.widget.compose.menuicon.SecondaryMenuIconNativeTest": 4,
   "io.legado.app.ui.widget.dialog.InlineOwnerActionPolicyTest": 3
 }
