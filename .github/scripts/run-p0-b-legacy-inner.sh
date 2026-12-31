@@ -84,8 +84,9 @@ for prop in ro.build.version.sdk ro.build.fingerprint ro.product.cpu.abilist64 r
   printf '%s=' "$prop"; "${A[@]}" shell getprop "$prop" | tr -d '\r'
 done | tee "$OUT/guest-identity.txt"
 phase install-exact-pair
-offline
+mig_offline
 "${A[@]}" install "$APP" | tee "$OUT/install-app.txt"; grep -Fx Success "$OUT/install-app.txt"
+mig_offline
 "${A[@]}" install "$TEST" | tee "$OUT/install-test.txt"; grep -Fx Success "$OUT/install-test.txt"
 for kind in app test; do
   if [[ $kind == app ]]; then p=$PKG; sha=$APP_SHA; else p=$PKG.test; sha=$TEST_SHA; fi

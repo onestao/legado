@@ -51,12 +51,12 @@ jobs:
           test "$TEST_IMAGE_ADMISSION" = QUALIFIED_INDEPENDENTLY
           O="$GITHUB_WORKSPACE/m3d-$M3D_FIXTURE-device-results"; mkdir "$O"
           test "$(git -C gate-source rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C gate-source rev-parse HEAD^)" = f165eecbc3f1e6d333b76eb7785808f402bc32db
-          test "$(git -C gate-source diff --name-only HEAD^ HEAD | sort | paste -sd ',')" = ".github/scripts/run-p0-b-legacy-device.sh,.github/scripts/run-p0-b-legacy-fixture.sh,.github/scripts/run-p0-b-legacy-inner.sh,.github/scripts/verify-p0-b-legacy-method.py,.github/workflows/p0-b-legacy-device-gate.yml"
+          test "$(git -C gate-source rev-parse HEAD^)" = 42e8be480afc4154517af45c3e628f82a21e28bb
+          test "$(git -C gate-source diff --name-only HEAD^ HEAD | sort | paste -sd ',')" = ".github/scripts/run-p0-b-legacy-fixture.sh,.github/scripts/run-p0-b-legacy-inner.sh,.github/workflows/p0-b-legacy-device-gate.yml"
           git -C gate-source diff --check HEAD^ HEAD
           test "$(git -C gate-source hash-object .github/scripts/run-p0-b-legacy-device.sh)" = 576f479f6714a74755a1a72158e5741de7f0c8f5
-          test "$(git -C gate-source hash-object .github/scripts/run-p0-b-legacy-fixture.sh)" = e1e6f3211f88192db978d8e589e3a1e8b7194ce2
-          test "$(git -C gate-source hash-object .github/scripts/run-p0-b-legacy-inner.sh)" = 13f083ec7459f6f5142a636cfe5bc29334d9e641
+          test "$(git -C gate-source hash-object .github/scripts/run-p0-b-legacy-fixture.sh)" = 6d521b7cc4488d894494f3acd63ec99780e536c3
+          test "$(git -C gate-source hash-object .github/scripts/run-p0-b-legacy-inner.sh)" = 7288c45af86525eb6e1d1f9275faa82fc627ef52
           test "$(git -C gate-source hash-object .github/scripts/verify-p0-b-legacy-method.py)" = ce58ff1e647a4cccc1351eb0852a6e90255c76c9
           printf '%s\n' HOLD_ARTIFACT_NOT_VERIFIED > "$O/device-status.txt"
           [[ "$EXPECTED_SOURCE_SHA" =~ ^[a-f0-9]{40}$ && "$EXPECTED_TEST_SOURCE_BLOB" =~ ^[a-f0-9]{40}$ ]]

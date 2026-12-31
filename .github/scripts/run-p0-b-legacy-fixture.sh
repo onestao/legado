@@ -5,6 +5,50 @@
 umask 077
 mig_hold(){ printf '%s\n' "$1" | tee "$OUT/migration-hold.txt" "$OUT/device-status.txt" >&2; exit 1; }
 mig_read(){ local v; v=$(timeout 8 "${A[@]}" shell "$@" | tr -d '\r') || mig_hold HOLD_MIGRATION_READ_FAILED; printf '%s' "$v"; }
+# The reader's actual fixture proved radio-off and no main-table default,
+# but its retained evidence still had dummy0 defaults in table 1002.  Do not
+# infer the route in this guest, whitelist it, or remove/filter a route.
+# Observe actual all-table routes at the same time as the radio predicates.
+mig_snapshot(){
+  local label=$1 wifi mobile wifi_state active r4 r6 w c
+  [[ "$label" =~ ^(before|settle-[1-5])$ ]] || mig_hold HOLD_MIGRATION_SNAPSHOT_LABEL
+  wifi=$(mig_read settings get global wifi_on) || mig_hold HOLD_MIGRATION_READ_FAILED
+  mobile=$(mig_read settings get global mobile_data) || mig_hold HOLD_MIGRATION_READ_FAILED
+  w=$(mig_read cmd wifi status) || mig_hold HOLD_MIGRATION_READ_FAILED
+  c=$(mig_read dumpsys connectivity) || mig_hold HOLD_MIGRATION_READ_FAILED
+  wifi_state=$(grep '^Wifi is ' <<< "$w") || mig_hold HOLD_MIGRATION_RADIO_UNOBSERVED
+  active=$(grep '^Active default network:' <<< "$c") || mig_hold HOLD_MIGRATION_RADIO_UNOBSERVED
+  [[ "$wifi_state" != *$'\n'* && "$active" != *$'\n'* ]] || mig_hold HOLD_MIGRATION_RADIO_UNOBSERVED
+  r4=$(mig_read ip -4 route show table all) || mig_hold HOLD_MIGRATION_READ_FAILED
+  r6=$(mig_read ip -6 route show table all) || mig_hold HOLD_MIGRATION_READ_FAILED
+  ((${#r4}<=65536 && ${#r6}<=65536)) || mig_hold HOLD_MIGRATION_ROUTE_OUTPUT_BOUND
+  printf '%s\n' "$r4" > "$OUT/guest-ipv4-radio-$label.txt"
+  printf '%s\n' "$r6" > "$OUT/guest-ipv6-radio-$label.txt"
+  mig_snapshot_default=0
+  # Explicit default in any routing table, including typed default routes,
+  # is still a HOLD even if the interface is dummy or the route is unreachable.
+  if grep -Eq '^[[:space:]]*([a-z]+[[:space:]]+)?default([[:space:]]|$)' <<< "$r4"$'\n'"$r6"; then
+    mig_snapshot_default=1
+  fi
+  mig_snapshot_radio=0
+  if [[ "$wifi" == 0 && "$mobile" == 0 && "$wifi_state" == 'Wifi is disabled' && "$active" == 'Active default network: none' ]]; then
+    mig_snapshot_radio=1
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$label" "$wifi" "$mobile" "$wifi_state" "$active" "${mig_snapshot_default}" >> "$OUT/radio-route-settle.tsv"
+}
+mig_route_hold_evidence(){
+  # Read-only synthetic guest diagnostics; never change interfaces or rules.
+  local v item name
+  for item in link rule4 rule6; do
+    case "$item" in
+      link) v=$(mig_read ip -details link show) || return 1 ;;
+      rule4) v=$(mig_read ip -4 rule show) || return 1 ;;
+      rule6) v=$(mig_read ip -6 rule show) || return 1 ;;
+    esac
+    ((${#v}<=65536)) || return 1
+    printf '%s\n' "$v" > "$OUT/guest-$item-at-route-hold.txt"
+  done
+}
 mig_offline(){
   local r4 r6 forward reverse
   offline
@@ -17,7 +61,7 @@ mig_offline(){
   grep -Fx 'Active default network: none' <<< "$(mig_read dumpsys connectivity)"
   r4=$(mig_read ip -4 route show table all)
   r6=$(mig_read ip -6 route show table all)
-  if grep -Eq '^[[:space:]]*default[[:space:]]' <<< "$r4"$'\n'"$r6"; then mig_hold HOLD_MIGRATION_DEFAULT_ROUTE_PRESENT;fi
+  if grep -Eq '^[[:space:]]*([a-z]+[[:space:]]+)?default([[:space:]]|$)' <<< "$r4"$'\n'"$r6"; then mig_hold HOLD_MIGRATION_DEFAULT_ROUTE_PRESENT;fi
   forward=$(timeout 8 adb forward --list) || mig_hold HOLD_MIGRATION_FORWARD_CHECK_FAILED
   reverse=$(timeout 8 "${A[@]}" reverse --list) || mig_hold HOLD_MIGRATION_REVERSE_CHECK_FAILED
   test -z "$forward";test -z "$reverse"
@@ -37,6 +81,7 @@ migration_preinstall(){
   test "$(mig_read am get-current-user)" = 0 || mig_hold HOLD_MIGRATION_NONZERO_USER
   timeout 8 "${A[@]}" shell input keyevent 82 >/dev/null
   test "$(mig_read am get-started-user-state 0)" = RUNNING_UNLOCKED || mig_hold HOLD_MIGRATION_USER_NOT_UNLOCKED
+  mig_snapshot before
   for key in wifi_on mobile_data; do
     v=$(mig_read settings get global "$key")
     case "$key:$v" in wifi_on:0|wifi_on:1|wifi_on:2|wifi_on:3|wifi_on:null|mobile_data:0|mobile_data:1|mobile_data:null) ;; *) mig_hold HOLD_MIGRATION_UNKNOWN_RADIO;; esac
@@ -52,13 +97,18 @@ migration_preinstall(){
     fi
   done
   settled=0
-  for _ in {1..5}; do
-    if [[ "$(mig_read settings get global wifi_on)" == 0 && "$(mig_read settings get global mobile_data)" == 0 ]] &&
-       grep -Fx 'Wifi is disabled' <<< "$(mig_read cmd wifi status)" >/dev/null &&
-       grep -Fx 'Active default network: none' <<< "$(mig_read dumpsys connectivity)" >/dev/null; then settled=1;break;fi
-    sleep 1
+  for attempt in {1..5}; do
+    mig_snapshot "settle-$attempt"
+    if [[ "$mig_snapshot_radio" == 1 && "$mig_snapshot_default" == 0 ]]; then settled=1;break;fi
+    ((attempt==5)) || sleep 1
   done
-  test "$settled" = 1 || mig_hold HOLD_MIGRATION_RADIO_STATE
+  if [[ "$settled" != 1 ]]; then
+    if [[ "$mig_snapshot_default" == 1 ]]; then
+      mig_route_hold_evidence || printf '%s\n' 'HOLD_ROUTE_DIAGNOSTIC_INCOMPLETE' > "$OUT/route-diagnostic-status.txt"
+      mig_hold HOLD_MIGRATION_DEFAULT_ROUTE_PRESENT
+    fi
+    mig_hold HOLD_MIGRATION_RADIO_STATE
+  fi
   mig_offline
   printf 'wifi_on=0\nmobile_data=0\nairplane=1\nnetwork=none\nno_forward_reverse\n' > "$OUT/radio-accepted.txt"
 }
