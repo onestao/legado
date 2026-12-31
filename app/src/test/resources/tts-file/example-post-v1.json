@@ -1,0 +1,78 @@
+{
+  "schemaVersion": "legado.tts/v1",
+  "runtime": "http-template",
+  "pluginId": "example.http.tts",
+  "name": "示例 HTTP TTS 插件",
+  "version": "1.0.0",
+  "description": "G2 最小闭环示例：POST JSON 模板请求并返回二进制 WAV 音频",
+  "capabilities": ["http_synthesis"],
+  "engine": {
+    "id": "standard",
+    "displayName": "示例 HTTP 语音",
+    "mode": "online",
+    "maxConcurrency": 2,
+    "description": "固定 HTTPS 端点 + 结构化 JSON 请求体 + 仅请求头引用凭据"
+  },
+  "network": {
+    "allowedTargets": ["https://127.0.0.1:8443"]
+  },
+  "configFields": [
+    {
+      "key": "apiKey",
+      "label": "API Key",
+      "type": "SECRET",
+      "required": true,
+      "hint": "仅通过 Authorization 请求头发送"
+    },
+    {
+      "key": "profile",
+      "label": "合成档案",
+      "type": "TEXT",
+      "defaultValue": "v1-default"
+    }
+  ],
+  "speakers": [
+    {
+      "id": "narrator_a",
+      "name": "旁白 A",
+      "param": "voice_a",
+      "groupName": "示例音色",
+      "gender": 1,
+      "locale": "zh-CN",
+      "sampleRate": 24000,
+      "tags": ["HTTP", "示例"]
+    },
+    {
+      "id": "hero_b",
+      "name": "主角 B",
+      "param": "voice_b",
+      "groupName": "示例音色",
+      "gender": 2,
+      "locale": "zh-CN",
+      "sampleRate": 24000,
+      "tags": ["HTTP", "示例"]
+    }
+  ],
+  "request": {
+    "method": "POST",
+    "url": "https://127.0.0.1:8443/v1/synthesize",
+    "connectTimeoutMs": 5000,
+    "readTimeoutMs": 15000,
+    "headers": {
+      "Authorization": "Bearer {{config.apiKey}}",
+      "X-Template-Version": "v1"
+    },
+    "jsonBody": {
+      "model": "example-tts-v1",
+      "profile": "{{config.profile}}",
+      "voice": "{{speaker.param}}",
+      "text": "{{request.text}}",
+      "speed": "{{request.speed}}",
+      "emotion": "{{request.emotion}}"
+    }
+  },
+  "response": {
+    "format": "audio/wav",
+    "maxBytes": 1048576
+  }
+}

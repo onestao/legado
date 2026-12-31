@@ -1,0 +1,52 @@
+{
+  "schemaVersion": "legado.tts/v1",
+  "runtime": "http-template",
+  "pluginId": "example.get.tts",
+  "name": "示例 GET HTTP TTS 插件",
+  "version": "1.0.0",
+  "description": "G2 示例：GET 结构化查询参数并返回 PCM16 WAV 音频",
+  "capabilities": ["http_synthesis"],
+  "engine": {
+    "id": "lite",
+    "displayName": "示例 GET 语音",
+    "mode": "online",
+    "maxConcurrency": 1
+  },
+  "network": {
+    "allowedTargets": ["https://127.0.0.1:8443"]
+  },
+  "configFields": [
+    {
+      "key": "token",
+      "label": "访问令牌",
+      "type": "SECRET",
+      "required": true
+    }
+  ],
+  "speakers": [
+    {
+      "id": "default_zh",
+      "name": "默认中文",
+      "param": "zh-female-1",
+      "locale": "zh-CN",
+      "sampleRate": 24000
+    }
+  ],
+  "request": {
+    "method": "GET",
+    "url": "https://127.0.0.1:8443/v1/speak",
+    "headers": {
+      "X-Auth-Token": "{{config.token}}"
+    },
+    "query": {
+      "voice": "{{speaker.param}}",
+      "text": "{{request.text}}",
+      "speed": "{{request.speed}}",
+      "emotion": "{{request.emotion}}"
+    }
+  },
+  "response": {
+    "format": "audio/wav",
+    "maxBytes": 1048576
+  }
+}
