@@ -2684,6 +2684,395 @@ class MainChromeInteractiveDeviceTest {
         }
     }
 
+    /**
+     * Ordinary body swipe gate, independent of the legacy dock color-rim gate.
+     * No debug route, synthetic overlay, fake drag, selectedItem setter, or
+     * hidden page capture. My and Stats are real offline pages. Actual exposed
+     * pixels are compared in page-local coordinates with earlier settled My.
+     */
+    @Test fun ordinaryHomeBodySwipeExposesNextPageAndSettlesQuietly() {
+        requireFixture()
+        val prefs = app.defaultSharedPreferences
+        val keys = UiDesignPreferences.keys + UiDesignPreferences.glassSurfaceKeys +
+            setOf(UiDesignPreferences.GLASS_BLUR, PreferKey.defaultHomePage,
+                PreferKey.showDiscovery, PreferKey.showRss, PreferKey.showReadRecord,
+                PreferKey.mergeDiscoveryRss, PreferKey.autoRefresh, PreferKey.autoCheckNewBackup,
+                "autoUpdateVariant", PreferKey.bottomBarLayoutMode, PreferKey.bottomBarEffectMode,
+                PreferKey.themeMode, PreferKey.floatingBottomBarHideSearch)
+        val saved = prefs.all.filterKeys { it in keys }
+        val localKeys = listOf("privacyPolicyOk", "appVersionCode", "password")
+        val existed = localKeys.associateWith { LocalConfig.contains(it) }
+        val oldPrivacy = LocalConfig.privacyPolicyOk
+        val oldVersion = LocalConfig.versionCode
+        val oldPassword = LocalConfig.password
+        val oldEink = AppConfig.isEInkMode
+        assertTrue(oldPassword.isNullOrEmpty())
+        val failures = mutableListOf<AssertionError>()
+        try {
+            LocalConfig.privacyPolicyOk = true
+            LocalConfig.versionCode = app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode
+            LocalConfig.password = ""
+            prefs.edit().putString(PreferKey.defaultHomePage, "my")
+                .putString(PreferKey.themeMode, "1")
+                .putBoolean(PreferKey.showDiscovery, true).putBoolean(PreferKey.showRss, true)
+                .putBoolean(PreferKey.showReadRecord, true).putBoolean(PreferKey.mergeDiscoveryRss, false)
+                .putBoolean(PreferKey.autoRefresh, false).putBoolean(PreferKey.autoCheckNewBackup, false)
+                .putBoolean("autoUpdateVariant", false)
+                .putBoolean(PreferKey.floatingBottomBarHideSearch, false).commit()
+            AppConfig.isEInkMode = false
+            AppConfig.bottomBarEffectMode = "glass"
+            AppConfig.bottomBarLayoutMode = "floating"
+            UiDesignPreferences.resetGlassSurface(app, UiGlassSurface.MAIN_NAV)
+            UiDesignPreferences.writeGlassBlur(app, UiGlassBlurStrength.MEDIUM)
+            for (engine in UiDesignEngine.entries) {
+                val name = "body-swipe-${engine.name.lowercase()}"
+                try {
+                    UiDesignPreferences.write(app, UiDesignPreferences.read(app).copy(engine = engine,
+                        glass = true, uiFontScale = 10))
+                    MainSession().use { scenario ->
+                        scenario.launch(Intent(app, MainActivity::class.java))
+                        val snapshots = mutableListOf<Bitmap>()
+                        lateinit var pager: io.legado.app.ui.widget.LockableViewPager
+                        lateinit var source: MainGlassContentLayout
+                        lateinit var host: StableLiquidGlassView
+                        lateinit var myRoot: View
+                        lateinit var statsRoot: View
+                        var myIndex = -1
+                        var statsIndex = -1
+                        var state = ViewPager.SCROLL_STATE_IDLE
+                        val selections = mutableListOf<Int>()
+                        var listenerAttached = false
+                        val listener = object : ViewPager.SimpleOnPageChangeListener() {
+                            override fun onPageSelected(position: Int) { selections += position }
+                            override fun onPageScrollStateChanged(next: Int) { state = next }
+                        }
+                        fun current(a: MainActivity): MainPageViewportTransaction? =
+                            a.mainHomeViewportTransaction?.takeIf {
+                                a.isMainHomeViewportTransactionCurrent(it) && it.coversActualVisiblePagerChildren
+                            }
+                        fun ready(a: MainActivity, menu: Int, root: View): Boolean =
+                            current(a)?.let { t ->
+                                state == ViewPager.SCROLL_STATE_IDLE && selected(a) == menu &&
+                                    t.pages.size == 1 && t.pages.single().page === root &&
+                                    t.pages.single().receipt.interactive &&
+                                    t.pages.single().clippedPage.hasArea &&
+                                    t.pages.single().axisAligned
+                            } == true
+                        fun screenRect(view: View): Rect {
+                            val xy = IntArray(2).also(view::getLocationOnScreen)
+                            return Rect(xy[0], xy[1], xy[0] + view.width, xy[1] + view.height)
+                        }
+                        fun windowRect(view: View): Rect {
+                            val xy = IntArray(2).also(view::getLocationInWindow)
+                            return Rect(xy[0], xy[1], xy[0] + view.width, xy[1] + view.height)
+                        }
+                        fun move(down: Long, from: Int, to: Int, y: Int, steps: Int = 8) {
+                            for (i in 1..steps) {
+                                send(down, MotionEvent.ACTION_MOVE, from + (to - from) * i / steps, y)
+                                SystemClock.sleep(22)
+                            }
+                        }
+                        fun image(label: String): Bitmap = snapshot(scenario, "$name-$label.png").also {
+                            snapshots += it
+                        }
+                        data class Geometry(val page: Rect, val visible: Rect, val body: Rect)
+                        // Rects from actual native page location and visible clipping;
+                        // independently bind global receipt coordinates to window pixels.
+                        fun geometry(a: MainActivity, root: View): Geometry {
+                            val t = checkNotNull(current(a))
+                            val entry = t.pages.single { it.page === root }
+                            val sourceWindow = windowRect(source)
+                            val sourceGlobal = Rect()
+                            val origin = android.graphics.Point()
+                            assertTrue(source.getGlobalVisibleRect(sourceGlobal, origin))
+                            val ox = sourceWindow.left - origin.x
+                            val oy = sourceWindow.top - origin.y
+                            fun physical(r: MainPageViewportRect) =
+                                Rect(r.left + ox, r.top + oy, r.right + ox, r.bottom + oy)
+                            val raw = windowRect(root)
+                            assertEquals("Exact page window receipt", raw, physical(entry.rawPage))
+                            val clipped = physical(entry.clippedPage)
+                            val actual = Rect()
+                            assertTrue(root.getGlobalVisibleRect(actual))
+                            actual.offset(ox, oy)
+                            assertTrue(actual.intersect(physical(t.viewport)))
+                            assertEquals("Actual clipped page receipt", actual, clipped)
+                            assertTrue(clipped.width() > 0 && clipped.height() > 0)
+                            val chrome = windowRect(a.findViewById(R.id.bottom_controls))
+                            val insets = checkNotNull(a.window.decorView.rootWindowInsets)
+                                .getInsets(WindowInsets.Type.systemBars())
+                            val body = Rect(maxOf(sourceWindow.left, insets.left),
+                                maxOf(sourceWindow.top, insets.top),
+                                minOf(sourceWindow.right, a.window.decorView.width - insets.right),
+                                minOf(sourceWindow.bottom, chrome.top, a.window.decorView.height - insets.bottom))
+                            assertTrue(body.width() > 0 && body.height() > 0)
+                            return Geometry(raw, clipped, body)
+                        }
+                        data class Quiet(val revision: Long, val raw: Int, val rawPixels: Long,
+                            val searchRaw: Int, val mainRefresh: Long, val searchRefresh: Long)
+                        fun quietReceipt(a: MainActivity): Quiet {
+                            val search = a.findViewById<StableLiquidGlassView>(R.id.search_button_glass_view)
+                            val revision = checkNotNull(source.glassContentRevision)
+                            val mainDiagnostic = checkNotNull(host.nativeCaptureDiagnostics)
+                            val searchDiagnostic = checkNotNull(search.nativeCaptureDiagnostics)
+                            assertEquals(revision, mainDiagnostic.producerRevision)
+                            assertEquals(revision, mainDiagnostic.recordedRevision)
+                            return Quiet(revision, host.nativeCaptureCount, host.nativeCapturePixels.toLong(),
+                                search.nativeCaptureCount, mainDiagnostic.unobservedRefreshes,
+                                searchDiagnostic.unobservedRefreshes)
+                        }
+                        fun quiet(label: String, menu: Int, root: View) {
+                            waitFor(scenario, "$label actual final source recording") { a ->
+                                ready(a, menu, root) && host.nativeCaptureDiagnostics?.let {
+                                    it.recordedRevision == source.glassContentRevision &&
+                                        it.producerRevision == source.glassContentRevision
+                                } == true
+                            }
+                            val copies = mutableListOf<IdleSourceCopy>()
+                            val receipts = mutableListOf<Quiet>()
+                            try {
+                                repeat(2) { i ->
+                                    SystemClock.sleep(500)
+                                    scenario.onActivity { a ->
+                                        assertTrue("Real settled root $label", ready(a, menu, root))
+                                        receipts += quietReceipt(a)
+                                        copies += requestVisibleIdleSource(a)
+                                    }
+                                    val copy = copies.last()
+                                    awaitIdleSource(copy)
+                                    File(out, "$name-$label-idle-${i+1}.png").outputStream().use {
+                                        assertTrue(copy.bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+                                    }
+                                }
+                                assertEquals("No idle producer or recapture (including independent search)", receipts[0], receipts[1])
+                                assertTrue("Real glass captured", receipts[1].raw > 0 && receipts[1].rawPixels > 0)
+                                val delta = idleSourcePixelDelta(copies[0], copies[1])
+                                checkpoint("$name $label quiet ${receipts[1]} $delta")
+                                assertTrue("Actual stationary source pixels unchanged: $delta",
+                                    copies[0].bitmap.sameAs(copies[1].bitmap))
+                            } finally {
+                                copies.filter { it.ready.count == 0L }.forEach { it.bitmap.recycle() }
+                            }
+                        }
+                        try {
+                            waitFor(scenario, "ordinary My and adjacent Stats actual roots") { a ->
+                                val my = a.supportFragmentManager.fragments.filterIsInstance<io.legado.app.ui.main.my.MyFragment>()
+                                    .singleOrNull { it.view != null }
+                                val stats = a.supportFragmentManager.fragments.filterIsInstance<io.legado.app.ui.main.readrecord.ReadRecordFragment>()
+                                    .singleOrNull { it.view != null }
+                                my != null && stats != null && selected(a) == R.id.menu_my_config &&
+                                    current(a)?.pages?.singleOrNull()?.let {
+                                        it.page === my.view && it.receipt.interactive
+                                    } == true && a.mainChromeRawReaderForTest?.lastSampleAvailable == true
+                            }
+                            lateinit var touch: Rect
+                            scenario.onActivity { a ->
+                                pager = a.findViewById(R.id.view_pager_main)
+                                source = a.findViewById(R.id.content_container)
+                                host = a.findViewById(R.id.bottom_navigation_glass_view)
+                                assertTrue(pager.swipeEnabled && pager.isShown && host.isShown)
+                                val my = a.supportFragmentManager.fragments.filterIsInstance<io.legado.app.ui.main.my.MyFragment>()
+                                    .single { it.view != null }
+                                val stats = a.supportFragmentManager.fragments.filterIsInstance<io.legado.app.ui.main.readrecord.ReadRecordFragment>()
+                                    .single { it.view != null }
+                                myRoot = my.requireView(); statsRoot = stats.requireView()
+                                myIndex = checkNotNull(my.position); statsIndex = checkNotNull(stats.position)
+                                assertEquals("Fixture adjacent actual Stats → My", statsIndex + 1, myIndex)
+                                assertEquals(myIndex, pager.currentItem)
+                                touch = screenRect(pager)
+                                assertTrue(touch.intersect(screenRect(source)))
+                                assertTrue("Positive real swipe region", touch.width() >= 240 * d && touch.height() >= 200 * d)
+                                pager.addOnPageChangeListener(listener)
+                                listenerAttached = true
+                            }
+                            quiet("my-initial", R.id.menu_my_config, myRoot)
+                            lateinit var myReference: Geometry
+                            scenario.onActivity { a -> myReference = geometry(a, myRoot) }
+                            val myPixels = image("my-reference")
+                            val y = touch.top + touch.height() / 2
+                            val left = touch.left + touch.width() / 8
+                            val right = touch.right - touch.width() / 8
+                            // User physical rightward swipe, not programmatic pager selection.
+                            val setup = SystemClock.uptimeMillis()
+                            send(setup, MotionEvent.ACTION_DOWN, left, y)
+                            var setupReleased = false
+                            try {
+                                move(setup, left, right, y)
+                                send(setup, MotionEvent.ACTION_UP, right, y)
+                                setupReleased = true
+                            } finally {
+                                if (!setupReleased) send(setup, MotionEvent.ACTION_CANCEL, right, y)
+                            }
+                            waitFor(scenario, "physical setup selected Stats") { a -> ready(a, R.id.menu_read_record, statsRoot) }
+                            quiet("stats-reference", R.id.menu_read_record, statsRoot)
+                            val statsPixels = image("stats-reference")
+                            scenario.onActivity { a ->
+                                assertEquals(statsIndex, pager.currentItem)
+                                assertEquals(listOf(statsIndex), selections)
+                                selections.clear()
+                                assertTrue(ready(a, R.id.menu_read_record, statsRoot))
+                            }
+                            val holdX = right - touch.width() * 3 / 8
+                            val reverseX = right - touch.width() / 5
+                            fun held(a: MainActivity): Boolean = current(a)?.let { t ->
+                                state == ViewPager.SCROLL_STATE_DRAGGING && selected(a) == R.id.menu_read_record &&
+                                    pager.currentItem == statsIndex && selections.isEmpty() &&
+                                    t.pages.size == 2 && t.pages.any { it.page === myRoot } &&
+                                    t.pages.any { it.page === statsRoot } &&
+                                    t.pages.all { it.axisAligned && it.clippedPage.hasArea && !it.receipt.interactive } &&
+                                    t.pages.single { it.page === myRoot }.clippedPage.let {
+                                        it.right - it.left > 32*d
+                                    }
+                            } == true
+                            lateinit var previousGeometryCapture: Quiet
+                            scenario.onActivity { a -> previousGeometryCapture = quietReceipt(a) }
+                            fun heldPixels(label: String): Pair<Geometry, Bitmap> {
+                                waitFor(scenario, "$label two positive leases and actual fresh source recording") { a ->
+                                    held(a) && host.nativeCaptureDiagnostics?.let {
+                                        it.recordedRevision == source.glassContentRevision &&
+                                            it.producerRevision == source.glassContentRevision &&
+                                            checkNotNull(source.glassContentRevision) > previousGeometryCapture.revision &&
+                                            host.nativeCaptureCount > previousGeometryCapture.raw
+                                    } == true
+                                }
+                                // A finite stationary finger hold after the legitimate
+                                // geometry damage; no need to re-record hidden pages.
+                                SystemClock.sleep(350)
+                                lateinit var before: Geometry
+                                lateinit var receipt: Quiet
+                                scenario.onActivity { a ->
+                                    before = geometry(a, myRoot)
+                                    receipt = quietReceipt(a)
+                                }
+                                val bmp = image(label)
+                                SystemClock.sleep(350)
+                                scenario.onActivity { a ->
+                                    assertTrue("Still held, no selected route or interaction leak", held(a))
+                                    assertEquals("Same held physical geometry across PixelCopy", before, geometry(a, myRoot))
+                                    assertEquals("No idle capture during stationary physical hold", receipt, quietReceipt(a))
+                                    previousGeometryCapture = receipt
+                                }
+                                checkpoint("$name $label actual held source receipt $receipt")
+                                return before to bmp
+                            }
+                            // Geometry-defined interior, never posthoc changed-pixel bounds.
+                            // Positive reference features must differ from the old Stats
+                            // pixel and match the same local My feature in the exposed strip.
+                            fun verifyExposure(label: String, geometry: Geometry, actual: Bitmap) {
+                                val roi = Rect(geometry.visible)
+                                assertTrue(roi.intersect(geometry.body))
+                                roi.inset((8*d).roundToInt(), (8*d).roundToInt())
+                                roi.top = maxOf(roi.top, geometry.page.top + (96*d).roundToInt())
+                                val dx = myReference.page.left - geometry.page.left
+                                val dy = myReference.page.top - geometry.page.top
+                                val translatedReference = Rect(myReference.body).apply { offset(-dx, -dy) }
+                                assertTrue(roi.intersect(translatedReference))
+                                assertTrue(roi.width() > 4 && roi.height() > 4)
+                                assertTrue(roi.left >= 0 && roi.top >= 0 && roi.right < actual.width && roi.bottom <= actual.height)
+                                assertEquals(statsPixels.width, actual.width)
+                                assertEquals(statsPixels.height, actual.height)
+                                fun delta(a: Int, b: Int) = maxOf(abs(Color.red(a)-Color.red(b)),
+                                    abs(Color.green(a)-Color.green(b)), abs(Color.blue(a)-Color.blue(b)))
+                                var distinct = 0
+                                var matched = 0
+                                for (yy in roi.top until roi.bottom step 2) for (xx in roi.left until roi.right - 2 step 2) {
+                                    val rx = xx + dx; val ry = yy + dy
+                                    if (rx < 0 || rx+2 >= myPixels.width || ry !in 0 until myPixels.height) continue
+                                    val target = myPixels.getPixel(rx, ry)
+                                    val neighbor = myPixels.getPixel(rx+2, ry)
+                                    val old = statsPixels.getPixel(xx, yy)
+                                    if (delta(target, neighbor) < 24 || delta(target, old) < 24) continue
+                                    distinct++
+                                    val shown = actual.getPixel(xx, yy)
+                                    if (delta(target, shown) <= 12 && delta(old, shown) >= 12) matched++
+                                }
+                                checkpoint("$name $label actual My local feature receipt roi=$roi shift=$dx,$dy distinct=$distinct matched=$matched")
+                                assertTrue("Informative actual local My edges vs prior Stats, not a flat background", distinct >= 100)
+                                assertTrue("Most independently identified visible My features match the real exposed page ($matched/$distinct)",
+                                    matched.toLong()*100 >= distinct.toLong()*65)
+                            }
+                            val down = SystemClock.uptimeMillis()
+                            send(down, MotionEvent.ACTION_DOWN, right, y)
+                            try {
+                                move(down, right, holdX, y)
+                                val (first, firstPixels) = heldPixels("partial")
+                                verifyExposure("partial", first, firstPixels)
+                                move(down, holdX, reverseX, y)
+                                val (reverse, reversePixels) = heldPixels("reversed")
+                                assertTrue("Actual exposed next width decreases during reverse",
+                                    reverse.visible.width() < first.visible.width())
+                                verifyExposure("reversed", reverse, reversePixels)
+                            } finally {
+                                send(down, MotionEvent.ACTION_CANCEL, reverseX, y)
+                            }
+                            waitFor(scenario, "real canceled swipe returns Stats") { a -> ready(a, R.id.menu_read_record, statsRoot) }
+                            scenario.onActivity {
+                                assertEquals(statsIndex, pager.currentItem)
+                                assertTrue("No route commit during reverse/cancel", selections.isEmpty())
+                            }
+                            quiet("cancel", R.id.menu_read_record, statsRoot)
+                            lateinit var cancelBody: Rect
+                            scenario.onActivity { a -> cancelBody = geometry(a, statsRoot).body }
+                            val canceledPixels = image("cancel")
+                            assertEquals("Actual canceled Stats body restored", 0.0,
+                                cropDelta(statsPixels, canceledPixels, cancelBody), 0.0)
+                            val commit = SystemClock.uptimeMillis()
+                            send(commit, MotionEvent.ACTION_DOWN, right, y)
+                            var released = false
+                            try {
+                                move(commit, right, left, y)
+                                send(commit, MotionEvent.ACTION_UP, left, y)
+                                released = true
+                            } finally {
+                                if (!released) send(commit, MotionEvent.ACTION_CANCEL, left, y)
+                            }
+                            waitFor(scenario, "real full body swipe commits My") { a -> ready(a, R.id.menu_my_config, myRoot) }
+                            scenario.onActivity {
+                                assertEquals(myIndex, pager.currentItem)
+                                assertEquals("Exactly one genuine pager route selection", listOf(myIndex), selections)
+                            }
+                            quiet("commit", R.id.menu_my_config, myRoot)
+                            lateinit var committed: Geometry
+                            scenario.onActivity { a -> committed = geometry(a, myRoot) }
+                            assertEquals("Same settled My geometry as reference", myReference, committed)
+                            val committedPixels = image("commit")
+                            assertEquals("Actual committed My body restored", 0.0,
+                                cropDelta(myPixels, committedPixels, committed.body), 0.0)
+                        } finally {
+                            if (listenerAttached) scenario.onActivity { pager.removeOnPageChangeListener(listener) }
+                            snapshots.forEach { it.recycle() }
+                        }
+                    }
+                } catch (failure: AssertionError) {
+                    failures += failure
+                    checkpoint("$name FAILED")
+                }
+            }
+            if (failures.isNotEmpty()) {
+                val first = failures.first()
+                failures.drop(1).forEach(first::addSuppressed)
+                throw first
+            }
+        } finally {
+            prefs.edit().also { editor ->
+                keys.forEach { editor.remove(it) }
+                saved.forEach { (key, value) -> when (value) {
+                    is String -> editor.putString(key, value)
+                    is Boolean -> editor.putBoolean(key, value)
+                    is Int -> editor.putInt(key, value)
+                    is Long -> editor.putLong(key, value)
+                    is Float -> editor.putFloat(key, value)
+                    else -> Unit
+                } }
+            }.commit()
+            LocalConfig.privacyPolicyOk = oldPrivacy
+            LocalConfig.versionCode = oldVersion
+            LocalConfig.password = oldPassword
+            LocalConfig.edit().also { ed -> existed.filterValues { !it }.keys.forEach { ed.remove(it) } }.commit()
+            AppConfig.isEInkMode = oldEink
+        }
+    }
+
     /** Actual native shell remains opaque and owns no artwork/accessibility.
      * Real pointer navigation uses the exact existing pager/Menu route IDs. */
     @Test fun actualEInkBottomArtworkStandardAndFloating() {

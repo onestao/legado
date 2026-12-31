@@ -245,7 +245,8 @@ internal fun MainNativeChrome(snapshot: MainChromeSnapshot, onClick: (Int) -> Un
                 .mainChromeDrag(if (routeOwnedMaterial) snapshot.animate else optical,
                     motion, snapshot, onDragCommit, allowDragCommit = optical)) {
                 val glyphRecording = if(routeOwnedMaterial && snapshot.animate &&
-                    routeBackdrop!=null && Build.VERSION.SDK_INT>=33) rememberHomeDockForegroundRecording() else null
+                    routeBackdrop!=null && Build.VERSION.SDK_INT>=33) rememberHomeDockForegroundRecording(
+                        trackPhysicalEvidence = onDockForegroundRecording != null) else null
                 if(onDockForegroundRecording!=null) DisposableEffect(glyphRecording,onDockForegroundRecording) {
                     // Observer receives the genuine row and is notified only
                     // on lifecycle change, not each rendered frame.

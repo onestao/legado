@@ -24,7 +24,8 @@ internal data class MainPageForegroundGeometry(
     val slot: MainPageForegroundSlot,
     val rawBounds: MainPageViewportRect?,
     val clippedBounds: MainPageViewportRect?,
-    val verified: Boolean
+    val verified: Boolean,
+    val transferred: Boolean = false
 )
 
 internal data class MainPageViewportEntry(

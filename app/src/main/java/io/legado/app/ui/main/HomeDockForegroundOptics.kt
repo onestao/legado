@@ -50,12 +50,23 @@ internal data class HomeDockOpticsStats(
     val recordAttempts:Int,val recordings:Int,val sampleAttempts:Int,val samples:Int,
     val retainedGlyphPixels:Long,val peakSamplePixels:Long,
     val completedOpticalDraws:Int,val failedOpticalDraws:Int,
+    val lastOpticalFrame: HomeDockOpticalFrame? = null
+)
+
+/** Actual successful sampled consumer footprint and original glyph positions
+ * in window coordinates. Diagnostic only; no geometry/state input to renderer. */
+internal data class HomeDockOpticalFrame(
+    val lensWindowBounds: Rect,
+    val glyphWindowBounds: Map<Int, Rect>,
+    val chromatic: Boolean,
+    val sampleOrdinal: Int
 )
 
 /** Read-only debug handle, never a capture or gesture owner. */
 internal fun interface HomeDockOpticsProbe { fun snapshot():HomeDockOpticsStats }
 
-internal class HomeDockForegroundRecording(private val layer: GraphicsLayer):HomeDockOpticsProbe {
+internal class HomeDockForegroundRecording(private val layer: GraphicsLayer,
+    private val trackPhysicalEvidence: Boolean = false):HomeDockOpticsProbe {
     private val gate=HomeDockMotionPolicy.GlyphCacheGate()
     private var coordinates: LayoutCoordinates? = null
     private data class CoordinateKey(val root:LayoutCoordinates,val extent:IntSize,val origin:Offset)
@@ -86,15 +97,29 @@ internal class HomeDockForegroundRecording(private val layer: GraphicsLayer):Hom
     private var peakSamplePixels=0L
     private var completedOpticalDraws=0
     private var failedOpticalDraws=0
-    internal fun observeOpticalResult(success:Boolean) {
+    private var pendingOpticalBounds: Rect? = null
+    private var pendingGlyphBounds: Map<Int, Rect> = emptyMap()
+    private var lastOpticalFrame: HomeDockOpticalFrame? = null
+    internal fun observeOpticalResult(success:Boolean, chromatic:Boolean?) {
         completedOpticalDraws++
         if(!success) failedOpticalDraws++
+        lastOpticalFrame = if (success && chromatic != null) pendingOpticalBounds?.let {
+            HomeDockOpticalFrame(it, pendingGlyphBounds, chromatic, sampleCount)
+        } else null
+        pendingOpticalBounds = null
+        pendingGlyphBounds = emptyMap()
+    }
+    internal fun clearOpticalFrame() {
+        lastOpticalFrame = null
+        pendingOpticalBounds = null
+        pendingGlyphBounds = emptyMap()
     }
     private fun recordedPixels():Long=gate.captured?.let { it.width.toLong()*it.height } ?: 0L
     override fun snapshot()=HomeDockOpticsStats(recordAttempts,recordingCount,sampleAttempts,sampleCount,
-        recordedPixels(),peakSamplePixels,completedOpticalDraws,failedOpticalDraws)
+        recordedPixels(),peakSamplePixels,completedOpticalDraws,failedOpticalDraws,lastOpticalFrame)
 
     internal fun clear() {
+        clearOpticalFrame()
         coordinates = null
         coordinateKey=null
         desiredContent=null
@@ -205,6 +230,8 @@ internal class HomeDockForegroundRecording(private val layer: GraphicsLayer):Hom
     internal fun sample(scope: DrawScope, density: Density, consumer: LayoutCoordinates,
                         page: RawBackdropReader, tint: Color, glyphTint: Paint): Boolean {
         sampleAttempts++
+        pendingOpticalBounds = null
+        pendingGlyphBounds = emptyMap()
         val p = plan(consumer) ?: return false
         val original = originalRegions(p) ?: return false
         with(page) { with(scope) { drawBackdrop(density,consumer,null) } }
@@ -231,6 +258,20 @@ internal class HomeDockForegroundRecording(private val layer: GraphicsLayer):Hom
                 }
             }
         }
+        // The physical consumer location is read from the actual draw
+        // coordinates, not the nominal menu slot or a guessed press offset.
+        // Only a successfully rendered RuntimeShader later seals this frame.
+        if (trackPhysicalEvidence) {
+            pendingOpticalBounds = RawBackdropReader.unitWindowOrigin(consumer)?.let { origin ->
+                Rect(origin.x, origin.y, origin.x + consumer.size.width, origin.y + consumer.size.height)
+            }
+            pendingGlyphBounds = iconPositions.mapNotNull { (id, position) ->
+                val actual = position.coordinates.takeIf { it.isAttached } ?: return@mapNotNull null
+                if (RawBackdropReader.root(actual) !== RawBackdropReader.root(consumer)) return@mapNotNull null
+                val origin = RawBackdropReader.unitWindowOrigin(actual) ?: return@mapNotNull null
+                id to Rect(origin.x, origin.y, origin.x + actual.size.width, origin.y + actual.size.height)
+            }.toMap()
+        }
         sampleCount++
         peakSamplePixels=maxOf(peakSamplePixels,consumer.size.width.toLong()*consumer.size.height)
         return true
@@ -253,9 +294,9 @@ internal fun subtractHomeDockRect(icon: Rect, badge: Rect?): List<Rect> {
 }
 
 @Composable
-internal fun rememberHomeDockForegroundRecording(): HomeDockForegroundRecording {
+internal fun rememberHomeDockForegroundRecording(trackPhysicalEvidence: Boolean = false): HomeDockForegroundRecording {
     val layer=rememberGraphicsLayer()
-    val recording=remember(layer) { HomeDockForegroundRecording(layer) }
+    val recording=remember(layer, trackPhysicalEvidence) { HomeDockForegroundRecording(layer, trackPhysicalEvidence) }
     DisposableEffect(recording) { onDispose { recording.clear() } }
     return recording
 }
@@ -293,7 +334,7 @@ private class HomeDockEffectPass { var chromaticApplied: Boolean?=null }
 @Composable
 internal fun Modifier.homeDockOpticalOverlay(reader: RawBackdropReader,
     shape: Shape, pressure: () -> Float, lightAngle: () -> Float, depthDp: Float, chromatic: Boolean,
-    onOpticalResult: (Boolean)->Unit): Modifier {
+    onOpticalResult: (Boolean, Boolean?)->Unit): Modifier {
     var hardware by remember(reader) { mutableStateOf(true) }
     fun currentPressure()=pressure().takeIf(Float::isFinite)?.coerceIn(0f,1f) ?: 0f
     val depth=depthDp.takeIf(Float::isFinite)?.coerceIn(0f,14f) ?: 0f
@@ -331,6 +372,6 @@ internal fun Modifier.homeDockOpticalOverlay(reader: RawBackdropReader,
             reader.endDraw(if(success)pass.chromaticApplied else null)
             // This is an actual completed effect draw. Initial false, waiting
             // for a layer, or composition alone cannot trip the circuit.
-            onOpticalResult(success)
+            onOpticalResult(success, if (success) pass.chromaticApplied else null)
         })
 }

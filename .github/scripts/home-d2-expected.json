@@ -1,0 +1,23 @@
+{
+  ".github/scripts/home-d2-suites.json": "04d7676d710db299484e0e328b85d36cd11777ef",
+  "app/src/androidTest/java/io/legado/app/ui/main/MainChromeInteractiveDeviceTest.kt": "518b97a351e89efff9fc7afaffad725f6f1b5d1c",
+  "app/src/androidTest/java/io/legado/app/ui/main/MainHomeD2ForegroundDeviceTest.kt": "f45607dbdc08fd7f2bae4f231fe049bc35019ef0",
+  "app/src/main/java/io/legado/app/ui/main/HomeDockForegroundOptics.kt": "730502453cb9c6135fdb47b302aad177d7c2d524",
+  "app/src/main/java/io/legado/app/ui/main/MainActivity.kt": "6fb3cb1369dcededab2f8af281d1160fc667049c",
+  "app/src/main/java/io/legado/app/ui/main/MainChromeInteractiveGlass.kt": "35dcaa8c9f691bef5f6e74bf36a79392cf36fe37",
+  "app/src/main/java/io/legado/app/ui/main/MainHomeChildNavigation.kt": "3af65db011feabfbab256bac0103fb08b32e1939",
+  "app/src/main/java/io/legado/app/ui/main/MainHomeForegroundTransfer.kt": "ae603231e1b5b53273827402972c70a8422a969f",
+  "app/src/main/java/io/legado/app/ui/main/MainHomeRouteChrome.kt": "d2dce03c8fa6699e7323c54c88561549734d7e01",
+  "app/src/main/java/io/legado/app/ui/main/MainNativeChrome.kt": "31ca153f3102d24822aa32c6c974b110d8b163b5",
+  "app/src/main/java/io/legado/app/ui/main/MainPageForegroundSlot.kt": "7a197a382718753090be0362cf7a39aa6b3a83db",
+  "app/src/main/java/io/legado/app/ui/main/MainPageRenderLease.kt": "6858aad4085658407e3177c55edacaf5ed562c3f",
+  "app/src/main/java/io/legado/app/ui/main/my/MyFragment.kt": "1f71d625d7f24b22aa05a3bb6d9cf30f0f8e26a9",
+  "app/src/main/java/io/legado/app/ui/main/my/MySharedHeaderHost.kt": "b2acf231119e4ff386decbe8e8bdc16660777c5a",
+  "app/src/main/res/layout/fragment_my_config.xml": "4f52e1505851cfe6f4f40c020c593a5e270e4315",
+  "app/src/main/res/values/my_page_compose_ids.xml": "f0db5c65d5f0528bb8f9af9129ce2b0e2fff2dad",
+  "app/src/test/java/io/legado/app/ui/main/MainHomeForegroundTransferNativeTest.kt": "ee3354dfcae8ad2939a74abb2d3710bac76387b0",
+  "app/src/test/java/io/legado/app/ui/main/NativeMyExploreInteractionTest.kt": "a0a3e5961e7176d94dc49fbcc172336373b34dfd",
+  "app/src/test/java/io/legado/app/ui/main/bookshelf/ShelfForegroundAnchorNativeTest.kt": "e7c749b217cc158a671800fb111d77bbd17b69c5",
+  "app/src/test/java/io/legado/app/ui/main/my/MyFirstDrawDecisionTest.kt": "8c1a0579018136f14e16a1de3d5b79c7414c3732",
+  "app/src/test/java/io/legado/app/ui/main/my/MyForegroundFirstDrawTest.kt": "ec56e9a561c63f1b176c6c4a92ec3414469462ea"
+}

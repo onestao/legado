@@ -8,6 +8,22 @@
         android:id="@+id/pre_fragment"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:orientation="vertical" />
+        android:orientation="vertical">
+
+        <!-- This authored anchor retains actual header height when D2 transfers
+             the one real foreground. The header is installed by the visible
+             body's committed parent composition, never by a hidden host. -->
+        <FrameLayout
+            android:id="@+id/my_settings_header_anchor"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content" />
+
+        <FrameLayout
+            android:id="@+id/my_settings_body_anchor"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+
+    </LinearLayout>
 
 </LinearLayout>

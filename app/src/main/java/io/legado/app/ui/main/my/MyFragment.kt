@@ -4,18 +4,28 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.content.res.XmlResourceParser
 import android.os.Bundle
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.rememberCompositionContext
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import top.yukonga.miuix.kmp.basic.TopAppBarState
+import top.yukonga.miuix.kmp.basic.ScrollBehavior
+import io.legado.app.ui.main.MainPageForegroundSlot
 import io.legado.app.ui.main.MainPageRenderLease
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.foundation.background
@@ -61,6 +71,7 @@ import io.legado.app.ui.rss.source.manage.RssSourceActivity
 import io.legado.app.ui.widget.compose.ComposeActionListDialog
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.ui.widget.compose.AppChromeTopBar
+import io.legado.app.ui.widget.compose.AppManagementPalette
 import io.legado.app.ui.widget.compose.AppChromeIconAction
 import io.legado.app.ui.widget.compose.AppChromeSearch
 import io.legado.app.ui.widget.compose.rememberAppManagementPalette
@@ -164,6 +175,18 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
     private var renderLease: MainPageRenderLease? = null
     private val presentedLease = mutableStateOf<MainPageRenderLease?>(null)
     private var mountedBody: ComposeView? = null
+    private data class HeaderFrame(
+        val lease: MainPageRenderLease,
+        val palette: AppManagementPalette,
+        val scroll: ScrollBehavior?,
+        val density: Density
+    )
+    private var headerHost: MySharedHeaderHost<HeaderFrame>? = null
+    private var foregroundRegistration: AutoCloseable? = null
+    private var firstDrawRegistration: AutoCloseable? = null
+    private var splitPresentation = true
+    private var bodyCommitted = false
+    private var retiring = false
     private lateinit var presentation: MyPagePresentation
     private lateinit var topState: TopAppBarState
     private var measuredTopLimit = -Float.MAX_VALUE
@@ -179,8 +202,8 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
     private val subSearchItems by lazy(LazyThreadSafetyMode.NONE) { buildSubSearchItems() }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
-        // The actual layout contains only the Compose host. Tolerate an old
-        // resource shell during an in-place preview, without creating a second toolbar.
+        // The authored permanent anchors contain no hidden composition.
+        // Tolerate an old resource shell during in-place preview.
         binding.root.findViewById<View>(R.id.title_bar)?.visibility = View.GONE
         binding.root.findViewById<View>(R.id.search_view)?.visibility = View.GONE
         webPreferenceOwner.synchronize { requireContext().putPrefBoolean(PreferKey.webService, WebService.isRun) }
@@ -201,6 +224,9 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
         )
         updateSettingsState()
         renderRoot = view
+        firstDrawRegistration = (activity as? MainActivity)?.registerMainPageFirstDrawGate(
+            view, viewLifecycleOwner, ::allowFirstDraw
+        )
         renderObserver = (activity as? MainActivity)?.observeMainPageRenderLease(
             view, viewLifecycleOwner, ::onRenderLeaseChanged
         )
@@ -281,38 +307,91 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
             webActionDialog = null
             presentedLease.value = null
             retireComposeContent()
+            splitPresentation = true
             return
         }
         if (!isCurrent(next)) return
         presentedLease.value = next
-        if (mountedBody == null) installComposeContent()
-        mountedBody?.apply {
-            importantForAccessibility = if (next.interactive) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        if (mountedBody == null && !retiring) installComposeContent(splitPresentation)
+        updateNativeInteraction(next)
+    }
+
+    private fun updateNativeInteraction(lease: MainPageRenderLease) {
+        listOfNotNull(mountedBody, headerHost?.view).forEach { actual ->
+            actual.importantForAccessibility = if (lease.interactive) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
                 else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            descendantFocusability = if (next.interactive) ViewGroup.FOCUS_AFTER_DESCENDANTS
+            actual.descendantFocusability = if (lease.interactive) ViewGroup.FOCUS_AFTER_DESCENDANTS
                 else ViewGroup.FOCUS_BLOCK_DESCENDANTS
         }
     }
 
     private fun clearOwnedSearchFocus() {
-        val body = mountedBody ?: return
-        if (body.hasFocus()) {
-            body.clearFocus()
-            (body.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
-                ?.hideSoftInputFromWindow(body.windowToken, 0)
-        }
+        val actual = listOfNotNull(headerHost?.view, mountedBody).firstOrNull { it.hasFocus() } ?: return
+        actual.clearFocus()
+        (actual.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+            ?.hideSoftInputFromWindow(actual.windowToken, 0)
     }
 
     private fun retireComposeContent() {
-        val actual = mountedBody ?: return
-        mountedBody = null
-        // Removing the actual host before disposal prevents a still-attached
-        // ComposeView from recreating its composition after a viewport exit.
-        (actual.parent as? ViewGroup)?.removeView(actual)
-        actual.disposeComposition()
+        if (retiring) return
+        retiring = true
+        try {
+            // D2 restores the adopted actual foreground synchronously when its
+            // registration closes. Dispose child before its parent context.
+            foregroundRegistration?.close()
+            foregroundRegistration = null
+            headerHost?.retire()
+            headerHost = null
+            val actual = mountedBody
+            mountedBody = null
+            bodyCommitted = false
+            if (actual != null) {
+                (actual.parent as? ViewGroup)?.removeView(actual)
+                actual.disposeComposition()
+            }
+        } finally {
+            retiring = false
+        }
+    }
+
+    private fun bodyMeasured(): Boolean {
+        val actual = mountedBody ?: return false
+        val anchor = binding.mySettingsBodyAnchor
+        return bodyCommitted && actual.parent === anchor && anchor.childCount == 1 &&
+            anchor.isLaidOut && !anchor.isLayoutRequested && actual.isLaidOut && !actual.isLayoutRequested &&
+            anchor.width > 0 && actual.width == anchor.width && actual.height == anchor.height &&
+            actual.left == 0 && actual.top == 0
+    }
+
+    private fun allowFirstDraw(remainingDeferrals: Int): Boolean {
+        val lease = renderLease ?: return true
+        if (!isCurrent(lease)) return true
+        val ready = bodyMeasured() && (!splitPresentation || headerHost?.isMeasured() == true)
+        return when (myFirstDrawDecision(splitPresentation, ready, remainingDeferrals)) {
+            MyFirstDrawDecision.READY -> true
+            MyFirstDrawDecision.DEFER_SPLIT, MyFirstDrawDecision.DEFER_COMBINED -> false
+            MyFirstDrawDecision.FALLBACK_TO_COMBINED -> {
+                // No duplicate active header: retire both before restoring the
+                // original one-composition ordinary C2 owner. No slot is declared.
+                Log.w("MyForeground", "Split first measure incomplete; retaining ordinary My presentation")
+                clearOwnedSearchFocus()
+                splitPresentation = false
+                retireComposeContent()
+                if (isCurrent(lease)) installComposeContent(split = false)
+                false
+            }
+            MyFirstDrawDecision.EXHAUSTED -> {
+                // Central native owner caps deferrals. This is a failed actual
+                // readiness witness, never authority to adopt optical material.
+                Log.w("MyForeground", "Combined first measure also incomplete")
+                false
+            }
+        }
     }
 
     override fun onDestroyView() {
+        firstDrawRegistration?.close()
+        firstDrawRegistration = null
         renderObserver?.close()
         renderObserver = null
         renderLease = null
@@ -324,87 +403,173 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config),
         super.onDestroyView()
     }
 
-    private fun installComposeContent() {
-        check(mountedBody == null)
+    private fun installComposeContent(split: Boolean) {
+        check(mountedBody == null && headerHost == null)
+        val root = renderRoot ?: return
+        val initialLease = renderLease ?: return
+        if (!isCurrent(initialLease)) return
+        val headerAnchor = binding.mySettingsHeaderAnchor
+        val bodyAnchor = binding.mySettingsBodyAnchor
+        headerAnchor.visibility = if (split) View.VISIBLE else View.GONE
+        if (split) {
+            lateinit var owner: MySharedHeaderHost<HeaderFrame>
+            owner = MySharedHeaderHost(
+                anchor = headerAnchor, viewId = R.id.my_settings_header_compose,
+                content = { frame, owned ->
+                    // Android's child ComposeView supplies its own platform
+                    // density; retain the actual resolved parent UI font scale.
+                    CompositionLocalProvider(LocalDensity provides frame.density) {
+                        MySplitHeaderContent(frame, owned)
+                    }
+                },
+                firstCommit = { actual ->
+                    val lease = renderLease
+                    if (headerHost === owner && lease != null && isCurrent(lease) && view === root) {
+                        updateNativeInteraction(lease)
+                        val registration = (activity as? MainActivity)?.registerMainPageForegroundSlots(
+                            root, viewLifecycleOwner, listOf(MainPageForegroundSlot(headerAnchor, actual,
+                                setMaterialOwned = { owned ->
+                                    if (headerHost === owner) owner.setMaterialOwned(owned)
+                                }))
+                        )
+                        if (headerHost === owner && isCurrent(lease)) foregroundRegistration = registration
+                        else registration?.close()
+                    }
+                }
+            )
+            headerHost = owner
+        }
         val composeView = ComposeView(requireContext()).apply {
             id = R.id.settings_overview_content_compose
-            layoutParams = ViewGroup.LayoutParams(
+            layoutParams = android.widget.FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
-                val lease = presentedLease.value ?: return@setContent
-                LegadoComposeTheme {
-                    val palette = rememberAppManagementPalette()
-                    val canInteract = remember(lease) { { isCurrent(lease, true) } }
-                    val scroll = if (useMiuixChrome() && !AppConfig.isEInkMode)
-                        MiuixScrollBehavior(state = topState, canScroll = canInteract) else null
-                    val focusManager = LocalFocusManager.current
-                    LaunchedEffect(lease.interactionGeneration) {
-                        if (!canInteract()) focusManager.clearFocus(force = true)
+        }
+        mountedBody = composeView
+        bodyAnchor.addView(composeView)
+        updateNativeInteraction(initialLease)
+        composeView.setContent {
+            val lease = presentedLease.value ?: return@setContent
+            LegadoComposeTheme {
+                val palette = rememberAppManagementPalette()
+                val canInteract = remember(lease) { { isCurrent(lease, true) } }
+                // This actual body is the one factory owner. Its live callback
+                // checks the current native receipt; delayed business actions
+                // below still use the captured interaction receipt, never this.
+                val canScroll = remember(composeView) {
+                    { mountedBody === composeView && renderLease?.let { isCurrent(it, true) } == true }
+                }
+                val scroll = if (useMiuixChrome() && !AppConfig.isEInkMode)
+                    MiuixScrollBehavior(state = topState, canScroll = if (split) canScroll else canInteract) else null
+                val frame = HeaderFrame(lease, palette, scroll, LocalDensity.current)
+                val parentContext = if (split) rememberCompositionContext() else null
+                SideEffect {
+                    if (mountedBody === composeView && isCurrent(lease)) {
+                        bodyCommitted = true
+                        if (parentContext != null && headerHost?.publish(parentContext, frame) == false) {
+                            // Same mounted composition context should be stable.
+                            // If the real owner unexpectedly changes after the
+                            // first gate, revoke optical proof now and recover
+                            // the original C2 owner outside the active apply.
+                            foregroundRegistration?.close()
+                            foregroundRegistration = null
+                            root.post {
+                                if (mountedBody === composeView && isCurrent(lease) && splitPresentation) {
+                                    Log.w("MyForeground", "Parent composition context changed; retaining ordinary My presentation")
+                                    splitPresentation = false
+                                    retireComposeContent()
+                                    if (isCurrent(lease)) installComposeContent(split = false)
+                                }
+                            }
+                        }
                     }
-                    // Same authored header/body and one actual native scroll state.
-                    // A later foreground slot may move this owner; it must not clone it.
-                    Column(Modifier.fillMaxSize().background(palette.settings.page).statusBarsPadding()
-                        .then(scroll?.let { Modifier.nestedScroll(it.nestedScrollConnection) } ?: Modifier)
-                        .then(if (lease.interactive) Modifier else Modifier.pointerInput(lease.interactionGeneration) {
-                            awaitPointerEventScope {
-                                while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
-                            }
-                        })
-                        .onGloballyPositioned {
-                            if (scroll != null && isCurrent(lease)) {
-                                val limit = topState.heightOffsetLimit
-                                myMeasuredTopOffset(measuredTopLimit, topState.heightOffset, limit)
-                                    ?.let { topState.heightOffset = it }
-                                measuredTopLimit = limit
-                            }
-                        }) {
-                        AppChromeTopBar(
-                            title = stringResource(R.string.my), color = palette.settings.page,
-                            contentColor = palette.settings.primaryText, palette = palette, onBack = null,
-                            largeTitle = true, miuixScrollBehavior = scroll
-                        ) {
-                            key(lease.interactionGeneration) {
-                                AppChromeIconAction(R.drawable.ic_help, stringResource(R.string.help),
-                                    palette.settings.primaryText,
-                                    onClick = { if (canInteract()) showHelp("appHelp") })
-                            }
-                        }
-                        // A superseded focus/IME owner must not survive even if
-                        // false→true interaction revocation occurs before recomposition.
-                        key(lease.interactionGeneration) {
-                            AppChromeSearch(query = searchQueryState.value, hint = stringResource(R.string.search),
-                                palette = palette, onQueryChange = { if (canInteract()) applySearchQuery(it) },
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
-                                    .focusProperties { canFocus = lease.interactive })
-                        }
-                        Box(Modifier.weight(1f)) {
-                            MySettingsScreen(
-                                sections = sections,
-                                subSearchItems = subSearchItems,
-                                searchQuery = searchQueryState.value,
-                                themeModeLabel = "",
-                                presentation = presentation,
-                                interactive = lease.interactive,
-                                interactionGeneration = lease.interactionGeneration,
-                                webServiceState = webServiceState.value,
-                                autoTaskServiceState = autoTaskServiceState.value,
-                                onThemeModeClick = { if (canInteract()) openAppearance(PreferKey.themeMode) },
-                                onWebServiceCheckedChange = { if (canInteract()) setWebServiceEnabled(it) },
-                                onWebServiceClick = { if (canInteract()) handleWebServiceClick(lease) },
-                                onAutoTaskServiceCheckedChange = { if (canInteract()) setAutoTaskServiceEnabled(it) },
-                                onAutoTaskServiceClick = { if (canInteract()) handleAutoTaskServiceClick() },
-                                onRowClick = { key, target -> if (canInteract()) handleRowClick(key, target) }
-                            )
-                        }
+                }
+                Column(Modifier.fillMaxSize().background(palette.settings.page)
+                    .then(if (split) Modifier else Modifier.statusBarsPadding())
+                    .then(scroll?.let { Modifier.nestedScroll(it.nestedScrollConnection) } ?: Modifier)
+                    .then(blockInactivePointer(lease))
+                    .then(if (split) Modifier else Modifier.onGloballyPositioned { measureHeader(frame) })) {
+                    if (!split) MyHeaderControls(frame, materialOwned = false)
+                    Box(Modifier.weight(1f)) {
+                        MySettingsScreen(
+                            sections = sections,
+                            subSearchItems = subSearchItems,
+                            searchQuery = searchQueryState.value,
+                            themeModeLabel = "",
+                            presentation = presentation,
+                            interactive = lease.interactive,
+                            interactionGeneration = lease.interactionGeneration,
+                            webServiceState = webServiceState.value,
+                            autoTaskServiceState = autoTaskServiceState.value,
+                            onThemeModeClick = { if (canInteract()) openAppearance(PreferKey.themeMode) },
+                            onWebServiceCheckedChange = { if (canInteract()) setWebServiceEnabled(it) },
+                            onWebServiceClick = { if (canInteract()) handleWebServiceClick(lease) },
+                            onAutoTaskServiceCheckedChange = { if (canInteract()) setAutoTaskServiceEnabled(it) },
+                            onAutoTaskServiceClick = { if (canInteract()) handleAutoTaskServiceClick() },
+                            onRowClick = { key, target -> if (canInteract()) handleRowClick(key, target) }
+                        )
                     }
                 }
             }
         }
-        mountedBody = composeView
-        binding.preFragment.addView(composeView)
+    }
+
+    private fun blockInactivePointer(lease: MainPageRenderLease): Modifier =
+        if (lease.interactive) Modifier else Modifier.pointerInput(lease.interactionGeneration) {
+            awaitPointerEventScope {
+                while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+            }
+        }
+
+    private fun measureHeader(frame: HeaderFrame) {
+        if (frame.scroll != null && isCurrent(frame.lease)) {
+            val limit = topState.heightOffsetLimit
+            myMeasuredTopOffset(measuredTopLimit, topState.heightOffset, limit)
+                ?.let { topState.heightOffset = it }
+            measuredTopLimit = limit
+        }
+    }
+
+    @Composable
+    private fun MySplitHeaderContent(frame: HeaderFrame, materialOwned: Boolean) {
+        val headerColor = if (materialOwned) Color.Transparent else frame.palette.settings.page
+        Column(Modifier.fillMaxWidth().background(headerColor).statusBarsPadding()
+            .then(frame.scroll?.let { Modifier.nestedScroll(it.nestedScrollConnection) } ?: Modifier)
+            .then(blockInactivePointer(frame.lease))
+            .onGloballyPositioned { measureHeader(frame) }) {
+            MyHeaderControls(frame, materialOwned)
+        }
+    }
+
+    @Composable
+    private fun MyHeaderControls(frame: HeaderFrame, materialOwned: Boolean) {
+        val lease = frame.lease
+        val palette = frame.palette
+        val canInteract = remember(lease) { { isCurrent(lease, true) } }
+        val focusManager = LocalFocusManager.current
+        LaunchedEffect(lease.interactionGeneration) {
+            if (!canInteract()) focusManager.clearFocus(force = true)
+        }
+        val headerColor = if (materialOwned) Color.Transparent else palette.settings.page
+        AppChromeTopBar(
+            title = stringResource(R.string.my), color = headerColor,
+            contentColor = palette.settings.primaryText, palette = palette, onBack = null,
+            largeTitle = true, miuixScrollBehavior = frame.scroll
+        ) {
+            key(lease.interactionGeneration) {
+                AppChromeIconAction(R.drawable.ic_help, stringResource(R.string.help),
+                    palette.settings.primaryText,
+                    onClick = { if (canInteract()) showHelp("appHelp") })
+            }
+        }
+        key(lease.interactionGeneration) {
+            AppChromeSearch(query = searchQueryState.value, hint = stringResource(R.string.search),
+                palette = palette, onQueryChange = { if (canInteract()) applySearchQuery(it) },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                    .focusProperties { canFocus = lease.interactive })
+        }
     }
 
     private fun applySearchQuery(query: String) {

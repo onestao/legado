@@ -250,13 +250,14 @@ internal fun BoxWithConstraintsScope.MainChromeGlassLens(
             val direction=remember(motion) { { motion.angle } }
             Box(apertureGeometry({positionState.value},{pressureState.value})
                 .homeDockOpticalOverlay(opticalReader,shape,shaderPressure,direction,
-                    snapshot.lensDepthDp,chromatic) { success ->
-                    foregroundRecording?.observeOpticalResult(success)
+                    snapshot.lensDepthDp,chromatic) { success, actualChromatic ->
+                    foregroundRecording?.observeOpticalResult(success, actualChromatic)
                     val next=HomeDockMotionPolicy.opticalResult(phase,success)
                     if(next!=phase) phase=next
                 })
         }
         if(!mount && opticalReader!=null) SideEffect {
+            foregroundRecording?.clearOpticalFrame()
             if(opticalReader.lastSampleAvailable) {
                 opticalReader.beginDraw()
                 opticalReader.endDraw(null)

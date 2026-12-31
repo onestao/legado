@@ -94,6 +94,9 @@ import io.legado.app.ui.config.BackupRestoreFlow
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.MainBottomNavConfig
+import io.legado.app.help.config.MainTopPresentationOwner
+import io.legado.app.help.config.MainTopPresentationSnapshot
+import io.legado.app.help.config.MainTopPackageSource
 import io.legado.app.help.config.NavigationBarIconConfig
 import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.config.ThemeConfig
@@ -114,6 +117,7 @@ import io.legado.app.lib.theme.applyUiTitleTypeface
 import io.legado.app.lib.theme.bottomBackground
 import io.legado.app.lib.theme.primaryColor
 import io.legado.app.lib.theme.primaryTextColor
+import io.legado.app.lib.theme.titleTextColor
 import io.legado.app.lib.theme.secondaryTextColor
 import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.service.BaseReadAloudService
@@ -301,6 +305,98 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         private set
     internal val mainHomeSourceDamageForTest get() = mainHomeSourceDamage
 
+    private var mainHomeForegroundOwner: MainHomeForegroundTransferOwner? = null
+    private var mainHomeForegroundPlane: MainHomeForegroundPlane? = null
+    private var mainHomeForegroundPresentation by mutableStateOf(MainHomeForegroundPresentation(emptyList(), false))
+    private var mainHomeNativeTopRegions by mutableStateOf<List<HomeTopMaterialRegion>>(emptyList())
+    private val mainHomeTopOwner = MainTopPresentationOwner()
+    private var mainHomeTopRevision by mutableIntStateOf(0)
+    private var mainHomeTopSnapshot by mutableStateOf<MainTopPresentationSnapshot?>(null)
+    internal var mainHomeNativeTopHandlesForTest: Map<HomeTopRegionKey, LegadoBackdrop> = emptyMap()
+        private set
+    internal var mainHomeDockOpticsProbeForTest: HomeDockOpticsProbe? = null
+        private set
+    internal val mainHomeForegroundProofForTest get() = mainHomeForegroundPresentation
+    internal val actualHomeMountsForTest get() = homeChildNavigation?.actualHomeMounts ?: 0
+    internal val actualHomeDisposalsForTest get() = homeChildNavigation?.actualHomeDisposals ?: 0
+
+    private fun mountActualHomeForegroundPlane(content: MainGlassContentLayout) {
+        check(mainHomeForegroundOwner == null)
+        // Native sibling, never AndroidView full-screen pointer interception
+        // above the Compose dock. Native dispatch can fall through its empty
+        // physical area to the actual underlying search/dock.
+        val plane = MainHomeForegroundPlane(this).apply {
+            elevation = 200.dpToPx().toFloat()
+        }
+        binding.root.addView(plane, ConstraintLayout.LayoutParams(0, 0).apply {
+            startToStart = ConstraintLayout.LayoutParams.PARENT_ID
+            endToEnd = ConstraintLayout.LayoutParams.PARENT_ID
+            topToTop = ConstraintLayout.LayoutParams.PARENT_ID
+            bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID
+        })
+        mainHomeForegroundPlane = plane
+        mainHomeForegroundOwner = MainHomeForegroundTransferOwner(content, plane,
+            isTransactionCurrent = ::isMainHomeViewportTransactionCurrent,
+            isRenderCurrent = ::isMainPageRenderLeaseCurrent,
+            onActualSourceChanged = content::notePageViewportChange)
+    }
+
+    private fun sourcePhysicalOrigin(content: View): android.graphics.Point? {
+        val rect = android.graphics.Rect()
+        val offset = android.graphics.Point()
+        if (!content.isAttachedToWindow || !content.getGlobalVisibleRect(rect, offset)) return null
+        return android.graphics.Point(offset.x + content.scrollX, offset.y + content.scrollY)
+    }
+
+    private fun refreshActualHomeForeground(transaction: MainPageViewportTransaction?) {
+        val owner = mainHomeForegroundOwner ?: return
+        val content = binding.contentContainer
+        val presentation = owner.reconcile(transaction)
+        val origin = sourcePhysicalOrigin(content)
+        val ready = presentation.complete && origin != null
+        mainHomeForegroundPresentation = if (ready) presentation else presentation.copy(complete = false)
+        fun local(rect: MainPageViewportRect): MainPageViewportRect {
+            val actual = checkNotNull(origin)
+            return MainPageViewportRect(rect.left - actual.x, rect.top - actual.y,
+                rect.right - actual.x, rect.bottom - actual.y)
+        }
+        mainHomeNativeTopRegions = if (ready) presentation.placements
+            .filter { it.slot.role == MainPageForegroundRole.CHROME }
+            .map { placement -> HomeTopMaterialRegion(
+                HomeTopRegionKey(placement.slot.foreground, placement.receipt.generation),
+                local(placement.raw), local(placement.clip))
+            } else emptyList()
+
+        // Only suppress an actual incumbent native surface after the actual
+        // source, current transferred clip, and successful shared material
+        // consumer draw all agree. No material ownership from a composed key
+        // alone. Custom/deferred top package remains its real original layer
+        // until the route has an exact validated asset/crop renderer.
+        val top = mainHomeTopSnapshot
+        val canOwnTop = ready && top != null && top.source == MainTopPackageSource.BUILTIN &&
+            top.rawPackageResolved && top.profile.settings.routeGlassEnabled()
+        val contentWindow = IntArray(2)
+        if (canOwnTop) content.getLocationInWindow(contentWindow)
+        owner.syncMaterialOwnership(presentation) { placement ->
+            if (!canOwnTop) false
+            else {
+                val key = HomeTopRegionKey(placement.slot.foreground, placement.receipt.generation)
+                val handle = mainHomeNativeTopHandlesForTest[key]
+                val coordinates = handle?.consumerCoordinates?.takeIf { it.isAttached }
+                val physical = coordinates?.let {
+                    io.legado.app.ui.widget.compose.RawBackdropReader.unitWindowOrigin(it)
+                }
+                val expected = local(placement.clip)
+                handle != null && coordinates != null && physical != null &&
+                    handle.hasFreshRecordedSource() && handle.renderedThisPass &&
+                    abs(physical.x - (contentWindow[0] + expected.left)) < .51f &&
+                    abs(physical.y - (contentWindow[1] + expected.top)) < .51f &&
+                    coordinates.size.width == expected.right - expected.left &&
+                    coordinates.size.height == expected.bottom - expected.top
+            }
+        }
+    }
+
     internal fun setMainHomeFixtureColorForTest(color: Int) {
         check(mainHomeMaterialCandidate && mainHomeMaterialFixture)
         // Only native invalidation; do not artificially increment sourceVersion
@@ -312,6 +408,18 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         check(mainHomeMaterialCandidate && mainHomeMaterialFixture)
         mainHomeFixtureTop = top
         mainHomeFixtureDock = dock
+    }
+
+    private fun openMainSearch() {
+        if (homeChildNavigation?.isBlocking == true || isDestroyed || isFinishing) return
+        startActivity(Intent(this, SearchActivity::class.java))
+    }
+
+    private fun openMainAiAssistant(): Boolean {
+        if (homeChildNavigation?.isBlocking == true || isDestroyed || isFinishing) return false
+        if (AppConfig.aiAssistantEnabled) startActivity(Intent(this, AiChatActivity::class.java))
+        else toastOnUi(R.string.ai_enable_summary)
+        return true
     }
 
     private fun installMainHomeMaterialCandidate() {
@@ -340,6 +448,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             }
         }
+        if (!mainHomeMaterialFixture) mountActualHomeForegroundPlane(content)
         val search = binding.searchButton
         binding.searchButtonContainer.removeView(search)
         search.background = null // material is exclusively the route shell
@@ -350,13 +459,32 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         binding.mainHomeMaterialHost.setContent {
             LegadoComposeTheme {
                 val nav = rememberUiGlassSurface(UiGlassSurface.MAIN_NAV)
+                val topPreference = rememberUiGlassSurface(UiGlassSurface.MAIN_TOP)
+                LaunchedEffect(mainHomeTopRevision, topPreference, AppConfig.isNightTheme) {
+                    if (!mainHomeMaterialFixture) {
+                        mainHomeTopSnapshot = null
+                        mainHomeTopSnapshot = mainHomeTopOwner.resolve(this@MainActivity, AppConfig.isNightTheme)
+                    }
+                }
+                val snapshot = mainHomeTopSnapshot
                 val top = if (mainHomeMaterialFixture) mainHomeFixtureTop
-                    else UiGlassSurfaceSettings(UiGlassBlurStrength.OFF, 100)
+                    else snapshot?.profile?.settings ?: UiGlassSurfaceSettings(UiGlassBlurStrength.OFF, 100)
+                val actualTopResolved = snapshot != null && snapshot.source == MainTopPackageSource.BUILTIN && snapshot.rawPackageResolved
+                val topCorner = with(LocalDensity.current) {
+                    (resources.getDimension(R.dimen.ui_panel_radius) *
+                        (snapshot?.tokens?.cornerScale ?: 1f).coerceIn(0f, 3f)).toDp()
+                }
                 val dock = if (mainHomeMaterialFixture) mainHomeFixtureDock else nav
                 check(mainHomeMaterialFixture || AppConfig.bottomBarEffectMode == "glass")
                 val inset = ComposeWindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                 val labelExtra = (14f * (io.legado.app.base.AppContextWrapper.getFontScale(this) - 1f))
                     .coerceAtLeast(0f)
+                val reportTopHandles = remember {
+                    { handles: Map<HomeTopRegionKey, LegadoBackdrop> -> mainHomeNativeTopHandlesForTest = handles }
+                }
+                val reportDockProbe = remember {
+                    { probe: HomeDockOpticsProbe? -> mainHomeDockOpticsProbeForTest = probe }
+                }
                 MainHomeRouteChrome(
                     sourceVersion = Triple(mainHomeSourceDamage, mainBackgroundVersion,
                         mainChromeSnapshot.selectedMenuId),
@@ -364,9 +492,9 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                     navSnapshot = mainChromeSnapshot,
                     topProfile = top,
                     navProfile = dock,
-                    // Real page's existing top controls still reside in their
-                    // native fragment. They are deliberately NOT a new top
-                    // material consumer. Synthetic top is only the optical test.
+                    // Synthetic native pixel qualification retains its old
+                    // isolated test; real authored page controls are physically
+                    // transferred, never reconstructed as fake top text.
                     topVisible = mainHomeMaterialFixture,
                     dockVisible = true,
                     searchVisible = !mainHomeMaterialFixture && !isFloatingSearchHidden(),
@@ -379,6 +507,16 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                     bottomInset = inset,
                     floatingDockHeight = (63f + labelExtra).dp,
                     onMaterialHandles = { mainHomeMaterialHandlesForTest = it },
+                    onNativeTopMaterialHandles = reportTopHandles,
+                    nativeTopRegions = if (actualTopResolved) mainHomeNativeTopRegions else emptyList(),
+                    nativeTopContainer = snapshot?.tokens?.backgroundColor?.let { ComposeColor(it) },
+                    nativeTopCorner = topCorner,
+                    nativeTopForegrounds = listOf(ComposeColor(primaryTextColor), ComposeColor(titleTextColor)),
+                    nativeTopControlForegrounds = listOf(ComposeColor(primaryColor), ComposeColor(secondaryTextColor)),
+                    captureAllowed = mainHomeMaterialFixture || mainHomeForegroundPresentation.complete,
+                    dockChromatic = mainChromeDebugChromatic ?: true,
+                    onDockForegroundRecording = if (BuildConfig.DEBUG && packageName == "io.legado.app.tts.test")
+                        reportDockProbe else null,
                     body = { AndroidView(factory = { content }, modifier = Modifier.fillMaxSize()) },
                     topControls = {
                         if (mainHomeMaterialFixture) {
@@ -389,7 +527,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                     },
                     searchControl = {
                         Box(Modifier.fillMaxSize().combinedClickable(role=Role.Button,
-                            onClick={search.performClick()},onLongClick={search.performLongClick()})
+                            onClick=::openMainSearch,onLongClick={openMainAiAssistant()})
                             .semantics { contentDescription=getString(R.string.search) },contentAlignment=Alignment.Center) {
                             val extent=with(LocalDensity.current) { resources.getDimensionPixelSize(R.dimen.main_search_button_icon_size).toDp() }
                             HomeMenuIconView(homeMenuIconSpec(NavigationBarIconConfig.EXTRA_SEARCH,homeMenuIconAssets),
@@ -672,6 +810,57 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         return PendingMainForegroundSlots(page, owner, slots.toList()).also { it.awaitOwner() }
     }
 
+    private val pendingMainFirstDrawGates = linkedSetOf<PendingMainFirstDrawGate>()
+
+    private inner class PendingMainFirstDrawGate(
+        private val root: View,
+        private val owner: LifecycleOwner,
+        private val gate: (Int) -> Boolean
+    ) : AutoCloseable, DefaultLifecycleObserver {
+        private var closed = false
+        private var actual: AutoCloseable? = null
+
+        fun awaitOwner() {
+            pendingMainFirstDrawGates.add(this)
+            owner.lifecycle.addObserver(this)
+        }
+
+        fun promote(renderOwner: MainPageRenderOwner) {
+            if (closed) return
+            pendingMainFirstDrawGates.remove(this)
+            owner.lifecycle.removeObserver(this)
+            if (owner.lifecycle.currentState == Lifecycle.State.DESTROYED) {
+                close()
+                return
+            }
+            val handle = renderOwner.registerFirstDrawGate(root, owner, gate)
+            if (closed) handle.close() else actual = handle
+        }
+
+        override fun onDestroy(owner: LifecycleOwner) = close()
+
+        override fun close() {
+            check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
+            if (closed) return
+            closed = true
+            pendingMainFirstDrawGates.remove(this)
+            owner.lifecycle.removeObserver(this)
+            actual?.close()
+            actual = null
+        }
+    }
+
+    internal fun registerMainPageFirstDrawGate(
+        page: View,
+        owner: LifecycleOwner,
+        gate: (remainingDeferrals: Int) -> Boolean
+    ): AutoCloseable {
+        check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
+        mainPageRenderOwner?.let { return it.registerFirstDrawGate(page, owner, gate) }
+        if (mainPageOwnerClosed || owner.lifecycle.currentState == Lifecycle.State.DESTROYED) return AutoCloseable {}
+        return PendingMainFirstDrawGate(page, owner, gate).also { it.awaitOwner() }
+    }
+
     internal fun isMainHomeViewportTransactionCurrent(transaction: MainPageViewportTransaction): Boolean {
         check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
         return mainPageRenderOwner?.isViewportTransactionCurrent(transaction) == true
@@ -690,7 +879,12 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                     ?.let { fragmentMap[getFragmentId(it)]?.view }
             },
             canInteract = { hasWindowFocus() && homeChildNavigation?.isBlocking != true },
-            onViewportTransaction = { mainHomeViewportTransaction = it }
+            onViewportTransaction = { mainHomeViewportTransaction = it },
+            transferredForeground = { page, receipt, slot ->
+                mainHomeForegroundOwner?.witness(page, receipt, slot)
+            },
+            onForegroundRetiring = { page -> mainHomeForegroundOwner?.retirePage(page) },
+            onBeforeDraw = ::refreshActualHomeForeground
         )
         mainPageRenderOwner = owner
         supportFragmentManager.registerFragmentLifecycleCallbacks(mainPageFragmentLifecycle, false)
@@ -701,6 +895,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         }
         pendingMainPageObservers.toList().forEach { it.promote(owner) }
         pendingMainForegroundSlots.toList().forEach { it.promote(owner) }
+        pendingMainFirstDrawGates.toList().forEach { it.promote(owner) }
     }
 
     private val fragmentMap = hashMapOf<Int, Fragment>()
@@ -810,6 +1005,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         setupMainBackgroundLayer()
         installMainHomeMaterialCandidate()
+        installHomeChildNavigation()
         upBottomMenu()
         installMainPageRenderOwner()
         initView(savedInstanceState)
@@ -888,18 +1084,22 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         mainRootBackCallback = callback
         onBackPressedDispatcher.addCallback(this, callback)
         defaultSharedPreferences.registerOnSharedPreferenceChangeListener(mainRootBackPreferenceListener)
-        installHomeChildNavigation(savedInstanceState)
+        restoreHomeChildNavigation(savedInstanceState)
         handleTargetIntent(intent)
         refreshMainRootBack()
     }
 
-    private fun installHomeChildNavigation(savedInstanceState: Bundle?) {
-        pendingHomeBookshelfIntent =
-            savedInstanceState?.getBoolean("main_home_child_pending_bookshelf") ?: false
-        val host = MainHomeChildNavigation(this, homeNavigation, motionEnabled = ::mainPageMotionEnabled) { blocked ->
+    private fun installHomeChildNavigation() {
+        // BaseActivity installed the one actual binding root during onCreate.
+        // Adopt that root before the real pager/Fragment adapter is mounted,
+        // never reparent a live HOME after its first render.
+        val actualHome = binding.root
+        check(!actualHome.isAttachedToWindow)
+        val originalParent = checkNotNull(actualHome.parent as? ViewGroup)
+        originalParent.removeView(actualHome)
+        val host = MainHomeChildNavigation(this, homeNavigation, actualHome,
+            motionEnabled = ::mainPageMotionEnabled) { blocked ->
             if (!isDestroyed && !isFinishing) {
-                // Revoke the exact HOME interaction receipt synchronously on
-                // modal entry, not one later pre-draw.
                 mainPageRenderOwner?.refresh()
                 refreshMainRootBack()
                 if (!blocked && pendingHomeBookshelfIntent) {
@@ -909,12 +1109,15 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             }
         }
         homeChildNavigation = host
-        binding.root.addView(host, ConstraintLayout.LayoutParams(0, 0).apply {
-            startToStart = ConstraintLayout.LayoutParams.PARENT_ID
-            endToEnd = ConstraintLayout.LayoutParams.PARENT_ID
-            topToTop = ConstraintLayout.LayoutParams.PARENT_ID
-            bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID
-        })
+        // Real HOME NavEntry mounts this same native root; ABOUT is a sibling
+        // scene whose exit never destroys/recreates the native page renderer.
+        setContentView(host)
+    }
+
+    private fun restoreHomeChildNavigation(savedInstanceState: Bundle?) {
+        val host = checkNotNull(homeChildNavigation)
+        pendingHomeBookshelfIntent =
+            savedInstanceState?.getBoolean("main_home_child_pending_bookshelf") ?: false
         if (savedInstanceState?.getBoolean("main_home_about_open") == true &&
             idMy in realPositions.take(bottomMenuCount)) {
             selectFragmentId(idMy, false)
@@ -1281,9 +1484,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         bottomNavigationView.menu.findItem(getBottomNavigationItemId(initialPage))?.isChecked = true
         initNativeMainChrome()
         applyBottomNavigationIcons()
-        searchButton.setOnClickListener {
-            startActivity(Intent(this@MainActivity, SearchActivity::class.java))
-        }
+        searchButton.setOnClickListener { openMainSearch() }
         sideSearchRow.setOnLongClickListener {
             closeSideNavigation()
             if (AppConfig.aiAssistantEnabled) {
@@ -1293,14 +1494,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             }
             true
         }
-        searchButton.setOnLongClickListener {
-            if (AppConfig.aiAssistantEnabled) {
-                startActivity(Intent(this@MainActivity, AiChatActivity::class.java))
-            } else {
-                toastOnUi(R.string.ai_enable_summary)
-            }
-            true
-        }
+        searchButton.setOnLongClickListener { openMainAiAssistant() }
         syncLiquidGlassSampleBackground()
         scheduleLiquidGlassWarmup()
         contentContainer.doOnPreDraw {
@@ -2516,6 +2710,11 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     private fun refreshAppearanceKitNow() = binding.run {
+        if (mainHomeMaterialCandidate && !mainHomeMaterialFixture) {
+            mainHomeTopOwner.invalidate()
+            mainHomeTopSnapshot = null
+            mainHomeTopRevision++
+        }
         bottomNavigationConfigSignature = ""
         refreshBottomNavigationConfig(scheduleWarmup=false)
         bottomNavigationView.menu.clear()
@@ -2582,7 +2781,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         bindHomeIconHost(sideSearchButton,NavigationBarIconConfig.EXTRA_SEARCH,
             (resources.getDimensionPixelSize(R.dimen.main_sidebar_search_icon_size)-
                 2*resources.getDimensionPixelSize(R.dimen.main_sidebar_search_icon_padding)).coerceAtLeast(1))
-        bindHomeIconHost(searchButtonIcon,NavigationBarIconConfig.EXTRA_SEARCH,
+        if (!mainHomeMaterialCandidate) bindHomeIconHost(searchButtonIcon,NavigationBarIconConfig.EXTRA_SEARCH,
             resources.getDimensionPixelSize(R.dimen.main_search_button_icon_size))
     }
 
@@ -3263,9 +3462,20 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         mainPageOwnerClosed = true
         pendingMainPageObservers.toList().forEach { it.close() }
         pendingMainForegroundSlots.toList().forEach { it.close() }
+        pendingMainFirstDrawGates.toList().forEach { it.close() }
         supportFragmentManager.unregisterFragmentLifecycleCallbacks(mainPageFragmentLifecycle)
         mainPageRenderOwner?.close()
         mainPageRenderOwner = null
+        mainHomeForegroundOwner?.close()
+        mainHomeForegroundOwner = null
+        mainHomeForegroundPlane?.let { binding.root.removeView(it) }
+        mainHomeForegroundPlane = null
+        mainHomeForegroundPresentation = MainHomeForegroundPresentation(emptyList(), false)
+        mainHomeNativeTopRegions = emptyList()
+        mainHomeNativeTopHandlesForTest = emptyMap()
+        mainHomeDockOpticsProbeForTest = null
+        mainHomeTopOwner.invalidate()
+        mainHomeTopSnapshot = null
         if (mainHomeMaterialCandidate) {
             binding.contentContainer.setRouteSourceDamageObserver(null)
             mainHomeMaterialHandlesForTest = emptyMap()

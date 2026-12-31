@@ -22,7 +22,11 @@ internal class MainPageRenderOwner(
     private val activity: LifecycleOwner,
     private val selectedRoot: () -> View?,
     private val canInteract: () -> Boolean,
-    private val onViewportTransaction: (MainPageViewportTransaction?) -> Unit = {}
+    private val onViewportTransaction: (MainPageViewportTransaction?) -> Unit = {},
+    private val transferredForeground: (View, MainPageRenderLease, MainPageForegroundSlot) -> MainHomeTransferredForeground? =
+        { _, _, _ -> null },
+    private val onForegroundRetiring: (View) -> Unit = {},
+    private val onBeforeDraw: (MainPageViewportTransaction?) -> Unit = {}
 ) : AutoCloseable, DefaultLifecycleObserver {
 
     private data class Viewport(
@@ -47,6 +51,10 @@ internal class MainPageRenderOwner(
         var lease: MainPageRenderLease? = null
         var geometry: Geometry? = null
         var foregroundSlots: List<MainPageForegroundSlot>? = null
+        var firstDrawGate: ((Int) -> Boolean)? = null
+        var firstDrawGeneration: Long? = null
+        var firstDrawDeferrals = 0
+        var firstDrawFinished = false
         lateinit var lifecycle: DefaultLifecycleObserver
         lateinit var attach: View.OnAttachStateChangeListener
     }
@@ -61,7 +69,12 @@ internal class MainPageRenderOwner(
     private var viewportTransaction: MainPageViewportTransaction? = null
     private var foregroundDirty = false
     private var tree: ViewTreeObserver? = null
-    private val drawObserver = ViewTreeObserver.OnPreDrawListener { refresh(); true }
+    private val drawObserver = ViewTreeObserver.OnPreDrawListener {
+        refresh()
+        val ready = allowCurrentVisiblePageFirstDraw()
+        if (ready) onBeforeDraw(viewportTransaction)
+        ready
+    }
     private val layoutObserver = ViewTreeObserver.OnGlobalLayoutListener { refresh() }
     private val scrollObserver = ViewTreeObserver.OnScrollChangedListener { refresh() }
     private val pagerObserver = object : ViewPager.SimpleOnPageChangeListener() {
@@ -162,8 +175,58 @@ internal class MainPageRenderOwner(
         return AutoCloseable {
             checkMain()
             page.observers.remove(observer)
-            if (!page.registered && page.observers.isEmpty() && page.foregroundSlots == null) remove(page)
+            if (!page.registered && page.observers.isEmpty() && page.foregroundSlots == null &&
+                page.firstDrawGate == null) remove(page)
         }
+    }
+
+    /**
+     * Real page composition may first acquire its render lease during this
+     * actual window OnPreDraw, after measure. A gate can defer at most two
+     * traversals per render generation while the actual newly mounted child
+     * gets measured. It cannot block hidden pages or indefinitely freeze HOME.
+     */
+    fun registerFirstDrawGate(root: View, owner: LifecycleOwner, gate: (Int) -> Boolean): AutoCloseable {
+        checkMain()
+        if (closed || owner.lifecycle.currentState == Lifecycle.State.DESTROYED) return AutoCloseable {}
+        val page = obtain(root, owner)
+        check(page.firstDrawGate == null) { "The page already owns first-draw readiness" }
+        page.firstDrawGate = gate
+        return AutoCloseable {
+            checkMain()
+            if (pages[root] === page && page.firstDrawGate === gate) {
+                page.firstDrawGate = null
+                if (!page.registered && page.observers.isEmpty() && page.foregroundSlots == null) remove(page)
+            }
+        }
+    }
+
+    private fun allowCurrentVisiblePageFirstDraw(): Boolean {
+        var draw = true
+        pages.values.toList().forEach { page ->
+            val receipt = page.lease ?: return@forEach
+            val gate = page.firstDrawGate ?: return@forEach
+            if (!isCurrent(page.root, receipt, requireInteraction = false)) return@forEach
+            if (page.firstDrawGeneration != receipt.generation) {
+                page.firstDrawGeneration = receipt.generation
+                page.firstDrawDeferrals = 0
+                page.firstDrawFinished = false
+            }
+            if (page.firstDrawFinished) return@forEach
+            val remaining = (2 - page.firstDrawDeferrals).coerceAtLeast(0)
+            val ready = gate(remaining)
+            // The callback may synchronously retire/recreate the page's actual
+            // mount. A retired lease never spends another traversal's budget.
+            if (pages[page.root] !== page ||
+                page.lease?.generation != receipt.generation) return@forEach
+            if (ready || remaining == 0) {
+                page.firstDrawFinished = true
+            } else {
+                page.firstDrawDeferrals++
+                draw = false
+            }
+        }
+        return draw
     }
 
     /** Declarations share the exact existing direct page/lifecycle admission. */
@@ -193,9 +256,12 @@ internal class MainPageRenderOwner(
         return AutoCloseable {
             checkMain()
             if (pages[root] === page && page.foregroundSlots === declaration) {
+                // Restore the exact native child before its adapter disposes
+                // the original layout/owner.
+                onForegroundRetiring(page.root)
                 page.foregroundSlots = null
                 foregroundDirty = true
-                if (!page.registered && page.observers.isEmpty()) remove(page)
+                if (!page.registered && page.observers.isEmpty() && page.firstDrawGate == null) remove(page)
                 else refresh()
             }
         }
@@ -223,13 +289,22 @@ internal class MainPageRenderOwner(
         slot: MainPageForegroundSlot
     ): MainPageForegroundGeometry {
         val anchor = slot.anchor
-        // Current D1 admission checks the original actual foreground, not a
-        // cloned/guessed size. D2 will provide transfer-host proof separately.
+        // D2 may adopt the exact same real foreground into an attached
+        // sibling plane. Its in-page placeholder proves geometry only; actual
+        // transferred native clip is separately verified by the transfer owner.
+        val witness = page.lease?.let { transferredForeground(page.root, it, slot) }
+        val direct = slot.foreground.parent === anchor && anchor.childCount == 1
+        val moved = witness != null && witness.page === page.root &&
+            witness.renderGeneration == page.lease?.generation && witness.slot === slot &&
+            witness.placeholder.parent === anchor && anchor.childCount == 1 &&
+            slot.foreground.parent === witness.host && witness.host.isAttachedToWindow &&
+            witness.host.windowToken == source.windowToken && !isDescendantOf(witness.host, source)
+        val anchored = if (moved) checkNotNull(witness).placeholder else slot.foreground
         if (!geometry.axisAligned || !isDescendantOf(anchor, page.root) ||
-            slot.foreground.parent !== anchor || anchor.childCount != 1 ||
+            (!direct && !moved) ||
             !anchor.isAttachedToWindow || anchor.windowToken != source.windowToken ||
-            !untransformedAncestors(anchor) || !untransformedAncestors(slot.foreground)) {
-            return MainPageForegroundGeometry(slot, null, null, false)
+            !untransformedAncestors(anchor) || !untransformedAncestors(anchored)) {
+            return MainPageForegroundGeometry(slot, null, null, false, moved)
         }
         // getGlobalVisibleRect's offset includes a View's own scroll; add
         // that scroll back to locate its actual local origin in the same
@@ -237,26 +312,27 @@ internal class MainPageRenderOwner(
         val physical = Rect()
         val offset = Point()
         if (anchor.windowVisibility != View.VISIBLE) {
-            return MainPageForegroundGeometry(slot, null, null, false)
+            return MainPageForegroundGeometry(slot, null, null, false, moved)
         }
         // An explicitly hidden ancestor has no painted child even before its
         // first layout. A visible-but-unmeasured anchor is NOT an absent slot.
-        if (!anchor.isShown) return MainPageForegroundGeometry(slot, null, null, true)
+        if (!anchor.isShown) return MainPageForegroundGeometry(slot, null, null, true, moved)
         if (!anchor.isLaidOut || anchor.isLayoutRequested ||
-            !slot.foreground.isLaidOut || slot.foreground.isLayoutRequested ||
-            slot.foreground.visibility != View.VISIBLE ||
-            slot.foreground.left != 0 || slot.foreground.top != 0 ||
-            slot.foreground.width != anchor.width || slot.foreground.height != anchor.height) {
-            return MainPageForegroundGeometry(slot, null, null, false)
+            !anchored.isLaidOut || anchored.isLayoutRequested ||
+            anchored.visibility != View.VISIBLE ||
+            anchored.left != 0 || anchored.top != 0 ||
+            anchored.width != anchor.width || anchored.height != anchor.height ||
+            slot.foreground.visibility != View.VISIBLE) {
+            return MainPageForegroundGeometry(slot, null, null, false, moved)
         }
         // Real zero-height/fully clipped anchors have no material segment.
         if (anchor.width <= 0 || anchor.height <= 0 ||
             !anchor.getGlobalVisibleRect(physical, offset)) {
-            return MainPageForegroundGeometry(slot, null, null, true)
+            return MainPageForegroundGeometry(slot, null, null, true, moved)
         }
         val foregroundVisible = Rect()
-        if (!slot.foreground.getGlobalVisibleRect(foregroundVisible) ||
-            foregroundVisible != physical) return MainPageForegroundGeometry(slot, null, null, false)
+        if (!anchored.getGlobalVisibleRect(foregroundVisible) ||
+            foregroundVisible != physical) return MainPageForegroundGeometry(slot, null, null, false, moved)
         val raw = MainPageViewportRect(
             offset.x + anchor.scrollX, offset.y + anchor.scrollY,
             offset.x + anchor.scrollX + anchor.width, offset.y + anchor.scrollY + anchor.height
@@ -268,7 +344,7 @@ internal class MainPageRenderOwner(
         // more tightly than the page itself. Never enlarge that native clip.
         val verified = raw.hasArea && actual != null && expected != null &&
             actual.intersect(expected) == actual
-        return MainPageForegroundGeometry(slot, raw, actual, verified)
+        return MainPageForegroundGeometry(slot, raw, actual, verified, moved)
     }
 
     private fun buildViewportTransaction(): MainPageViewportTransaction? {
@@ -429,6 +505,9 @@ internal class MainPageRenderOwner(
                 }
                 if (geometryChanged) source.notePageViewportChange()
                 changed.forEach { (page, receipt) ->
+                    if (receipt == null) onForegroundRetiring(page.root)
+                }
+                changed.forEach { (page, receipt) ->
                     if (pages[page.root] === page && page.lease == receipt) {
                         page.observers.toList().forEach { observer ->
                             if (pages[page.root] === page && page.lease == receipt &&
@@ -471,7 +550,10 @@ internal class MainPageRenderOwner(
         page.geometry = null
         page.lease = null
         if (wasVisible) source.notePageViewportChange()
-        if (wasLeased) page.observers.toList().forEach { it(null) }
+        if (wasLeased) {
+            onForegroundRetiring(page.root)
+            page.observers.toList().forEach { it(null) }
+        }
         if (wasVisible || wasLeased) {
             if (refreshing) refreshAgain = true else publishViewportTransaction(force = true)
         }
@@ -482,7 +564,10 @@ internal class MainPageRenderOwner(
         val hadGeometry = pages.values.any { it.geometry?.visible != null }
         pages.values.forEach { it.geometry = null; it.lease = null }
         if (hadGeometry) source.notePageViewportChange()
-        visible.forEach { page -> page.observers.toList().forEach { it(null) } }
+        visible.forEach { page ->
+            onForegroundRetiring(page.root)
+            page.observers.toList().forEach { it(null) }
+        }
         if (viewportTransaction != null) {
             viewportTransaction = null
             onViewportTransaction(null)
@@ -493,7 +578,9 @@ internal class MainPageRenderOwner(
         if (pages[page.root] !== page) return
         pages.remove(page.root)
         page.registered = false
+        onForegroundRetiring(page.root)
         page.foregroundSlots = null
+        page.firstDrawGate = null
         revoke(page)
         page.root.removeOnAttachStateChangeListener(page.attach)
         page.owner.lifecycle.removeObserver(page.lifecycle)

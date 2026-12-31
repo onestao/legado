@@ -1,6 +1,8 @@
 package io.legado.app.ui.main.bookshelf
 
 import android.app.Application
+import android.content.pm.PackageManager
+import android.content.pm.Signature
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Looper
@@ -18,6 +20,7 @@ import io.legado.app.ui.widget.MainTopBarView
 import io.legado.app.ui.widget.TitleBar
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
+import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -39,9 +42,29 @@ import java.time.Duration
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class ShelfForegroundAnchorNativeTest {
+    private var restoreSignature: (() -> Unit)? = null
+
+    @Suppress("DEPRECATION")
     @Before fun requireRealResources() {
         assumeTrue(System.getProperty("native.qa.resources.enabled") == "true")
-        RuntimeEnvironment.getApplication().injectAsAppCtx()
+        val app = RuntimeEnvironment.getApplication()
+        app.injectAsAppCtx()
+        // A real installed package has a signature. Robolectric's unsigned
+        // manifest-free fixture must provide it before AppConst initializes
+        // through the real TitleBar elevation/theme path.
+        val pkg = checkNotNull(shadowOf(app.packageManager).getInternalMutablePackageInfo(app.packageName))
+        if (pkg.signatures.isNullOrEmpty()) {
+            val original = pkg.signatures
+            restoreSignature = { pkg.signatures = original }
+            pkg.signatures = arrayOf(Signature(byteArrayOf(11, 12, 13)))
+        }
+        assertFalse(app.packageManager.getPackageInfo(app.packageName, PackageManager.GET_SIGNATURES)
+            .signatures.isNullOrEmpty())
+    }
+
+    @After fun restoreTestPackageSignature() {
+        restoreSignature?.invoke()
+        restoreSignature = null
     }
 
     private fun render(root: ViewGroup) {

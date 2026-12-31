@@ -4,6 +4,7 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -25,11 +26,19 @@ import io.legado.app.ui.config.compose.compactSettingEntries
 import io.legado.app.ui.config.compose.findSettingTargetIndex
 import io.legado.app.ui.config.compose.dispatchSettingSearchTarget
 import org.xmlpull.v1.XmlPullParser
+import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.platform.WindowRecomposerFactory
+import androidx.compose.ui.platform.WindowRecomposerPolicy
+import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.findViewTreeLifecycleOwner
+import kotlinx.coroutines.Dispatchers
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
@@ -95,6 +104,7 @@ class NativeMyExploreInteractionTest {
         var appliedQuery: String? = null
         val web=mutableStateOf(MyWebServiceUiState(false,"Off"))
         val drawBitmap = Bitmap.createBitmap(width, 720, Bitmap.Config.ARGB_8888)
+        val runtime = NativeChromeRuntimeClock(activity, host)
         val sections=listOf(
             MySettingsSectionModel("Rules", listOf(MySettingsRowModel("bookSourceManage","Sources"),MySettingsRowModel("dictRuleManage","Dictionary","Configure dictionary rules"))),
             MySettingsSectionModel("Services",listOf(MySettingsRowModel("webService","Web","",MySettingsRowKind.WebService))),
@@ -107,7 +117,7 @@ class NativeMyExploreInteractionTest {
             AppConfig.themeMode=mode; AppConfig.isEInkMode=false
             UiDesignPreferences.write(activity,UiDesignPreferences.read(activity).copy(engine=engine,
                 colorMode=UiDesignColorMode.SEED,seedArgb=0xff6750a4.toInt(),glass=false,uiFontScale=if(fontScale==1f) 0 else (fontScale*10).toInt()))
-            host.setContent { LegadoComposeTheme {
+            runtime.setContent { LegadoComposeTheme {
                 val currentQuery = query.value
                 SideEffect { appliedQuery = currentQuery }
                 MySettingsScreen(sections,search,currentQuery,"Light",presentation,true,1L,web.value,MyWebServiceUiState(false,"Off"),
@@ -115,8 +125,7 @@ class NativeMyExploreInteractionTest {
                     {},{}, {key,target->calls+="$key:${target?.key ?: ""}"})
             }}
             fun pump() {
-                Snapshot.sendApplyNotifications()
-                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                runtime.advanceFrame()
                 root.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(720,View.MeasureSpec.EXACTLY));root.layout(0,0,width,720)
                 root.draw(Canvas(drawBitmap))
                 Snapshot.sendApplyNotifications()
@@ -127,7 +136,8 @@ class NativeMyExploreInteractionTest {
                     pump()
                     if (condition()) return
                 }
-                fail("Missing real My UI $label; requested=${query.value}, applied=$appliedQuery tags=" +
+                fail("Missing real My UI $label; requested=${query.value}, applied=$appliedQuery " +
+                    "runtime=${runtime.diagnostic()} tags=" +
                     checkNotNull(findRoot(host)).semanticsOwner.getAllSemanticsNodes(true)
                         .mapNotNull { it.config.getOrNull(SemanticsProperties.TestTag) })
             }
@@ -141,6 +151,7 @@ class NativeMyExploreInteractionTest {
                 settle()
             }
             settle()
+            runtime.verifySentinel(::pump)
             assertNotNull(nodeTag("my-section:0")); assertNotNull(nodeTag("my-section:1"))
             val density=activity.resources.displayMetrics.density
             val source=checkNotNull(nodeTag("my-row:bookSourceManage")).boundsInRoot
@@ -191,7 +202,7 @@ class NativeMyExploreInteractionTest {
             assertTrue(checkNotNull(nodeTag("my-row:ai_setting")).boundsInRoot.width > 0f)
             frame(root,"my-ai-${engine.name}")
         } finally {
-            drawBitmap.recycle(); host.disposeComposition();owner.pause().stop().destroy()
+            drawBitmap.recycle(); runtime.close();owner.pause().stop().destroy()
             AppConfig.themeMode=oldMode;AppConfig.isEInkMode=oldInk
             prefs.edit().also { e -> keys.forEach {e.remove(it)}
                 saved.forEach{(k,v)->when(v){
@@ -217,7 +228,9 @@ class NativeMyExploreInteractionTest {
         activity.setContentView(root)
         val fragment = ThemeConfigFragment()
         val drawBitmap = Bitmap.createBitmap(420, 820, Bitmap.Config.ARGB_8888)
+        val runtime = AppearanceWindowRuntimeClock()
         try {
+            runtime.withActualWindowFactory {
             AppConfig.isEInkMode = false
             prefs.edit().putString(PreferKey.themeMode, "1").commit()
             UiDesignPreferences.write(activity, UiDesignPreferences.read(activity).copy(engine = engine,
@@ -251,8 +264,7 @@ class NativeMyExploreInteractionTest {
             assertTrue(UiDesignPreferences.READER_GLASS_OPACITY in realCategoryKeys)
             assertTrue(UiDesignPreferences.GLASS_BLUR in realCategoryKeys)
             fun pumpAppearance() {
-                Snapshot.sendApplyNotifications()
-                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                runtime.advanceFrame()
                 activity.supportFragmentManager.executePendingTransactions()
                 root.measure(View.MeasureSpec.makeMeasureSpec(420, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(820, View.MeasureSpec.EXACTLY))
@@ -273,6 +285,8 @@ class NativeMyExploreInteractionTest {
                     if (condition()) return
                 }
                 fail("Missing actual appearance $label; activity title=${activity.title}, " +
+                    "fragment=${fragment.lifecycle.currentState}, viewLifecycle=${fragment.viewLifecycleOwner.lifecycle.currentState}, " +
+                    "runtime=${runtime.diagnostic()}, " +
                     "texts=${appearanceNodes(false).flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }}")
             }
             val overviewPage = fragment.destinationPageSpec(null)
@@ -288,6 +302,7 @@ class NativeMyExploreInteractionTest {
             val overviewTitle = activity.getString(R.string.appearance_settings)
             awaitAppearance("overview ready") { activity.title.toString() == overviewTitle &&
                 appearanceNodes().any { it.config.getOrNull(SemanticsActions.ScrollToIndex)?.action != null } }
+            runtime.requireInstalled(fragment.requireView())
             destinations.zip(AppearanceSection.entries).forEach { (item, expected) ->
                 assertTrue(item is SettingActionSpec)
                 val label = item.title.toString()
@@ -297,6 +312,7 @@ class NativeMyExploreInteractionTest {
                     scrollAppearance(index + if (headerKeys.isNotEmpty()) 1 else 0)
                 }
                 awaitAppearance("category $label") { action(label) != null }
+                val beforePush = runtime.marker()
                 assertTrue(checkNotNull(action(label)?.config?.getOrNull(SemanticsActions.OnClick)?.action)())
                 val sectionTitle = activity.getString(expected.titleRes)
                 awaitAppearance("actual section $sectionTitle") {
@@ -307,15 +323,18 @@ class NativeMyExploreInteractionTest {
                             it.config.getOrNull(SemanticsActions.ScrollToIndex)?.action != null
                         }
                 }
+                runtime.requireProgress(beforePush, "actual push $sectionTitle")
                 assertSame(fragment, activity.supportFragmentManager.findFragmentById(root.id))
                 assertNull("Category navigation must stay in the same activity", shadowOf(activity).nextStartedActivity)
                 // The current entry's actual active semantics owner is ready.
                 // NavDisplay owns a committed stack pop.
+                val beforePop = runtime.marker()
                 activity.onBackPressedDispatcher.onBackPressed()
                 awaitAppearance("overview after Back") {
                     activity.title.toString() == overviewTitle &&
                         appearanceNodes().any { it.config.getOrNull(SemanticsActions.ScrollToIndex)?.action != null }
                 }
+                runtime.requireProgress(beforePop, "actual back from $sectionTitle")
                 assertFalse(activity.isFinishing)
                 assertNull("Returning to overview must not launch another activity", shadowOf(activity).nextStartedActivity)
             }
@@ -415,13 +434,7 @@ class NativeMyExploreInteractionTest {
             }
             // Render the actual attached ThemeConfigFragment via its real Compose host,
             // not a generated model screenshot. Test only the JVM/native renderer, not Android 16.
-            repeat(14) {
-                Snapshot.sendApplyNotifications()
-                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
-                root.measure(View.MeasureSpec.makeMeasureSpec(420, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(820, View.MeasureSpec.EXACTLY))
-                root.layout(0, 0, 420, 820)
-            }
+            repeat(14) { pumpAppearance() }
             val texts = checkNotNull(findRoot(fragment.requireView())).semanticsOwner.getAllSemanticsNodes(true)
                 .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }
                 .map { it.text }
@@ -443,9 +456,11 @@ class NativeMyExploreInteractionTest {
                 assertTrue(headerNodes.any { it.config.getOrNull(SemanticsProperties.TestTag) == "appearance-palette-preview" })
             }
             frame(root, "appearance-${engine.name}-top")
+            }
         } finally {
             drawBitmap.recycle()
             (fragment.view as? ComposeView)?.disposeComposition()
+            runtime.close()
             owner.pause().stop().destroy()
             AppConfig.isEInkMode = oldInk
             prefs.edit().also { edit ->
@@ -459,6 +474,77 @@ class NativeMyExploreInteractionTest {
                     }
                 }
             }.commit()
+        }
+    }
+
+    /** Same frame input as the proven NativeChromeRuntimeClock, but installed
+     * through the real window factory before ThemeConfigFragment creates its
+     * own ComposeView. Its actual Nav3 entry lifecycle and content are untouched. */
+    @OptIn(androidx.compose.ui.InternalComposeUiApi::class)
+    private class AppearanceWindowRuntimeClock : AutoCloseable {
+        private val clock = BroadcastFrameClock()
+        private var recomposer: Recomposer? = null
+        private var factoryView: View? = null
+        private var ownerLifecycle: Lifecycle? = null
+        private var deliveredFrames = 0
+        private var frameCount = 0
+        private var lastFrameNanos = Long.MIN_VALUE
+
+        fun withActualWindowFactory(block: () -> Unit) {
+            val factory = WindowRecomposerFactory { view ->
+                check(recomposer == null) { "Appearance unexpectedly created a second window recomposer" }
+                factoryView = view
+                ownerLifecycle = view.findViewTreeLifecycleOwner()?.lifecycle
+                // Keep the Compose factory's real ViewTree lifecycle inference;
+                // inject only the monotonic frame input for the native JVM host.
+                view.createLifecycleAwareWindowRecomposer(Dispatchers.Main.immediate + clock)
+                    .also { recomposer = it }
+            }
+            WindowRecomposerPolicy.withFactory(factory, block)
+        }
+
+        fun advanceFrame() {
+            val looper = shadowOf(Looper.getMainLooper())
+            Snapshot.sendApplyNotifications()
+            looper.idleFor(Duration.ofMillis(16))
+            Snapshot.sendApplyNotifications()
+            looper.idle()
+            val time = SystemClock.uptimeMillis() * 1_000_000L
+            check(time > lastFrameNanos) { "Non-monotonic appearance QA frame: $time <= $lastFrameNanos" }
+            lastFrameNanos = time
+            frameCount++
+            if (clock.hasAwaiters) deliveredFrames++
+            clock.sendFrame(time)
+            looper.idle()
+        }
+
+        fun requireInstalled(actualFragmentView: View) {
+            assertNotNull("Real window factory was not called: ${diagnostic()}", recomposer)
+            assertTrue("Actual fragment and window recomposer must share the attached window: ${diagnostic()}",
+                actualFragmentView.isAttachedToWindow && actualFragmentView.windowToken != null &&
+                    actualFragmentView.windowToken == factoryView?.windowToken)
+            assertTrue("Actual window lifecycle not resumed: ${diagnostic()}",
+                ownerLifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) == true)
+            assertTrue("Actual window recomposer inactive: ${diagnostic()}",
+                recomposer?.currentState?.value in setOf(Recomposer.State.Idle, Recomposer.State.PendingWork))
+        }
+
+        fun marker(): Pair<Long, Int> = checkNotNull(recomposer).changeCount to deliveredFrames
+        fun requireProgress(before: Pair<Long, Int>, action: String) {
+            val now = marker()
+            assertTrue("$action did not commit through the actual window clock: before=$before now=$now ${diagnostic()}",
+                now.first > before.first && now.second > before.second)
+        }
+
+        fun diagnostic(): String =
+            "owner=${ownerLifecycle?.currentState}, recomposer=${recomposer?.currentState?.value}, " +
+                "changes=${recomposer?.changeCount}, frames=$frameCount, delivered=$deliveredFrames, " +
+                "waiters=${clock.hasAwaiters}, attached=${factoryView?.isAttachedToWindow}"
+
+        override fun close() {
+            recomposer?.cancel()
+            clock.cancel()
+            shadowOf(Looper.getMainLooper()).idle()
         }
     }
 

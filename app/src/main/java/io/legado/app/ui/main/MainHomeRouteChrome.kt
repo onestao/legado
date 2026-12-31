@@ -11,6 +11,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -27,11 +28,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
@@ -40,6 +49,9 @@ import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.legado.app.lib.theme.UiGlassBlurStrength
 import io.legado.app.lib.theme.UiGlassSurfaceSettings
@@ -55,6 +67,30 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 // Debug observer identifies logical slots, never positional capture counters.
 internal enum class HomeMaterialSlot { TOP, DOCK, SEARCH }
+
+/** Stable identity of one actual adopted native CHROME foreground. */
+internal data class HomeTopRegionKey(val foreground: Any, val renderGeneration: Long)
+internal data class HomeTopMaterialRegion(val key: HomeTopRegionKey, val localRaw: MainPageViewportRect,
+    val localClip: MainPageViewportRect)
+
+/** Round the actual complete physical top shape, THEN clip its visible
+ * segment. Rounded corners are not invented at a horizontal swipe cut. */
+private data class HomeTopClippedShape(
+    val raw: MainPageViewportRect,
+    val clip: MainPageViewportRect,
+    val corner: Dp
+) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        val radius = with(density) { corner.toPx() }.coerceAtLeast(0f)
+        if (radius == 0f) return Outline.Rectangle(Rect(0f, 0f, size.width, size.height))
+        val rawRect = Rect((raw.left - clip.left).toFloat(), (raw.top - clip.top).toFloat(),
+            (raw.right - clip.left).toFloat(), (raw.bottom - clip.top).toFloat())
+        if (raw == clip) return Outline.Rounded(RoundRect(rawRect, CornerRadius(radius)))
+        val rawPath = Path().apply { addRoundRect(RoundRect(rawRect, CornerRadius(radius))) }
+        val clipPath = Path().apply { addRect(Rect(0f, 0f, size.width, size.height)) }
+        return Outline.Generic(Path.combine(PathOperation.Intersect, rawPath, clipPath))
+    }
+}
 
 /**
  * One route, one real body producer, material consumers are its later siblings.
@@ -97,6 +133,17 @@ internal fun MainHomeRouteChrome(
     // Debug-only owner can observe actual handles, never supply a recorded image.
     onMaterialHandles: ((Map<HomeMaterialSlot, LegadoBackdrop>) -> Unit)? = null,
     onDockForegroundRecording: ((HomeDockOpticsProbe?) -> Unit)? = null,
+    dockChromatic: Boolean = true,
+    // Real native header controls live in the native sibling plane, not in
+    // the body source or a duplicate Compose tree. These regions are exact
+    // current clipped physical rectangles in source-local pixels.
+    nativeTopRegions: List<HomeTopMaterialRegion> = emptyList(),
+    nativeTopContainer: Color? = null,
+    nativeTopCorner: Dp = 0.dp,
+    nativeTopForegrounds: List<Color>? = null,
+    nativeTopControlForegrounds: List<Color>? = null,
+    captureAllowed: Boolean = true,
+    onNativeTopMaterialHandles: ((Map<HomeTopRegionKey, LegadoBackdrop>) -> Unit)? = null
 ) {
     val reduced = reducedChromeMotion() || !navSnapshot.animate
     val miuix = useMiuixChrome()
@@ -110,27 +157,41 @@ internal fun MainHomeRouteChrome(
     val dockTarget = dockVisible && navSnapshot.tabs.isNotEmpty()
     val dockTransition = remember { MutableTransitionState(dockTarget) }
     dockTransition.targetState = dockTarget
-    val topGlass = (topTransition.currentState || topTransition.targetState) && topProfile.routeGlassEnabled()
-    val navGlass = (dockTransition.currentState || dockTransition.targetState) &&
+    check(!topVisible || nativeTopRegions.isEmpty()) { "Synthetic and actual top material cannot coexist" }
+    val topGlass = captureAllowed && (topTransition.currentState || topTransition.targetState) && topProfile.routeGlassEnabled()
+    val navGlass = captureAllowed && (dockTransition.currentState || dockTransition.targetState) &&
         !navSnapshot.standard && navProfile.routeGlassEnabled()
     // Keep handles for genuine exit motion, but a permanent hidden destination
     // must not retain a layer. Shared admission divides the whole route budget.
     val useSearch = !navSnapshot.standard && searchVisible
+    val actualRegions = if (captureAllowed && topProfile.routeGlassEnabled()) nativeTopRegions else emptyList()
+    val divisor = ((if (topGlass) 1 else 0) + (if (navGlass) 1 else 0) +
+        (if (navGlass && useSearch) 1 else 0) + actualRegions.size).coerceAtLeast(1)
     val topHandle = if (topGlass) rememberHomeMaterial(topProfile,
-        LegadoBackdropRegion.CENTER, homeMaterialDivisor(topGlass, navGlass, navGlass && useSearch)) else null
+        LegadoBackdropRegion.CENTER, divisor) else null
     val navHandle = if (navGlass) rememberHomeMaterial(navProfile,
-        LegadoBackdropRegion.BOTTOM, homeMaterialDivisor(topGlass, navGlass, navGlass && useSearch)) else null
+        LegadoBackdropRegion.BOTTOM, divisor) else null
     val searchHandle = if (navGlass && useSearch) rememberHomeMaterial(navProfile,
-        LegadoBackdropRegion.BOTTOM, homeMaterialDivisor(topGlass, navGlass, navGlass && useSearch)) else null
-    val handles = listOfNotNull(topHandle, navHandle, searchHandle)
+        LegadoBackdropRegion.BOTTOM, divisor) else null
+    // Unequal overlapping actual page headers never share one consumer
+    // coordinate. Their handles share the same single route capture budget.
+    val actualTopHandles = actualRegions.mapNotNull { region ->
+        key(region.key) {
+            rememberHomeMaterial(topProfile, LegadoBackdropRegion.CENTER, divisor)
+                ?.let { region.key to it }
+        }
+    }.toMap()
+    val handles = listOfNotNull(topHandle, navHandle, searchHandle) + actualTopHandles.values
     SideEffect {
         onMaterialHandles?.invoke(buildMap {
             topHandle?.let { put(HomeMaterialSlot.TOP, it) }
             navHandle?.let { put(HomeMaterialSlot.DOCK, it) }
             searchHandle?.let { put(HomeMaterialSlot.SEARCH, it) }
         })
+        onNativeTopMaterialHandles?.invoke(actualTopHandles)
     }
     DisposableEffect(onMaterialHandles) { onDispose { onMaterialHandles?.invoke(emptyMap()) } }
+    DisposableEffect(onNativeTopMaterialHandles) { onDispose { onNativeTopMaterialHandles?.invoke(emptyMap()) } }
     val enterTop = if (reduced) EnterTransition.None else slideInVertically(tween(220)) { -it }
     val exitTop = if (reduced) ExitTransition.None else slideOutVertically(tween(180)) { -it }
     val enterBottom = if (reduced) EnterTransition.None else slideInVertically(tween(220)) { it }
@@ -149,6 +210,30 @@ internal fun MainHomeRouteChrome(
                 topControls()
             }
         }
+        // Real adopted top surfaces are behind the exact native foreground
+        // plane. Native controls and modal z-order remain one actual View each.
+        for (region in actualRegions) key(region.key) {
+            val handle = actualTopHandles[region.key] ?: return@key
+            val rect = region.localClip
+            if (rect.hasArea) {
+                Box(Modifier.absoluteOffset { IntOffset(rect.left, rect.top) }
+                    .layout { measurable, constraints ->
+                        val width = constraints.constrainWidth(rect.right - rect.left)
+                        val height = constraints.constrainHeight(rect.bottom - rect.top)
+                        val placeable = measurable.measure(Constraints.fixed(width, height))
+                        layout(width, height) { placeable.place(0, 0) }
+                    }.clipToBounds().legadoBackdropInteraction(handle)) {
+                    val shape = remember(region, nativeTopCorner) {
+                        HomeTopClippedShape(region.localRaw, rect, nativeTopCorner)
+                    }
+                    LegadoBackdropLayer(Modifier.matchParentSize(), handle, shape,
+                        nativeTopContainer ?: surface,
+                        foregrounds = nativeTopForegrounds ?: listOf(ink),
+                        controlForegrounds = nativeTopControlForegrounds ?: listOf(ink, active),
+                        lensEnabled = false, tintAlpha = topProfile.opacityPercent / 100f)
+                }
+            }
+        }
         AnimatedVisibility(visibleState = dockTransition,
             modifier = Modifier.align(Alignment.BottomCenter), enter = enterBottom, exit = exitBottom) {
             val height = if (navSnapshot.standard) 80.dp else floatingDockHeight + 4.dp
@@ -160,7 +245,7 @@ internal fun MainHomeRouteChrome(
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 HomeRouteDock(Modifier.weight(1f).height(height), navHandle, navProfile,
                     navSnapshot, surface, ink, active, inactive, reduced, onTabClick,
-                    onTabLongClick, onTabDragCommit,onDockForegroundRecording)
+                    onTabLongClick, onTabDragCommit,onDockForegroundRecording, dockChromatic)
                 if (useSearch) {
                     Box(Modifier.size(floatingSearchSize).legadoBackdropInteraction(searchHandle),
                         contentAlignment = Alignment.Center) {
@@ -199,7 +284,8 @@ private fun HomeRouteDock(
     modifier: Modifier, backdrop: LegadoBackdrop?, profile: UiGlassSurfaceSettings,
     snapshot: MainChromeSnapshot, surface: Color, ink: Color, active: Color, inactive: Color,
     reduced: Boolean, onClick: (Int) -> Unit, onLongClick: (Int) -> Unit, onDragCommit: (Int) -> Unit,
-    onDockForegroundRecording: ((HomeDockOpticsProbe?) -> Unit)?
+    onDockForegroundRecording: ((HomeDockOpticsProbe?) -> Unit)?,
+    dockChromatic: Boolean
 ) {
     val animateDock = !reduced && !snapshot.standard
     // The real slot-gesture owner drives both material geometry and the selected
@@ -261,6 +347,7 @@ private fun HomeRouteDock(
                 routeOwnedMaterial = true, routeBackdrop = backdrop, routeMotion = motion,
                 routePressure = pressure,
                 onDockForegroundRecording=onDockForegroundRecording,
+                chromatic = dockChromatic,
                 routeLensTint = profile.opacityPercent / 100f)
         }
     }
