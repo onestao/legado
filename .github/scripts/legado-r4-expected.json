@@ -1,0 +1,10 @@
+{
+  ".github/workflows/g4m-batch1-integration.yml": "570721189e1113210c06b02685da5605c9fa709a",
+  "app/src/main/java/io/legado/app/help/readaloud/speech/GuardedReadAloudCue.kt": "a0d1bbcb4a77c55d251fdcfc75e4c3b4625417df",
+  "app/src/main/java/io/legado/app/help/readaloud/speech/HttpTtsSingleRequestExecutor.kt": "5277ab56c9160a31924cb0d29230bd79c15dc0a5",
+  "app/src/main/java/io/legado/app/help/readaloud/speech/ReadAloudAutoWireAdmission.kt": "369d9a5c8d255868d08f16f26f99af4b1364fd08",
+  "app/src/main/java/io/legado/app/model/analyzeRule/AnalyzeUrl.kt": "16619e58caad58e653a1262b62c5930f36b51910",
+  "app/src/main/java/io/legado/app/service/HttpReadAloudService.kt": "f5e27c1e8133e7cc9b43f1677a97a6045e5c163a",
+  "app/src/test/java/io/legado/app/help/readaloud/speech/GuardedReadAloudCueTest.kt": "2aaab9cbd208e88c25025831e2f9cc2d9421c1be",
+  "app/src/test/java/io/legado/app/help/readaloud/speech/ReadAloudAutoWireAdmissionTest.kt": "f2431e13ab94d0735ba6085541feaa537deb8bd3"
+}

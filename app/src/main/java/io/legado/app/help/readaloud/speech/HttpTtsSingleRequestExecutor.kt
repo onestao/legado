@@ -15,6 +15,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import okhttp3.Authenticator
+import okhttp3.Call
 import okhttp3.ConnectionSpec
 import okhttp3.CookieJar
 import okhttp3.OkHttpClient
@@ -78,7 +79,8 @@ object HttpTtsSingleRequestExecutor {
         speakSpeed: Int,
         route: SpeechRoute?,
         options: HttpTtsRequestOptions,
-        readAloudRequestGuard: (() -> Unit)? = null
+        readAloudRequestGuard: (() -> Unit)? = null,
+        onGuardedCallCreated: ((Call) -> Unit)? = null
     ): Response {
         readAloudRequestGuard?.invoke()
         val source = if (readAloudRequestGuard == null) httpTts else httpTts.copy()
@@ -106,7 +108,8 @@ object HttpTtsSingleRequestExecutor {
             callTimeout = options.callTimeoutMs,
             allowWebSocket = options.allowWebSocket && readAloudRequestGuard == null,
             coroutineContext = currentCoroutineContext(),
-            readAloudRequestGuard = readAloudRequestGuard
+            readAloudRequestGuard = readAloudRequestGuard,
+            onGuardedCallCreated = if (readAloudRequestGuard != null) onGuardedCallCreated else null
         )
         val response = runCatching {
             analyzeUrl.getResponseAwait().let { raw ->

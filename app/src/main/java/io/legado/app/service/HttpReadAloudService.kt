@@ -25,6 +25,7 @@ import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -59,6 +60,11 @@ import io.legado.app.help.readaloud.speech.HttpTtsRequestOptions
 import io.legado.app.help.readaloud.speech.HttpTtsSingleRequestExecutor
 import io.legado.app.help.readaloud.speech.HttpTtsGuardUnsupportedException
 import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.readaloud.speech.GuardedReadAloudCue
+import io.legado.app.help.readaloud.speech.GuardedMediaReceipt
+import io.legado.app.help.readaloud.speech.GuardedLogicalCueAttempts
+import io.legado.app.help.readaloud.speech.GuardedBodyCancellation
+import io.legado.app.help.readaloud.speech.VerifiedLocalPcmWav
 import io.legado.app.help.readaloud.speech.ReadAloudOfflinePolicy
 import io.legado.app.help.readaloud.speech.ReadAloudOfflineVoiceEvidence
 import io.legado.app.help.readaloud.speech.SpeechRouteAvailability
@@ -82,6 +88,7 @@ import io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
 import io.legado.app.model.analyzeRule.AnalyzeUrl
+import io.legado.app.ui.book.read.page.entities.ReadAloudCue
 import io.legado.app.ui.book.read.page.entities.TextChapter
 import io.legado.app.ui.book.read.page.entities.buildReadAloudCues
 import io.legado.app.ui.book.read.page.entities.indexForChapterPosition
@@ -93,6 +100,8 @@ import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.Job
@@ -112,6 +121,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
+import kotlinx.coroutines.TimeoutCancellationException
+import java.util.UUID
 import okhttp3.Response
 import org.json.JSONObject
 import org.mozilla.javascript.WrappedException
@@ -119,6 +131,8 @@ import splitties.init.appCtx
 import java.io.File
 import java.util.Locale
 import java.io.InputStream
+import java.io.FilterInputStream
+import java.util.concurrent.atomic.AtomicReference
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
@@ -177,9 +191,58 @@ class HttpReadAloudService : BaseReadAloudService(),
     private val queueEpoch = ReadAloudQueueEpoch()
     // Main-thread only. STATE_ENDED can mean current queue temporarily ran out, not chapter end.
     private var waitingForCue: Int? = null
-    @Volatile private var unavailableLocalCue: Pair<Long, Int>? = null
     private var handledOfflineEpoch: Any? = null
     private var retainedPolicyCue: MediaCueTag? = null
+    private data class DeferredGuardedCue(val request: SpeakAudioRequest, val result: SynthesisResult)
+    // Main-only: guarded materialized media are admitted one at a time. Future synthesis
+    // may finish but cannot cause Exo pre-open/error while the current cue is audible.
+    private val guardedPending = mutableMapOf<Int, DeferredGuardedCue>()
+    private data class RoleFallbackKey(val generation: Long, val role: String, val primary: ReadAloudOfflinePolicy.RouteIdentity)
+    private val localRoleFallbacks = ConcurrentHashMap<RoleFallbackKey, OfflineLocalRoute>()
+    // Captured once on Main from a coherent service plan. Each generation owns its
+    // private failure marker; retired IO may not reset or publish another generation's state.
+    private class GuardedPlanCapture(
+        val generation: Long,
+        val session: Long,
+        val chapter: TextChapter,
+        val policy: ReadAloudOfflinePolicy.Snapshot,
+        val planKey: String,
+        val content: List<String>,
+        val cues: List<ReadAloudCue>,
+        val items: List<ReadAloudSpeechPlanItem>,
+        val routes: List<SpeechRoute?>,
+        val defaultRoute: SpeechRoute?,
+        val bookKey: String,
+        val startIndex: Int,
+        val currentIndex: Int,
+        val startOffset: Int
+    ) {
+        lateinit var plannedRoutes: List<SpeechRoute?>
+        @Volatile var unavailableCue: Int? = null
+        @Volatile var failureReason: String? = null
+    }
+    @Volatile private var guardedPlanCapture: GuardedPlanCapture? = null
+    private var guardedQueueGeneration: Long? = null
+    private var blockedGuardedCue: Int? = null
+    private var guardedInitialCue: Int? = null
+    private var replacingGuardedMedia = false
+    private var delayedRetry: Job? = null
+    private var guardedFallbackJob: Job? = null
+    private val triedLateNarrator = mutableSetOf<Pair<Long, Int>>()
+    private var activeLateNarrator: Pair<Long, Int>? = null
+    private class GuardedAutoSourceUnsupported : IllegalStateException(
+        "自动离线切换：此音源暂不能保证受控请求，请使用受控 HTTP、已验证的本地系统音色或普通朗读模式")
+    private class AutoCueUnconfirmed : IllegalStateException(
+        "自动离线切换：当前片段请求结果未确认，已暂停；可切换本地音源或普通模式重读")
+    // Conservative in-service ledger; persisted/cross-service paid admission remains a separate gate.
+    private val autoMayHaveDispatched = GuardedLogicalCueAttempts()
+    private val guardedBodies = ConcurrentHashMap.newKeySet<GuardedBodyCancellation>()
+
+    private fun revokeGuardedBodies() {
+        // Call.cancel() interrupts socket IO; body close remains on its owning IO
+        // worker/watcher. Do not wait for a retired read on the Main thread.
+        guardedBodies.forEach { runCatching { it.revoke() } }
+    }
 
     private class NoLocalVoiceException : IllegalStateException("离线朗读：没有已验证可用的本地系统音色，请安装或启用系统离线语音")
     private data class OfflineLocalRoute(val route: SpeechRoute, val candidate: ReadAloudOfflinePolicy.Candidate)
@@ -191,8 +254,12 @@ class HttpReadAloudService : BaseReadAloudService(),
         isFallback: Boolean = false,
         ratePlan: CueRatePlan,
         fileFence: FilePluginPlaybackFence? = null,
-        val offlinePolicy: ReadAloudOfflinePolicy.Snapshot? = null
+        val offlinePolicy: ReadAloudOfflinePolicy.Snapshot? = null,
+        val guardedOwner: GuardedReadAloudCue? = null,
+        val materialized: Boolean = false,
+        val guardedRequest: SpeakAudioRequest? = null
     ) {
+        val guardedReceipt = guardedOwner?.let { GuardedMediaReceipt() }
         @Volatile var fileFence: FilePluginPlaybackFence? = fileFence
             private set
         fun bindFileFence(value: FilePluginPlaybackFence?) { fileFence = value }
@@ -230,7 +297,11 @@ class HttpReadAloudService : BaseReadAloudService(),
         val offlinePolicy: ReadAloudOfflinePolicy.Snapshot,
         val localCandidate: ReadAloudOfflinePolicy.Candidate? = null,
         val localPermit: ReadAloudOfflinePolicy.Permit? = null,
-        val nextCandidate: AiReadAloudRoleService.NextRoleCandidate? = null
+        val nextCandidate: AiReadAloudRoleService.NextRoleCandidate? = null,
+        val localNarratorChoice: OfflineLocalRoute? = null,
+        val guardedOwner: GuardedReadAloudCue? = null,
+        val guardedPlan: GuardedPlanCapture? = null,
+        val logicalChapterPosition: Int? = null
     )
 
     private data class SynthesisResult(
@@ -240,7 +311,9 @@ class HttpReadAloudService : BaseReadAloudService(),
         val actualFileName: String? = null,
         val isFallback: Boolean = false,
         val actualRatePlan: CueRatePlan? = null,
-        val fileFence: FilePluginPlaybackFence? = null
+        val fileFence: FilePluginPlaybackFence? = null,
+        // Actual local admission B or independently re-authorized narrator A, never primary B's permit.
+        val admittedRequest: SpeakAudioRequest? = null
     )
 
     private fun suppressRouteTtsError(route: SpeechRoute?): Boolean {
@@ -250,15 +323,18 @@ class HttpReadAloudService : BaseReadAloudService(),
     override fun onCreate() {
         super.onCreate()
         exoPlayer.addListener(this)
+        exoPlayer.addAnalyticsListener(guardedAnalytics)
     }
 
     override fun onDestroy() {
         synchronized(queueEpoch) { queueEpoch.next() }
+        revokeGuardedBodies()
         clearAudioPrefetchState()
         waitingForCue = null
         super.onDestroy()
         TtsPluginManager.cancelScope(TtsPluginManager.SCOPE_READ_ALOUD)
         downloadTask?.cancel()
+        exoPlayer.removeAnalyticsListener(guardedAnalytics)
         exoPlayer.release()
         cache.release()
         Coroutine.async {
@@ -266,7 +342,11 @@ class HttpReadAloudService : BaseReadAloudService(),
         }
     }
 
+    private fun useStreamingAudio(): Boolean = AppConfig.streamReadAloudAudio &&
+        currentOfflinePolicy().mode == ReadAloudOfflinePolicy.Mode.NORMAL
+
     override fun play() {
+        blockedGuardedCue = null
         pageChanged = false
         exoPlayer.stop()
         if (!requestFocus()) return
@@ -275,7 +355,7 @@ class HttpReadAloudService : BaseReadAloudService(),
             ReadBook.readAloud()
         } else {
             super.play()
-            if (AppConfig.streamReadAloudAudio) {
+            if (useStreamingAudio()) {
                 downloadAndPlayAudiosStream()
             } else {
                 downloadAndPlayAudios()
@@ -284,8 +364,19 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     override fun playStop() {
-        retainedPolicyCue = null
+        // Revoke admission before walking the call registry: a concurrent old
+        // interceptor can no longer register a new eligible paid request.
         synchronized(queueEpoch) { queueEpoch.next() }
+        revokeGuardedBodies()
+        retainedPolicyCue = null
+        guardedPending.clear()
+        guardedFallbackJob?.cancel()
+        triedLateNarrator.clear()
+        activeLateNarrator = null
+        guardedQueueGeneration = null
+        guardedPlanCapture = null
+        guardedInitialCue = null
+        delayedRetry?.cancel()
         clearAudioPrefetchState()
         waitingForCue = null
         TtsPluginManager.cancelScope(TtsPluginManager.SCOPE_READ_ALOUD)
@@ -317,6 +408,19 @@ class HttpReadAloudService : BaseReadAloudService(),
             else -> -1
         }
         if (targetIndex !in contentList.indices) return
+        if (currentOfflinePolicy().mode != ReadAloudOfflinePolicy.Mode.NORMAL || retainedPolicyCue != null) {
+            retainedPolicyCue = null
+            blockedGuardedCue = null
+            playStop()
+            syncToCueIndex(targetIndex)
+            paragraphStartPos = 0
+            upTtsProgress(readAloudNumber + 1)
+            if (play) play() else {
+                pageChanged = true
+                postReadAloudPlaybackPhase(ReadAloudPlaybackState.PHASE_PAUSED, playing = false)
+            }
+            return
+        }
         val mediaIndex = (0 until exoPlayer.mediaItemCount).firstOrNull { index ->
             mediaItemCueIndex(exoPlayer.getMediaItemAt(index)) == targetIndex
         }
@@ -396,6 +500,9 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     private fun syncToMediaItemCue(mediaItem: MediaItem? = exoPlayer.currentMediaItem): Int {
+        blockedGuardedCue?.let { return it }
+        val tag = mediaCueTag(mediaItem)
+        if (tag?.guardedOwner != null && !guardedTagCurrent(tag, allowFinish = true)) return nowSpeak
         val cueIndex = mediaItemCueIndex(mediaItem)
         if (cueIndex != null) {
             if (cueIndex != nowSpeak) {
@@ -409,7 +516,10 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     private fun applySpeakerVolume(cueIndex: Int = nowSpeak) {
         exoPlayer.volume = 1f
-        loudnessAudioProcessor.setGain(speakerLoudnessInfo(cueIndex).gain)
+        // Existing loudness statistics are keyed to planned role B, not the
+        // verified local system identity/narrator A; never apply them locally.
+        val local = mediaCueTag(exoPlayer.currentMediaItem)?.offlinePolicy?.localOnly == true
+        loudnessAudioProcessor.setGain(if (local) 1f else speakerLoudnessInfo(cueIndex).gain)
     }
 
     private fun applyCuePlaybackAudioParams(cueIndex: Int = nowSpeak) {
@@ -438,6 +548,40 @@ class HttpReadAloudService : BaseReadAloudService(),
         if (contentList.isEmpty()) return
         val currentIdx = exoPlayer.currentMediaItemIndex
         val currentCue = mediaItemCueIndex(exoPlayer.currentMediaItem)
+        val tag = mediaCueTag(exoPlayer.currentMediaItem)
+        if (tag?.guardedOwner != null) {
+            if (tag.guardedReceipt?.hasCompleted() == true) {
+                val next = ReadAloudQueueEpoch.nextUnfinishedCue(tag.cueIndex, contentList.size)
+                if (next != null) {
+                    playStop()
+                    syncToCueIndex(next)
+                    paragraphStartPos = 0
+                    if (!pause) play() else pageChanged = true
+                }
+                return
+            }
+            if (tag.guardedReceipt?.mayFinishMaterialized() == true && tag.materialized && exoPlayer.isPlaying &&
+                guardedTagCurrent(tag, allowFinish = true)) {
+                retainedPolicyCue = tag
+                if (currentOfflinePolicy().mode == ReadAloudOfflinePolicy.Mode.NORMAL) {
+                    // A rate/availability refresh must not append NORMAL media behind
+                    // the retained guarded item; only its exact completion may advance.
+                    synchronized(queueEpoch) { queueEpoch.next() }
+                    revokeGuardedBodies()
+                    downloadTask?.cancel()
+                    clearAudioPrefetchState()
+                    guardedPending.clear()
+                    guardedPlanCapture = null
+                    guardedQueueGeneration = null
+                    guardedInitialCue = null
+                    return
+                }
+            } else {
+                playStop()
+                if (!pause) play() else pageChanged = true
+                return
+            }
+        }
         downloadTask?.cancel()
         val window = ReadAloudQueueEpoch.retainedWindow(currentIdx, currentCue,
             exoPlayer.mediaItemCount, contentList.size)
@@ -448,33 +592,156 @@ class HttpReadAloudService : BaseReadAloudService(),
                 exoPlayer.removeMediaItems(window.removeAfterStart, exoPlayer.mediaItemCount)
             }
             val next = window.nextCue
-            if (AppConfig.streamReadAloudAudio) {
+            if (useStreamingAudio()) {
                 downloadAndPlayAudiosStream(startCueIndex = next, appendOnly = true)
             } else {
                 downloadAndPlayAudios(startCueIndex = next, appendOnly = true)
             }
         } else {
             // No audio item exists yet; rebuilding does not move the saved reader/cue position.
-            if (AppConfig.streamReadAloudAudio) downloadAndPlayAudiosStream(nowSpeak)
+            if (useStreamingAudio()) downloadAndPlayAudiosStream(nowSpeak)
             else downloadAndPlayAudios(nowSpeak)
         }
     }
 
-    private fun resumeWaitingCue(generation: Long) {
-        if (!queueEpoch.isCurrent(generation)) return
-        val cue = waitingForCue ?: return
-        val index = (0 until exoPlayer.mediaItemCount).firstOrNull {
-            mediaItemCueIndex(exoPlayer.getMediaItemAt(it)) == cue
-        } ?: run {
-            if (unavailableLocalCue == (generation to cue)) {
-                nowSpeak = cue
-                paragraphStartPos = 0
-                syncReadAloudPositionToCue()
-                waitingForCue = null
-                pauseNoLocalVoice()
+    private fun guardedTagCurrent(tag: MediaCueTag, allowFinish: Boolean = false): Boolean {
+        val owner = tag.guardedOwner ?: return false
+        val actual = currentOfflinePolicy()
+        if (owner.owns(queueEpoch.current(), currentReadAloudSessionId, textChapter,
+                tag.cueIndex, contentList.getOrNull(tag.cueIndex), actual.epoch)) return true
+        return allowFinish && tag === retainedPolicyCue && tag.materialized && tag.guardedReceipt?.mayFinishMaterialized() == true &&
+            owner.sameCue(currentReadAloudSessionId, textChapter, tag.cueIndex, contentList.getOrNull(tag.cueIndex))
+    }
+
+    private fun pauseGuardedAtCue(index: Int, message: String) {
+        if (index !in contentList.indices) return
+        val start = if (index == nowSpeak) paragraphStartPos else 0
+        blockedGuardedCue = index
+        playStop()
+        pauseReadAloud()
+        syncToCueIndex(index)
+        paragraphStartPos = start.coerceIn(0, contentList[index].length)
+        pageChanged = true
+        postReadAloudPlaybackPhase(ReadAloudPlaybackState.PHASE_PAUSED,
+            cueIndex = index, message = message, playing = false)
+    }
+
+    private fun scheduleLateNarrator(request: SpeakAudioRequest): Boolean {
+        val owner = request.guardedOwner ?: return false
+        if (!request.offlinePolicy.localOnly || !guardedRequestCurrent(request) ||
+            request.localNarratorChoice == null) return false
+        val key = owner.generation to request.index
+        if (guardedFallbackJob?.isActive == true) return activeLateNarrator == key
+        if (!triedLateNarrator.add(key)) return false
+        activeLateNarrator = key
+        val generation = owner.generation
+        // Current cue is either not yet presented or known not-started. Remove its
+        // failed/prepared media before the independent narrator A attempt.
+        replacingGuardedMedia = true
+        try {
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+        } finally { replacingGuardedMedia = false }
+        waitingForCue = request.index
+        guardedInitialCue = null
+        retainedPolicyCue = null
+        guardedFallbackJob?.cancel()
+        guardedFallbackJob = lifecycleScope.launch(IO) {
+            val result = try {
+                prepareGuardedLocal(request, prefetch = false,
+                    ownerCurrent = { guardedRequestCurrent(request) }, skipPrimary = true)
+            } catch (cancelled: CancellationException) { throw cancelled }
+              catch (_: Exception) { null }
+            withContext(Main) {
+                if (!guardedRequestCurrent(request) || waitingForCue != request.index) return@withContext
+                activeLateNarrator = null
+                if (result == null) pauseGuardedAtCue(request.index, NoLocalVoiceException().message.orEmpty())
+                else {
+                    guardedPending[request.index] = DeferredGuardedCue(request, result)
+                    presentGuardedCue(generation)
+                }
+            }
+        }
+        return true
+    }
+
+    private fun presentGuardedCue(generation: Long) {
+        if (!queueEpoch.isCurrent(generation) || guardedQueueGeneration != generation) return
+        val target = waitingForCue ?: guardedInitialCue ?: return
+        val prepared = guardedPending.remove(target)
+        if (prepared == null) {
+            val capture = guardedPlanCapture
+            if (capture != null && capture.generation == generation &&
+                guardedCaptureCurrent(capture) && capture.unavailableCue == target) {
+                pauseGuardedAtCue(target, capture.failureReason ?: NoLocalVoiceException().message.orEmpty())
             }
             return
         }
+        val actual = prepared.result.admittedRequest ?: prepared.request
+        val owner = actual.guardedOwner ?: return
+        val originalIdentity = prepared.request.localCandidate?.identity
+        val preferred = if (originalIdentity != null)
+            localRoleFallbacks[RoleFallbackKey(generation, offlineRoleKey(prepared.request.speechItem), originalIdentity)]
+            else null
+        if (preferred != null && preferred.candidate.identity != actual.localCandidate?.identity &&
+            scheduleLateNarrator(prepared.request)) return
+        if (!guardedRequestCurrent(actual)) return // stale result cannot pause a newer owner
+        if (!requestPolicyCurrent(actual)) {
+            // Never reuse stale B or expose its audio. If its epoch has been
+            // replaced, the new policy handler owns continuation.
+            if (isCurrentOfflinePolicy(actual.offlinePolicy) && !scheduleLateNarrator(actual))
+                pauseGuardedAtCue(target, NoLocalVoiceException().message.orEmpty())
+            return
+        }
+        val selectedRoute = prepared.result.actualRoute ?: actual.route
+        val file = getSpeakFileAsMd5(prepared.result.actualFileName ?: actual.fileName)
+        val fence = prepared.result.fileFence ?: actual.fileFence
+        val tag = MediaCueTag(actual.index, actual.plannedRoute, selectedRoute,
+            prepared.result.isFallback, prepared.result.actualRatePlan ?: actual.ratePlan,
+            fence, actual.offlinePolicy, guardedOwner = owner, materialized = true, guardedRequest = actual)
+        tag.bindRoleCueReceiptForDisplay(roleReceiptForRequest(actual))
+        val factory = DataSource.Factory {
+            InputStreamDataSource {
+                if (!guardedRequestCurrent(actual)) throw OfflineReadAloudPolicyChangedException()
+                requireRequestPolicy(actual, selectedRoute)
+                val input = if (actual.offlinePolicy.mode != ReadAloudOfflinePolicy.Mode.NORMAL &&
+                    selectedRoute?.engineType == SpeechRoute.ENGINE_SYSTEM && actual.speakText.isNotEmpty())
+                    VerifiedLocalPcmWav.open(file)
+                else if (fence != null) fence.whileCurrent { file.inputStream() } else file.inputStream()
+                try {
+                    requireRequestPolicy(actual, selectedRoute)
+                    withCurrentOfflinePolicy(actual.offlinePolicy) {
+                        if (!guardedRequestCurrent(actual)) throw OfflineReadAloudPolicyChangedException()
+                        tag.guardedReceipt?.markOpened()
+                    }
+                    input
+                } catch (failure: Throwable) { input.close(); throw failure }
+            }
+        }
+        waitingForCue = null
+        guardedInitialCue = null
+        retainedPolicyCue = null
+        blockedGuardedCue = null
+        replacingGuardedMedia = true
+        try {
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+            syncToCueIndex(target)
+            // This offset follows the actual selected substring, not audio timing.
+            paragraphStartPos = (contentList[target].length - actual.text.length).coerceAtLeast(0)
+            exoPlayer.addMediaSource(createMediaSource(factory, actual, tag, Uri.fromFile(file)))
+        } finally { replacingGuardedMedia = false }
+        exoPlayer.prepare()
+        if (!pause) exoPlayer.play()
+    }
+
+    private fun resumeWaitingCue(generation: Long) {
+        if (!queueEpoch.isCurrent(generation)) return
+        if (guardedQueueGeneration == generation) { presentGuardedCue(generation); return }
+        val cue = waitingForCue ?: return
+        val index = (0 until exoPlayer.mediaItemCount).firstOrNull {
+            mediaItemCueIndex(exoPlayer.getMediaItemAt(it)) == cue
+        } ?: return
         if (!admitFileCue(exoPlayer.getMediaItemAt(index))) return
         waitingForCue = null
         exoPlayer.seekTo(index, 0L)
@@ -484,6 +751,11 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     override fun onEngineAvailabilityChanged() {
+        if (currentOfflinePolicy().mode != ReadAloudOfflinePolicy.Mode.NORMAL ||
+            mediaCueTag(exoPlayer.currentMediaItem)?.guardedOwner != null) {
+            refreshFutureRateQueue()
+            return
+        }
         if (exoPlayer.isPlaying && exoPlayer.currentMediaItemIndex in 0 until exoPlayer.mediaItemCount) {
             // Let the currently playing sentence finish; rebuild queue from the very next sentence.
             downloadTask?.cancel()
@@ -495,7 +767,7 @@ class HttpReadAloudService : BaseReadAloudService(),
             }
             val currentCueIdx = mediaItemCueIndex(exoPlayer.currentMediaItem) ?: nowSpeak
             val nextStartCue = currentCueIdx + 1
-            if (AppConfig.streamReadAloudAudio) {
+            if (useStreamingAudio()) {
                 downloadAndPlayAudiosStream(startCueIndex = nextStartCue, appendOnly = true)
             } else {
                 downloadAndPlayAudios(startCueIndex = nextStartCue, appendOnly = true)
@@ -505,32 +777,90 @@ class HttpReadAloudService : BaseReadAloudService(),
         }
     }
 
+    private fun captureGuardedPlan(policy: ReadAloudOfflinePolicy.Snapshot,
+                                   generation: Long, startCueIndex: Int): GuardedPlanCapture? {
+        if (policy.mode == ReadAloudOfflinePolicy.Mode.NORMAL) return null
+        val book = ReadBook.book ?: throw NoLocalVoiceException()
+        val bookKey = book.characterBookKey()
+        val defaultRoute = ReadAloud.speechRoute
+        val capture = withCurrentOfflinePolicy(policy) {
+            val chapter = textChapter ?: throw NoLocalVoiceException()
+            if (ReadBook.book !== book || chapter.chapter.bookUrl != book.bookUrl)
+                throw OfflineReadAloudPolicyChangedException()
+            GuardedPlanCapture(generation, currentReadAloudSessionId, chapter, policy,
+                readAloudPlanKey, contentList, readAloudCues, speechItems, speechRoutes,
+                defaultRoute, bookKey, startCueIndex, nowSpeak, paragraphStartPos)
+        }
+        // Route lookups run on Main but outside publication lock. If Base publishes
+        // another plan concurrently, this capture is discarded before use.
+        capture.plannedRoutes = capture.content.indices.map(::speechRouteForIndex)
+        if (!capturePlanMatches(capture)) throw OfflineReadAloudPolicyChangedException()
+        return capture
+    }
+
+    private fun capturePlanMatches(capture: GuardedPlanCapture): Boolean =
+        queueEpoch.isCurrent(capture.generation) &&
+            capture.session == currentReadAloudSessionId && capture.chapter === textChapter &&
+            ReadBook.book?.bookUrl == capture.chapter.chapter.bookUrl &&
+            capture.planKey == readAloudPlanKey && capture.content === contentList &&
+            capture.cues === readAloudCues && capture.items === speechItems &&
+            capture.routes === speechRoutes && isCurrentOfflinePolicy(capture.policy)
+
+    private fun guardedCaptureCurrent(capture: GuardedPlanCapture): Boolean =
+        guardedPlanCapture === capture && capturePlanMatches(capture)
+
     private fun downloadAndPlayAudios(startCueIndex: Int = nowSpeak, appendOnly: Boolean = false) {
         val generation = synchronized(queueEpoch) { queueEpoch.next() }
+        revokeGuardedBodies()
+        val policy = currentOfflinePolicy()
+        val guarded = policy.mode != ReadAloudOfflinePolicy.Mode.NORMAL
+        guardedPlanCapture = null
+        guardedPending.clear()
+        localRoleFallbacks.clear()
+        guardedFallbackJob?.cancel()
+        triedLateNarrator.clear()
+        activeLateNarrator = null
+        val capture = try { captureGuardedPlan(policy, generation, startCueIndex) }
+        catch (_: CancellationException) { return }
+        catch (_: NoLocalVoiceException) { pauseGuardedAtCue(startCueIndex, NoLocalVoiceException().message.orEmpty()); return }
+        guardedPlanCapture = capture
+        guardedQueueGeneration = generation.takeIf { guarded }
+        guardedInitialCue = startCueIndex.takeIf { guarded && !appendOnly }
         clearAudioPrefetchState()
         if (!appendOnly) {
             waitingForCue = null
             exoPlayer.clearMediaItems()
         }
         downloadTask?.cancel()
+        // A retired remote response may remain stuck in native stream read until
+        // timeout. Its epoch cannot publish; a fresh guarded generation must not
+        // wait on that obsolete generation's synthesis mutex.
+        val generationLock = if (guarded) Mutex() else downloadTaskActiveLock
         downloadTask = execute {
-            downloadTaskActiveLock.withLock {
+            generationLock.withLock {
                 ensureActive()
                 val httpTts = ReadAloud.httpTTS
-                val requests = buildCurrentAudioRequests(httpTts, startCueIndex, generation)
+                if (capture != null && !guardedCaptureCurrent(capture)) return@execute
+                val requests = buildCurrentAudioRequests(httpTts, startCueIndex, generation, capture)
                 if (requests.isEmpty() && appendOnly) {
-                    launch(Main) { resumeWaitingCue(generation) }
+                    launch(Main) { if (capture == null || guardedCaptureCurrent(capture)) resumeWaitingCue(generation) }
                     return@execute
                 }
                 if (requests.isEmpty() && !appendOnly) {
                     launch(Main) {
-                        if (!queueEpoch.isCurrent(generation)) return@launch
-                        toastOnUi("当前没有可用的朗读引擎，已暂停朗读")
-                        pauseReadAloud()
+                        if (!queueEpoch.isCurrent(generation) || capture != null && !guardedCaptureCurrent(capture)) return@launch
+                        if (capture != null) {
+                            pauseGuardedAtCue(capture.unavailableCue ?: startCueIndex,
+                                if (capture.policy.localOnly) NoLocalVoiceException().message.orEmpty()
+                                else AutoCueUnconfirmed().message.orEmpty())
+                        } else {
+                            toastOnUi("当前没有可用的朗读引擎，已暂停朗读")
+                            pauseReadAloud()
+                        }
                     }
                     return@execute
                 }
-                val chunkSize = if (requests.firstOrNull()?.offlinePolicy?.localOnly == true) 1 else maxSynthesisThreadCount(requests)
+                val chunkSize = if (guarded) 1 else maxSynthesisThreadCount(requests)
                 val startupTime = SystemClock.elapsedRealtime()
                 fun enqueue(
                     chunk: List<SpeakAudioRequest>,
@@ -538,10 +868,16 @@ class HttpReadAloudService : BaseReadAloudService(),
                     startupMode: String? = null
                 ) {
                     launch(Main) {
-                        if (!queueEpoch.isCurrent(generation)) return@launch
+                        if (!queueEpoch.isCurrent(generation) || capture != null && !guardedCaptureCurrent(capture)) return@launch
                         chunk.forEach { request ->
                             if (!isCurrentOfflinePolicy(request.offlinePolicy)) return@launch
                             val result = prepared[request.index]
+                            if (request.guardedOwner != null) {
+                                if (result == null || !result.success || !guardedRequestCurrent(request)) return@launch
+                                guardedPending[request.index] = DeferredGuardedCue(request, result)
+                                presentGuardedCue(generation)
+                                return@forEach
+                            }
                             val targetFileName = result?.actualFileName ?: request.fileName
                             val actualRoute = result?.actualRoute ?: request.route
                             val fallbackUsed = result?.isFallback ?: request.isFallback
@@ -579,7 +915,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                 }
                 requests.chunked(chunkSize).forEachIndexed { batchIndex, chunk ->
                     ensureActive()
-                    val split = cachedStartupBatch(chunk, batchIndex == 0 && !chunk.first().offlinePolicy.localOnly,
+                    val split = cachedStartupBatch(chunk, batchIndex == 0 && !guarded,
                         ready = ::hasCurrentCachedRequest,
                         key = { it.fileName })
                     if (split != null) {
@@ -598,14 +934,17 @@ class HttpReadAloudService : BaseReadAloudService(),
                     } else {
                         val local = chunk.first().offlinePolicy.localOnly
                         val prepared = prepareAudioRequestsWithResults(
-                            chunk, pauseOnFailure = !local, generation = generation
+                            chunk, pauseOnFailure = !guarded, generation = generation
                         ) ?: run {
-                            if (local) {
+                            if (capture != null) {
                                 val failed = chunk.first().index
-                                unavailableLocalCue = generation to failed
                                 launch(Main) {
-                                    if (!queueEpoch.isCurrent(generation)) return@launch
-                                    if (!appendOnly && failed == startCueIndex) pauseNoLocalVoice()
+                                    if (!guardedCaptureCurrent(capture)) return@launch
+                                    capture.unavailableCue = failed
+                                    val reason = capture.failureReason
+                                        ?: if (local) NoLocalVoiceException().message.orEmpty() else AutoCueUnconfirmed().message.orEmpty()
+                                    if (!appendOnly && failed == startCueIndex)
+                                        pauseGuardedAtCue(failed, reason)
                                     else resumeWaitingCue(generation)
                                 }
                             }
@@ -614,20 +953,29 @@ class HttpReadAloudService : BaseReadAloudService(),
                         enqueue(chunk, prepared, if (batchIndex == 0) "normalBatch" else null)
                     }
                 }
-                if (unavailableLocalCue?.first == generation) return@execute
+                if (capture?.unavailableCue != null ||
+                    capture != null && !guardedCaptureCurrent(capture) ||
+                    requests.firstOrNull()?.offlinePolicy?.mode == ReadAloudOfflinePolicy.Mode.AUTO) return@execute
                 createAudioPrefetchState(generation, fileMode = true)?.let { state ->
                     audioPrefetchState = state
                     preDownloadAudios(httpTts, state)
                 }
             }
         }.onError {
-            if (!queueEpoch.isCurrent(generation)) return@onError
+            if (!queueEpoch.isCurrent(generation) || capture != null && !guardedCaptureCurrent(capture)) return@onError
             if (it is StaleFilePluginSynthesisException) {
                 lifecycleScope.launch(Main) { if (queueEpoch.isCurrent(generation)) pauseRetiredFileRoute() }
                 return@onError
             }
             if (it is NoLocalVoiceException) {
-                lifecycleScope.launch(Main) { if (queueEpoch.isCurrent(generation)) pauseNoLocalVoice() }
+                lifecycleScope.launch(Main) {
+                    if (capture != null) {
+                        if (!guardedCaptureCurrent(capture)) return@launch
+                        capture.unavailableCue = startCueIndex
+                        if (appendOnly) resumeWaitingCue(generation)
+                        else pauseGuardedAtCue(startCueIndex, NoLocalVoiceException().message.orEmpty())
+                    } else if (queueEpoch.isCurrent(generation)) pauseNoLocalVoice()
+                }
                 return@onError
             }
             if (it is CancellationException) return@onError
@@ -673,8 +1021,9 @@ class HttpReadAloudService : BaseReadAloudService(),
     // Only file mode has finished all current synthesis here. Do not admit new speculative
     // streaming work from resume until the independent ExoPlayer stream producer shares a lease.
     private fun resumeFileAudioPrefetchIfReady() {
+        if (currentOfflinePolicy().mode != ReadAloudOfflinePolicy.Mode.NORMAL) return
         val state = audioPrefetchState ?: return
-        if (!state.fileMode || AppConfig.streamReadAloudAudio ||
+        if (!state.fileMode || useStreamingAudio() ||
             !isAudioPrefetchOwnerCurrent(state) || resumeAudioPrefetchJob?.isActive == true) return
         val task = lifecycleScope.launch(IO, start = CoroutineStart.LAZY) {
             try {
@@ -763,7 +1112,9 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     private fun downloadAndPlayAudiosStream(startCueIndex: Int = nowSpeak, appendOnly: Boolean = false) {
+        if (!useStreamingAudio()) { downloadAndPlayAudios(startCueIndex, appendOnly); return }
         val generation = synchronized(queueEpoch) { queueEpoch.next() }
+        revokeGuardedBodies()
         clearAudioPrefetchState()
         if (!appendOnly) {
             waitingForCue = null
@@ -810,7 +1161,6 @@ class HttpReadAloudService : BaseReadAloudService(),
                 }
                 // Prefetch the next chapter using distinct file synthesis/cache keys.
                 // A fallback is written only to its own actual-route key, never the primary stream key.
-                if (unavailableLocalCue?.first == generation) return@execute
                 createAudioPrefetchState(generation, fileMode = false)?.let { state ->
                     audioPrefetchState = state
                     preDownloadAudios(httpTts, state)
@@ -891,13 +1241,14 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     private suspend fun collectOfflineLocalRoutes(snapshot: ReadAloudOfflinePolicy.Snapshot,
-                                                  plannedRoutes: List<SpeechRoute?>): List<OfflineLocalRoute> {
+                                                  plannedRoutes: List<SpeechRoute?>,
+                                                  defaultRoute: SpeechRoute? = ReadAloud.speechRoute): List<OfflineLocalRoute> {
         if (!snapshot.localOnly) return emptyList()
         // The existing APK manager resolves providers again at actual synthesis.
         // Until it can carry an immutable local capability admission/receipt, it
         // cannot prove the selected offline pack remains the dispatched provider.
         // Only exact local Android system voices enter the enforced offline lane.
-        val explicitEngine = ReadAloud.speechRoute.takeIf { it.engineType == SpeechRoute.ENGINE_SYSTEM }
+        val explicitEngine = defaultRoute?.takeIf { it.engineType == SpeechRoute.ENGINE_SYSTEM }
             ?.engineValue?.let(::resolveSystemTtsEngine)
         val installed = runCatching {
             packageManager.queryIntentServices(Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE), 0)
@@ -937,12 +1288,14 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     private fun chooseOfflineLocalRoute(snapshot: ReadAloudOfflinePolicy.Snapshot, planned: SpeechRoute?,
                                         speechItem: ReadAloudSpeechPlanItem?, locale: String?,
-                                        candidates: List<OfflineLocalRoute>): OfflineLocalRoute {
+                                        candidates: List<OfflineLocalRoute>,
+                                        exclusions: Set<ReadAloudOfflinePolicy.RouteIdentity> = emptySet(),
+                                        bookKey: String = ReadBook.book?.characterBookKey().orEmpty()): OfflineLocalRoute {
         val desired = ReadAloudOfflinePolicy.Desired(desiredIdentity(planned),
-            roleKey = "${ReadBook.book?.characterBookKey().orEmpty()}|" +
+            roleKey = "$bookKey|" +
                 offlineRoleKey(speechItem),
             localeTag = locale)
-        val choice = ReadAloudOfflinePolicy.resolve(snapshot, desired, candidates.map { it.candidate })
+        val choice = ReadAloudOfflinePolicy.resolve(snapshot, desired, candidates.map { it.candidate }, exclusions)
             as? ReadAloudOfflinePolicy.Selection.UseLocal ?: throw NoLocalVoiceException()
         return candidates.first { it.candidate == choice.candidate }
     }
@@ -982,50 +1335,80 @@ class HttpReadAloudService : BaseReadAloudService(),
     private suspend fun buildCurrentAudioRequests(
         httpTts: HttpTTS?,
         startCueIndex: Int = nowSpeak,
-        generation: Long
+        generation: Long,
+        capture: GuardedPlanCapture? = null
     ): List<SpeakAudioRequest> {
-        val snapshot = currentOfflinePolicy()
-        val chapterLanguage = chapterLocale(contentList.asSequence())
-        val localRoutes = collectOfflineLocalRoutes(snapshot, speechRoutes)
+        val snapshot = capture?.policy ?: currentOfflinePolicy()
+        if (capture == null && snapshot.mode != ReadAloudOfflinePolicy.Mode.NORMAL)
+            throw OfflineReadAloudPolicyChangedException()
+        if (capture != null && !guardedCaptureCurrent(capture)) throw OfflineReadAloudPolicyChangedException()
+        val contents = capture?.content ?: contentList
+        val items = capture?.items ?: speechItems
+        val chapter = capture?.chapter ?: textChapter
+        val defaultRoute = if (capture != null) capture.defaultRoute else ReadAloud.speechRoute
+        val bookKey = capture?.bookKey ?: ReadBook.book?.characterBookKey().orEmpty()
+        fun routeAt(index: Int): SpeechRoute? =
+            if (capture != null) capture.plannedRoutes.getOrNull(index) else speechRouteForIndex(index)
+        val chapterLanguage = chapterLocale(contents.asSequence())
+        val localRoutes = collectOfflineLocalRoutes(snapshot, capture?.plannedRoutes ?: speechRoutes, defaultRoute)
+        if (capture != null && !guardedCaptureCurrent(capture)) throw OfflineReadAloudPolicyChangedException()
         val httpById = appDb.httpTTSDao.all.associateBy { it.id }
         val firstCueByRole = if (snapshot.localOnly)
-            contentList.indices.groupBy { offlineRoleKey(speechItems.getOrNull(it)) }.mapValues { it.value.first() }
+            contents.indices.groupBy { offlineRoleKey(items.getOrNull(it)) }.mapValues { it.value.first() }
         else emptyMap()
         val localByRole = mutableMapOf<String, OfflineLocalRoute>()
+        val narratorVoice = if (snapshot.localOnly) runCatching {
+            val narratorIndex = firstCueByRole["narrator"]
+            chooseOfflineLocalRoute(snapshot,
+                narratorIndex?.let(::routeAt) ?: defaultRoute,
+                null, chapterLanguage, localRoutes, bookKey = bookKey)
+        }.getOrNull() else null
         val result = mutableListOf<SpeakAudioRequest>()
-        unavailableLocalCue = null
-        for (index in startCueIndex until contentList.size) {
-            val content = contentList[index]
-            var text = content
-            if (paragraphStartPos > 0 && index == nowSpeak) {
-                text = text.substring(paragraphStartPos.coerceIn(0, text.length))
-            }
-            val plannedRoute = speechRouteForIndex(index)
+        for (index in startCueIndex until contents.size) {
+            if (capture != null && !guardedCaptureCurrent(capture)) throw OfflineReadAloudPolicyChangedException()
+            val content = contents[index]
+            val offset = if (capture != null) capture.startOffset.takeIf { index == capture.currentIndex } ?: 0
+                else paragraphStartPos.takeIf { index == nowSpeak } ?: 0
+            val text = content.substring(offset.coerceIn(0, content.length))
+            val plannedRoute = routeAt(index)
             val choice = if (snapshot.localOnly) try {
-                val roleKey = offlineRoleKey(speechItems.getOrNull(index))
+                val roleKey = offlineRoleKey(items.getOrNull(index))
                 localByRole.getOrPut(roleKey) {
                     val representative = firstCueByRole[roleKey] ?: index
-                    chooseOfflineLocalRoute(snapshot, speechRouteForIndex(representative),
-                        speechItems.getOrNull(representative), chapterLanguage, localRoutes)
+                    chooseOfflineLocalRoute(snapshot, routeAt(representative),
+                        items.getOrNull(representative), chapterLanguage, localRoutes, bookKey = bookKey)
                 }
             } catch (_: NoLocalVoiceException) {
-                if (result.isEmpty() && startCueIndex == nowSpeak) throw NoLocalVoiceException()
-                unavailableLocalCue = generation to index
+                if (capture == null) throw NoLocalVoiceException()
+                if (!guardedCaptureCurrent(capture)) throw OfflineReadAloudPolicyChangedException()
+                capture.unavailableCue = index
                 break
             } else null
-            val (playableRoute, isFallback) = if (choice == null) resolveInitialPlayableRoute(plannedRoute, httpById)
-                else choice.route to (desiredIdentity(plannedRoute) != choice.candidate.identity)
+            val (playableRoute, isFallback) = if (choice != null)
+                choice.route to (desiredIdentity(plannedRoute) != choice.candidate.identity)
+            else if (snapshot.mode == ReadAloudOfflinePolicy.Mode.AUTO)
+                plannedRoute?.takeIf { it.engineType != SpeechRoute.ENGINE_PLUGIN &&
+                    it.isConfigured && SpeechRouteAvailability.isPlayable(it, httpById) } to false
+            else resolveInitialPlayableRoute(plannedRoute, httpById)
             val routeHttpTts = httpTtsForRoute(httpTts, playableRoute)
             result += buildAudioRequest(
                 index = index,
                 text = text,
-                chapter = textChapter,
+                chapter = chapter,
                 plannedRoute = plannedRoute,
                 route = playableRoute,
                 isFallback = isFallback,
-                speechItem = speechItems.getOrNull(index),
+                speechItem = items.getOrNull(index),
                 httpTts = routeHttpTts,
-                offlinePolicy = snapshot, localChoice = choice
+                offlinePolicy = snapshot, localChoice = choice,
+                localNarratorChoice = if (choice != null && narratorVoice?.candidate?.identity == choice.candidate.identity)
+                    runCatching { chooseOfflineLocalRoute(snapshot, defaultRoute, null,
+                        chapterLanguage, localRoutes, setOf(choice.candidate.identity), bookKey) }.getOrNull()
+                    else narratorVoice,
+                guardedOwner = capture?.let { GuardedReadAloudCue(it.generation, it.session, it.chapter,
+                        index, content, it.policy.epoch) },
+                guardedPlan = capture,
+                logicalChapterPosition = capture?.cues?.getOrNull(index)?.chapterPosition?.plus(offset.coerceIn(0, content.length))
             )
         }
         return result
@@ -1108,7 +1491,11 @@ class HttpReadAloudService : BaseReadAloudService(),
         speechItem: ReadAloudSpeechPlanItem?,
         httpTts: HttpTTS?,
         offlinePolicy: ReadAloudOfflinePolicy.Snapshot,
-        localChoice: OfflineLocalRoute? = null
+        localChoice: OfflineLocalRoute? = null,
+        localNarratorChoice: OfflineLocalRoute? = null,
+        guardedOwner: GuardedReadAloudCue? = null,
+        guardedPlan: GuardedPlanCapture? = null,
+        logicalChapterPosition: Int? = null
     ): SpeakAudioRequest {
         val speakText = text.replace(AppPattern.notReadAloudRegex, "")
         if (speakText.isEmpty()) {
@@ -1120,7 +1507,8 @@ class HttpReadAloudService : BaseReadAloudService(),
             index = index,
             text = text,
             speakText = speakText,
-            fileName = md5SpeakFileName(text, chapter, route, httpTts, plan, fence, localChoice?.candidate?.cacheRevision),
+            fileName = md5SpeakFileName(text, chapter, route, httpTts, plan, fence, localChoice?.candidate?.cacheRevision,
+                guardedAuto = offlinePolicy.mode == ReadAloudOfflinePolicy.Mode.AUTO && !offlinePolicy.localOnly),
             chapter = chapter,
             plannedRoute = plannedRoute,
             route = route,
@@ -1131,7 +1519,11 @@ class HttpReadAloudService : BaseReadAloudService(),
             fileFence = fence,
             offlinePolicy = offlinePolicy,
             localCandidate = localChoice?.candidate,
-            localPermit = localChoice?.let { ReadAloudOfflinePolicy.admit(offlinePolicy, it.candidate) ?: throw NoLocalVoiceException() }
+            localPermit = localChoice?.let { ReadAloudOfflinePolicy.admit(offlinePolicy, it.candidate) ?: throw NoLocalVoiceException() },
+            localNarratorChoice = localNarratorChoice,
+            guardedOwner = guardedOwner,
+            guardedPlan = guardedPlan,
+            logicalChapterPosition = logicalChapterPosition
         )
     }
 
@@ -1195,11 +1587,19 @@ class HttpReadAloudService : BaseReadAloudService(),
         ownerCurrent: () -> Boolean = { true }
     ): SynthesisResult? {
         val effects = ReadAloudSynthesisEffects(prefetch)
-        fun current(): Boolean = ownerCurrent() && isCurrentOfflinePolicy(request.offlinePolicy) && (generation == null || queueEpoch.isCurrent(generation))
+        fun current(): Boolean = ownerCurrent() && isCurrentOfflinePolicy(request.offlinePolicy) &&
+            (generation == null || queueEpoch.isCurrent(generation)) &&
+            (request.guardedOwner == null || guardedRequestCurrent(request))
         if (!current()) return null
-        if (!requestPolicyCurrent(request)) {
+        if (!requestPolicyCurrent(request) && !request.offlinePolicy.localOnly) {
             if (pauseOnFailure) withContext(Main) { if (current()) pauseNoLocalVoice() }
             return null
+        }
+        if (request.offlinePolicy.localOnly) {
+            return try {
+                prepareGuardedLocal(request, prefetch, ::current)
+            } catch (cancelled: CancellationException) { throw cancelled }
+              catch (_: Exception) { null }
         }
         if (request.fileFence?.isCurrent() == false) {
             if (pauseOnFailure) withContext(Main) { if (current()) pauseRetiredFileRoute() }
@@ -1233,6 +1633,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                 if (!effects.permitErrorSilence) return null
                 result.error?.let { throw it }
                 // An imported engine miss must not become a successful silent cache entry.
+                if (request.offlinePolicy.mode == ReadAloudOfflinePolicy.Mode.AUTO) throw AutoCueUnconfirmed()
                 if (request.fileFence != null || request.offlinePolicy.localOnly) throw NoLocalVoiceException()
                 createSilentSound(request.fileName, ownerCurrent = ::current, request = request)
                 SynthesisResult(
@@ -1248,6 +1649,12 @@ class HttpReadAloudService : BaseReadAloudService(),
         }.getOrElse { throwable ->
             if (throwable is CancellationException && throwable !is StaleFilePluginSynthesisException) throw throwable
             currentCoroutineContext().ensureActive()
+            if (request.offlinePolicy.mode == ReadAloudOfflinePolicy.Mode.AUTO && generation != null && current())
+                request.guardedPlan?.failureReason = when (throwable) {
+                    is HttpTtsGuardUnsupportedException, is GuardedAutoSourceUnsupported,
+                    is AutoCueUnconfirmed -> throwable.message.orEmpty()
+                    else -> AutoCueUnconfirmed().message.orEmpty()
+                }
             if (pauseOnFailure) withContext(Main) {
                 if (generation == null || queueEpoch.isCurrent(generation)) {
                     when {
@@ -1260,6 +1667,70 @@ class HttpReadAloudService : BaseReadAloudService(),
             }
             null
         }
+    }
+
+    private fun guardedRequestCurrent(request: SpeakAudioRequest): Boolean {
+        val owner = request.guardedOwner ?: return false
+        val capture = request.guardedPlan ?: return false
+        if (!guardedCaptureCurrent(capture)) return false
+        return owner.owns(queueEpoch.current(), currentReadAloudSessionId, textChapter,
+            request.index, contentList.getOrNull(request.index), currentOfflinePolicy().epoch)
+    }
+
+    private suspend fun prepareGuardedLocal(
+        primary: SpeakAudioRequest, prefetch: Boolean, ownerCurrent: () -> Boolean, skipPrimary: Boolean = false
+    ): SynthesisResult? {
+        suspend fun attempt(request: SpeakAudioRequest): SynthesisResult? {
+            if (!ownerCurrent() || !isCurrentOfflinePolicy(request.offlinePolicy) ||
+                (!prefetch && !guardedRequestCurrent(request))) return null
+            if (!requestPolicyCurrent(request) || request.route?.engineType != SpeechRoute.ENGINE_SYSTEM) return null
+            val route = request.route ?: return null
+            return try {
+                val ready = hasCurrentCachedRequest(request)
+                val success = if (ready) true else if (request.speakText.isEmpty()) {
+                    // Intentional non-speech cue only; never substitute silence for failed speech.
+                    createSilentSound(request.fileName, ownerCurrent = ownerCurrent, request = request)
+                    true
+                } else synthesizeSystemSpeakFile(request.fileName, request.speakText, route,
+                    request.ratePlan, request, ownerCurrent)
+                if (!success || !ownerCurrent() || !requestPolicyCurrent(request) ||
+                    (!prefetch && !guardedRequestCurrent(request)) ||
+                    request.speakText.isNotEmpty() && !VerifiedLocalPcmWav.valid(getSpeakFileAsMd5(request.fileName))) return null
+                SynthesisResult(true, actualRoute = route, actualFileName = request.fileName,
+                    isFallback = request.isFallback, actualRatePlan = request.ratePlan,
+                    admittedRequest = request)
+            } catch (timeout: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                null
+            } catch (cancelled: CancellationException) { throw cancelled }
+              catch (_: Exception) { null }
+        }
+        val identity = primary.localCandidate?.identity
+        val roleKey = if (identity != null && primary.guardedOwner != null)
+            RoleFallbackKey(primary.guardedOwner.generation, offlineRoleKey(primary.speechItem), identity) else null
+        fun alternativeRequest(narrator: OfflineLocalRoute): SpeakAudioRequest? {
+            if (narrator.candidate.identity == identity) return null
+            val permit = ReadAloudOfflinePolicy.admit(primary.offlinePolicy, narrator.candidate) ?: return null
+            val rate = ratePlanFor(narrator.route, null, primary.ratePlan)
+            return primary.copy(route = narrator.route, httpTts = null,
+                fileName = md5SpeakFileName(primary.text, primary.chapter, narrator.route, null,
+                    rate, localVoiceRevision = narrator.candidate.cacheRevision),
+                isFallback = true, ratePlan = rate, fileFence = null,
+                localCandidate = narrator.candidate, localPermit = permit, localNarratorChoice = null)
+        }
+        // Subsequent cues of the same role keep the known temporary narrator
+        // for this queue. Never ping-pong back to the failed B automatically.
+        roleKey?.let { key -> localRoleFallbacks[key] }?.let { narrator ->
+            return alternativeRequest(narrator)?.let { attempt(it) }
+        }
+        if (!skipPrimary) attempt(primary)?.let { return it }
+        // One bounded narrator attempt only; separate immutable A admission.
+        if (prefetch || !ownerCurrent() || !guardedRequestCurrent(primary)) return null
+        val narrator = primary.localNarratorChoice ?: return null
+        val alternative = alternativeRequest(narrator) ?: return null
+        val result = attempt(alternative)
+        if (result != null && roleKey != null && ownerCurrent()) localRoleFallbacks[roleKey] = narrator
+        return result
     }
 
     private fun learnSpeakerLoudness(request: SpeakAudioRequest) {
@@ -1278,6 +1749,9 @@ class HttpReadAloudService : BaseReadAloudService(),
     private suspend fun synthesizeRequestWithFallback(
         request: SpeakAudioRequest, prefetch: Boolean = false, ownerCurrent: () -> Boolean = { true }
     ): SynthesisResult {
+        if (request.offlinePolicy.mode == ReadAloudOfflinePolicy.Mode.AUTO &&
+            request.plannedRoute?.engineType == SpeechRoute.ENGINE_PLUGIN)
+            return SynthesisResult(false, GuardedAutoSourceUnsupported())
         requireRequestPolicy(request)
         request.fileFence?.requireCurrent()
         if (!ownerCurrent()) throw CancellationException("朗读队列已变化")
@@ -1308,7 +1782,8 @@ class HttpReadAloudService : BaseReadAloudService(),
                 fileFence = request.fileFence
             )
         }
-        if (request.offlinePolicy.localOnly || primary.error is HttpTtsGuardUnsupportedException) return primary
+        if (request.offlinePolicy.mode != ReadAloudOfflinePolicy.Mode.NORMAL ||
+            primary.error is HttpTtsGuardUnsupportedException) return primary
         if (primaryAvailability.playable &&
             (!AppConfig.aiReadAloudRoleEnabled ||
                 request.httpTts?.let {
@@ -1377,6 +1852,8 @@ class HttpReadAloudService : BaseReadAloudService(),
     ): SynthesisResult {
         return runCatching {
             requireRequestPolicy(request, route)
+            if (request.offlinePolicy.mode == ReadAloudOfflinePolicy.Mode.AUTO &&
+                route?.engineType == SpeechRoute.ENGINE_PLUGIN) throw GuardedAutoSourceUnsupported()
             if (fileFence != null) {
                 check(route == fileFence.route)
                 AtomicSpeakCache.writeFenced(getSpeakFileAsMd5(fileName), whileCurrent = { action ->
@@ -1403,9 +1880,24 @@ class HttpReadAloudService : BaseReadAloudService(),
             } else {
                 AtomicSpeakCache.writeFenced(getSpeakFileAsMd5(fileName),
                     whileCurrent = { action -> publishAudio(request, route, ownerCurrent, null, action) }) { temp ->
-                    val input = getSpeakStream(httpTts, speakText, route, plan, request.offlinePolicy)
+                    val input = getSpeakStream(httpTts, speakText, route, plan, request)
                         ?: return@writeFenced false
-                    input.use { source -> temp.outputStream().use { output -> source.copyTo(output) } }
+                    input.use { source -> temp.outputStream().use { output ->
+                        if (request.offlinePolicy.mode == ReadAloudOfflinePolicy.Mode.AUTO) {
+                            val buffer = ByteArray(16 * 1024)
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                if (!ownerCurrent() || !guardedRequestCurrent(request))
+                                    throw OfflineReadAloudPolicyChangedException()
+                                val size = source.read(buffer)
+                                currentCoroutineContext().ensureActive()
+                                if (!ownerCurrent() || !guardedRequestCurrent(request))
+                                    throw OfflineReadAloudPolicyChangedException()
+                                if (size < 0) break
+                                if (size > 0) output.write(buffer, 0, size)
+                            }
+                        } else source.copyTo(output)
+                    } }
                     true
                 }
             }
@@ -1570,7 +2062,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         requireOnlineReadAloud(request.offlinePolicy)
         val primaryAvailability = SpeechRouteAvailability.evaluate(route)
         val primary = if (primaryAvailability.playable) {
-            runCatching { getSpeakStream(httpTts, speakText, route, request.ratePlan, request.offlinePolicy) }
+            runCatching { getSpeakStream(httpTts, speakText, route, request.ratePlan, request) }
         } else {
             Result.failure(NoStackTraceException(primaryAvailability.detail))
         }
@@ -1610,7 +2102,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                     }
                 } else {
                     val src = fallbackHttpTts ?: return@runCatching null
-                    getSpeakStream(src, speakText, fallbackRoute, fallbackPlan, request.offlinePolicy)
+                    getSpeakStream(src, speakText, fallbackRoute, fallbackPlan, request)
                 }
             }
             (result.exceptionOrNull() as? CancellationException)?.let { throw it }
@@ -1658,10 +2150,9 @@ class HttpReadAloudService : BaseReadAloudService(),
             ratePlan = ratePlan,
             offlinePolicy = request.offlinePolicy
         ).also { it.bindRoleCueReceiptForDisplay(roleReceiptForRequest(request)) }
-        return MediaItem.Builder()
-            .setUri(uri)
-            .setTag(tag)
-            .build()
+        val builder = MediaItem.Builder().setUri(uri).setTag(tag)
+        tag.guardedReceipt?.mediaId?.let { builder.setMediaId(it) }
+        return builder.build()
     }
 
     private fun createMediaSource(
@@ -1676,13 +2167,84 @@ class HttpReadAloudService : BaseReadAloudService(),
             .createMediaSource(mediaItemForRequest(request, uri, explicitTag = tag))
     }
 
+    private suspend fun openGuardedHttpBody(
+        httpTts: HttpTTS, text: String, route: SpeechRoute?, plan: CueRatePlan, request: SpeakAudioRequest
+    ): InputStream {
+        val lease = GuardedBodyCancellation()
+        val responseRef = AtomicReference<Response?>(null)
+        guardedBodies.add(lease)
+        fun checkOwner() {
+            try {
+                requireOnlineReadAloud(request.offlinePolicy)
+                if (lease.isRevoked() || !guardedRequestCurrent(request))
+                    throw OfflineReadAloudPolicyChangedException()
+            } catch (revoked: CancellationException) {
+                runCatching { lease.revoke() }
+                throw revoked
+            }
+        }
+        // Job cancellation must close the *Call*, not just the await(headers)
+        // continuation. The sibling watcher survives until the returned body
+        // stream is closed by the consuming synthesis coroutine.
+        val watcher = CoroutineScope(currentCoroutineContext()).launch(IO, start = CoroutineStart.UNDISPATCHED) {
+            try { awaitCancellation() } finally {
+                runCatching { lease.revoke() }
+                responseRef.getAndSet(null)?.let { runCatching { it.close() } }
+                guardedBodies.remove(lease)
+            }
+        }
+        try {
+            checkOwner()
+            val response = HttpTtsSingleRequestExecutor.executeSingle(
+                httpTts = httpTts, speakText = text, speakSpeed = plan.speechRate, route = route,
+                options = HttpTtsRequestOptions(readTimeoutMs = 300 * 1000L, allowWebSocket = false, dnsScope = DnsScope.MEDIA),
+                readAloudRequestGuard = ::checkOwner,
+                onGuardedCallCreated = { call ->
+                    lease.attach { call.cancel() }
+                    checkOwner()
+                }
+            )
+            responseRef.set(response)
+            currentCoroutineContext().ensureActive()
+            checkOwner()
+            return object : FilterInputStream(response.body.byteStream()) {
+                override fun read(): Int { checkOwner(); return super.read().also { checkOwner() } }
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    checkOwner()
+                    return super.read(buffer, offset, length).also { checkOwner() }
+                }
+                override fun close() {
+                    try { responseRef.getAndSet(null)?.close() }
+                    finally { watcher.cancel(); guardedBodies.remove(lease) }
+                }
+            }
+        } catch (failure: Throwable) {
+            runCatching { lease.revoke() }
+            watcher.cancel()
+            responseRef.getAndSet(null)?.let { runCatching { it.close() } }
+            guardedBodies.remove(lease)
+            throw failure
+        }
+    }
+
     private suspend fun getSpeakStream(
         httpTts: HttpTTS,
         speakText: String,
         route: SpeechRoute?,
         plan: CueRatePlan,
-        policy: ReadAloudOfflinePolicy.Snapshot
+        request: SpeakAudioRequest
     ): InputStream? {
+        val policy = request.offlinePolicy
+        val guardedAuto = policy.mode == ReadAloudOfflinePolicy.Mode.AUTO
+        if (guardedAuto) {
+            requireOnlineReadAloud(policy)
+            if (!guardedRequestCurrent(request)) throw OfflineReadAloudPolicyChangedException()
+            val chapter = request.chapter ?: throw AutoCueUnconfirmed()
+            val start = request.logicalChapterPosition ?: throw AutoCueUnconfirmed()
+            if (!autoMayHaveDispatched.claim(chapter.chapter.bookUrl, chapter.chapter.url,
+                    chapter.chapter.index, start, request.text.length)) throw AutoCueUnconfirmed()
+        }
+        if (guardedAuto) return openGuardedHttpBody(httpTts, speakText, route, plan, request)
         val suppressRouteError = suppressRouteTtsError(route)
         var downloadErrorNo = 0
         while (true) {
@@ -1699,7 +2261,10 @@ class HttpReadAloudService : BaseReadAloudService(),
                         dnsScope = DnsScope.MEDIA
                     ),
                     readAloudRequestGuard = if (policy.mode == ReadAloudOfflinePolicy.Mode.NORMAL) null
-                    else { { requireOnlineReadAloud(policy) } }
+                    else { {
+                        requireOnlineReadAloud(policy)
+                        if (!guardedRequestCurrent(request)) throw OfflineReadAloudPolicyChangedException()
+                    } }
                 )
                 try {
                     currentCoroutineContext().ensureActive()
@@ -1707,6 +2272,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                     return response.body.byteStream()
                 } catch (t: Throwable) { response.close(); throw t }
             } catch (e: Exception) {
+                if (guardedAuto) throw e
                 when (e) {
                     is CancellationException, is HttpTtsGuardUnsupportedException -> throw e
                     is ScriptException, is WrappedException -> {
@@ -1872,7 +2438,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                     }
                     else -> {
                         val src = fallbackHttpTts ?: return@runCatching null
-                        getSpeakStream(src, speakText, fallbackRoute, fallbackPlan, request.offlinePolicy)
+                        getSpeakStream(src, speakText, fallbackRoute, fallbackPlan, request)
                     }
                 }
             }
@@ -1946,8 +2512,10 @@ class HttpReadAloudService : BaseReadAloudService(),
     ): Boolean {
         return runCatching {
             requireRequestPolicy(request, route)
-            AtomicSpeakCache.writeFenced(getSpeakFileAsMd5(fileName),
-                whileCurrent = { action -> publishAudio(request, route, ownerCurrent, null, action) }) { file ->
+            val guardedSystem = request.offlinePolicy.mode != ReadAloudOfflinePolicy.Mode.NORMAL
+            val target = getSpeakFileAsMd5(fileName)
+            val publish: (() -> Boolean) -> Boolean = { action -> publishAudio(request, route, ownerCurrent, null, action) }
+            val producer: suspend (File) -> Boolean = produce@{ file ->
             val engine = resolveSystemTtsEngine(route.engineValue)
             val initResult = CompletableDeferred<Int>()
             val tts = withContext(NonCancellable + Main) {
@@ -1962,40 +2530,82 @@ class HttpReadAloudService : BaseReadAloudService(),
                 }
             }
             try {
-                if (withTimeout(20_000L) { initResult.await() } != TextToSpeech.SUCCESS) {
-                    return@writeFenced false
+                if (withTimeout(if (guardedSystem) 8_000L else 20_000L) { initResult.await() } != TextToSpeech.SUCCESS) {
+                    return@produce false
                 }
                 requireRequestPolicy(request, route)
-                if (request.offlinePolicy.localOnly) {
-                    val selected = request.localCandidate ?: throw NoLocalVoiceException()
-                    if (engine.isNullOrBlank() || !ReadAloudOfflineVoiceEvidence.selectVerifiedSystemVoice(tts,
-                        selected.identity.voiceId, selected.localeTag.orEmpty())) throw NoLocalVoiceException()
-                }
+                val selectedVoiceName: String?
+                val selectedVoiceLocale: String?
+                if (guardedSystem) {
+                    if (request.offlinePolicy.localOnly) {
+                        val selected = request.localCandidate ?: throw NoLocalVoiceException()
+                        selectedVoiceName = selected.identity.voiceId
+                        selectedVoiceLocale = selected.localeTag
+                    } else {
+                        if (engine.isNullOrBlank() || !offlineSystemRouteAllowed(route))
+                            throw GuardedAutoSourceUnsupported()
+                        val voice = tts.voices.orEmpty().filter { it.name == route.toneID }.singleOrNull()
+                            ?: throw GuardedAutoSourceUnsupported()
+                        selectedVoiceName = voice.name
+                        selectedVoiceLocale = voice.locale.toLanguageTag()
+                    }
+                    if (engine.isNullOrBlank() || selectedVoiceName.isNullOrBlank() ||
+                        !ReadAloudOfflineVoiceEvidence.selectVerifiedSystemVoice(tts,
+                            selectedVoiceName, selectedVoiceLocale.orEmpty())) {
+                        if (request.offlinePolicy.localOnly) throw NoLocalVoiceException()
+                        else throw GuardedAutoSourceUnsupported()
+                    }
+                } else { selectedVoiceName = null; selectedVoiceLocale = null }
                 plan.systemRate?.let { tts.setSpeechRate(it) }
-                val utteranceId = "mixed_tts_$fileName"
+                val utteranceId = if (guardedSystem)
+                    "mixed_local_${UUID.randomUUID()}" else "mixed_tts_$fileName"
+                val expectedUtteranceId = utteranceId
                 val done = CompletableDeferred<Boolean>()
-                tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                val listenerResult = tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) = Unit
 
                     override fun onDone(utteranceId: String?) {
-                        done.complete(true)
+                        if (!guardedSystem || utteranceId == expectedUtteranceId) done.complete(true)
                     }
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
-                        done.complete(false)
+                        if (!guardedSystem || utteranceId == expectedUtteranceId) done.complete(false)
                     }
 
                     override fun onError(utteranceId: String?, errorCode: Int) {
-                        done.complete(false)
+                        if (!guardedSystem || utteranceId == expectedUtteranceId) done.complete(false)
+                    }
+
+                    override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                        if (guardedSystem && utteranceId == expectedUtteranceId) done.complete(false)
                     }
                 })
+                if (guardedSystem && listenerResult != TextToSpeech.SUCCESS) return@produce false
                 val params = Bundle()
+                requireRequestPolicy(request, route)
+                if (guardedSystem) {
+                    // Read back exact voice immediately before admission; no Binder call
+                    // for voice discovery under the policy publication lock.
+                    val voice = tts.voice
+                    if (!ownerCurrent() || voice == null || voice.name != selectedVoiceName ||
+                        voice.locale.toLanguageTag() != selectedVoiceLocale || voice.isNetworkConnectionRequired ||
+                        TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED in voice.features.orEmpty()) {
+                        if (request.offlinePolicy.localOnly) throw NoLocalVoiceException()
+                        else throw GuardedAutoSourceUnsupported()
+                    }
+                }
                 val result = withCurrentOfflinePolicy(request.offlinePolicy) {
+                    if (guardedSystem && !ownerCurrent()) throw OfflineReadAloudPolicyChangedException()
                     tts.synthesizeToFile(speakText, params, file, utteranceId)
                 }
-                if (result == TextToSpeech.ERROR) return@writeFenced false
-                withTimeout(120_000L) { done.await() } && file.exists() && file.length() > 0L
+                if (if (guardedSystem) result != TextToSpeech.SUCCESS else result == TextToSpeech.ERROR) return@produce false
+                val timeout = if (guardedSystem) (10_000L + 100L * speakText.length).coerceIn(12_000L, 40_000L) else 120_000L
+                val completed = withTimeout(timeout) { done.await() }
+                completed && if (guardedSystem) {
+                    requireRequestPolicy(request, route)
+                    ownerCurrent() && VerifiedLocalPcmWav.valid(file)
+                } else file.exists() && file.length() > 0L
             } finally {
                 withContext(NonCancellable + Main) {
                     tts.stop()
@@ -2003,8 +2613,15 @@ class HttpReadAloudService : BaseReadAloudService(),
                 }
             }
             }
+            if (guardedSystem) VerifiedLocalPcmWav.writeFenced(target, publish, producer)
+            else AtomicSpeakCache.writeFenced(target, publish, producer)
         }.onFailure {
-            if (it is CancellationException || it is NoLocalVoiceException) throw it
+            if (it is TimeoutCancellationException && request.offlinePolicy.mode == ReadAloudOfflinePolicy.Mode.AUTO &&
+                !request.offlinePolicy.localOnly) {
+                currentCoroutineContext().ensureActive()
+                throw AutoCueUnconfirmed()
+            }
+            if (it is CancellationException || it is NoLocalVoiceException || it is GuardedAutoSourceUnsupported) throw it
             currentCoroutineContext().ensureActive()
             if (request.offlinePolicy.localOnly) throw NoLocalVoiceException()
             AppLog.put("系统 TTS 合成失败，使用静音占位\n${it.localizedMessage ?: it.javaClass.simpleName}", it)
@@ -2026,7 +2643,8 @@ class HttpReadAloudService : BaseReadAloudService(),
         routeHttpTts: HttpTTS?,
         plan: CueRatePlan,
         fence: FilePluginPlaybackFence? = null,
-        localVoiceRevision: String? = null
+        localVoiceRevision: String? = null,
+        guardedAuto: Boolean = false
     ): String {
         val routeKey = route?.takeIf { it.isConfigured }?.toJson().orEmpty()
         val engineKey = when (route?.engineType) {
@@ -2038,7 +2656,8 @@ class HttpReadAloudService : BaseReadAloudService(),
                 ?: ReadAloud.ttsEngine.orEmpty()
         }
         val effectiveRateKey = plan.cacheToken
-        val actualEngineKey = localVoiceRevision?.let { "$engineKey|localVoice=$it" } ?: engineKey
+        val actualEngineKey = localVoiceRevision?.let { "$engineKey|localPcmV1=$it" }
+            ?: if (guardedAuto) "$engineKey|guardedAutoV1" else engineKey
         return readAloudSpeakFileKey(textChapter.readAloudTitle(), actualEngineKey, routeKey, effectiveRateKey, content)
     }
 
@@ -2076,6 +2695,9 @@ class HttpReadAloudService : BaseReadAloudService(),
 
     private fun hasCurrentCachedRequest(request: SpeakAudioRequest): Boolean {
         if (!SpeechRouteAvailability.isPlayable(request.route) || !requestPolicyCurrent(request)) return false
+        if (request.offlinePolicy.mode != ReadAloudOfflinePolicy.Mode.NORMAL &&
+            request.route?.engineType == SpeechRoute.ENGINE_SYSTEM && request.speakText.isNotEmpty())
+            return VerifiedLocalPcmWav.valid(getSpeakFileAsMd5(request.fileName))
         return if (request.fileFence == null) hasSpeakFile(request.fileName)
         else try {
             request.fileFence.whileCurrent { hasSpeakFile(request.fileName) }
@@ -2111,6 +2733,8 @@ class HttpReadAloudService : BaseReadAloudService(),
 
 
     override fun pauseReadAloud(abandonFocus: Boolean) {
+        if (retainedPolicyCue != null) { retainedPolicyCue = null; pageChanged = true }
+        delayedRetry?.cancel()
         super.pauseReadAloud(abandonFocus)
         kotlin.runCatching {
             playIndexJob?.cancel()
@@ -2121,32 +2745,53 @@ class HttpReadAloudService : BaseReadAloudService(),
     internal override fun onOfflinePolicyChanged(snapshot: ReadAloudOfflinePolicy.Snapshot) {
         if (handledOfflineEpoch === snapshot.epoch || !isCurrentOfflinePolicy(snapshot)) return
         handledOfflineEpoch = snapshot.epoch
+        revokeGuardedBodies()
         if (contentList.isEmpty()) { super.onOfflinePolicyChanged(snapshot); return }
         val currentTag = mediaCueTag(exoPlayer.currentMediaItem)
-        val canFinishAdmittedFile = currentTag != null && exoPlayer.isPlaying && !AppConfig.streamReadAloudAudio
+        val owner = currentTag?.guardedOwner
+        val canFinish = currentTag != null && owner != null && currentTag.materialized &&
+            currentTag.guardedReceipt?.mayFinishMaterialized() == true && exoPlayer.isPlaying &&
+            owner.sameCue(currentReadAloudSessionId, textChapter, currentTag.cueIndex,
+                contentList.getOrNull(currentTag.cueIndex))
         clearAudioPrefetchState()
         downloadTask?.cancel()
         TtsPluginManager.cancelScope(TtsPluginManager.SCOPE_READ_ALOUD)
-        if (canFinishAdmittedFile) {
+        delayedRetry?.cancel()
+        if (currentTag?.guardedReceipt?.hasCompleted() == true) {
+            val next = ReadAloudQueueEpoch.nextUnfinishedCue(currentTag.cueIndex, contentList.size)
+            if (next != null) {
+                playStop()
+                syncToCueIndex(next)
+                paragraphStartPos = 0
+                if (!pause) play() else pageChanged = true
+            }
+            return
+        }
+        if (canFinish) {
             retainedPolicyCue = currentTag
-            refreshFutureRateQueue()
-            if (snapshot.localOnly) postExoPlaybackPhase("离线朗读：已切换后续音频至本地音色")
+            if (snapshot.mode == ReadAloudOfflinePolicy.Mode.NORMAL) {
+                // Do not append a NORMAL streaming queue behind a retained
+                // guarded item; its completion is the sole next-cue authority.
+                synchronized(queueEpoch) { queueEpoch.next() }
+                guardedPending.clear()
+                guardedPlanCapture = null
+                guardedQueueGeneration = null
+                guardedInitialCue = null
+            } else refreshFutureRateQueue()
+            postExoPlaybackPhase(if (snapshot.localOnly) "离线朗读：当前已完成音频继续，后续使用本地音色" else "")
             return
         }
         retainedPolicyCue = null
-        // Do not keep an unfinished remote stream alive after loss. Preserve the current cue
-        // and its estimated spoken text offset rather than restarting the chapter.
-        if (exoPlayer.isPlaying) {
-            syncToMediaItemCue()
-            val duration = exoPlayer.duration
-            val length = contentList.getOrNull(nowSpeak)?.length ?: 0
-            if (duration > 0 && length > 0) {
-                val remaining = (length - paragraphStartPos).coerceAtLeast(0)
-                paragraphStartPos = (paragraphStartPos + (remaining * exoPlayer.currentPosition / duration).toInt()).coerceIn(0, length)
-            }
+        // A stream or not-yet-admitted/decoded item has no trustworthy completion
+        // receipt. Never infer a spoken character offset from audio duration.
+        val unconfirmed = currentTag?.cueIndex?.takeIf { it in contentList.indices } ?: nowSpeak
+        if (snapshot.localOnly && !pause && (currentTag == null || owner != null && currentTag.guardedReceipt?.wasStarted() != true)) {
+            playStop()
+            if (unconfirmed in contentList.indices) syncToCueIndex(unconfirmed)
+            play()
+            return
         }
-        playStop()
-        if (!pause) play() else pageChanged = true
+        pauseGuardedAtCue(unconfirmed, "朗读策略已切换：当前片段未确认完成，已暂停，点击继续从该片段朗读")
     }
 
     private fun pauseUnsupportedAutoSource(error: HttpTtsGuardUnsupportedException) {
@@ -2164,12 +2809,13 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     override fun resumeReadAloud() {
-        val resumePolicy = currentOfflinePolicy(atSafeBoundary = true, notifyChange = false)
+        val resumePolicy = currentOfflinePolicy()
         if (mediaCueTag(exoPlayer.currentMediaItem)?.offlinePolicy?.epoch?.let { it !== resumePolicy.epoch } == true) pageChanged = true
         if (resumeBlockedReadAloudIfNeeded()) return
         super.resumeReadAloud()
         kotlin.runCatching {
-            if (pageChanged || mediaCueTag(exoPlayer.currentMediaItem)?.fileFence?.isCurrent() == false) {
+            if (pageChanged || blockedGuardedCue != null ||
+                mediaCueTag(exoPlayer.currentMediaItem)?.fileFence?.isCurrent() == false) {
                 play()
             } else {
                 exoPlayer.play()
@@ -2191,6 +2837,9 @@ class HttpReadAloudService : BaseReadAloudService(),
             ?: 0
         playIndexJob = lifecycleScope.launch {
             upTtsProgress(readAloudNumber + cueStartOffset + 1)
+            // Guarded continuation only has exact cue-completion evidence;
+            // no persisted approximate character offsets from audio duration.
+            if (mediaCueTag(exoPlayer.currentMediaItem)?.guardedOwner != null) return@launch
             if (exoPlayer.duration <= 0) {
                 return@launch
             }
@@ -2231,8 +2880,126 @@ class HttpReadAloudService : BaseReadAloudService(),
         refreshFutureRateQueue()
     }
 
+    private fun completeGuardedCue(tag: MediaCueTag) {
+        playErrorNo = 0
+        if (tag.guardedOwner == null) return
+        if (!guardedTagCurrent(tag, allowFinish = true) || tag.guardedReceipt?.completeOnce() != true) return
+        val next = ReadAloudQueueEpoch.nextUnfinishedCue(tag.cueIndex, contentList.size)
+        val before = currentOfflinePolicy()
+        val boundary = currentOfflinePolicy(atSafeBoundary = true, notifyChange = false)
+        if (next != null && (before.epoch !== boundary.epoch ||
+            tag.offlinePolicy?.epoch !== boundary.epoch && retainedPolicyCue !== tag ||
+            guardedQueueGeneration != queueEpoch.current())) {
+            // Completed old cue is the only authority to advance/rebuild.
+            handledOfflineEpoch = boundary.epoch
+            playStop()
+            syncToCueIndex(next)
+            paragraphStartPos = 0
+            if (!pause) play() else pageChanged = true
+            return
+        }
+        retainedPolicyCue = null
+        if (next != null) {
+            waitingForCue = next
+            resumeWaitingCue(queueEpoch.current())
+            if (waitingForCue != null) postExoPlaybackPhase("等待下一段音频")
+        } else {
+            waitingForCue = null
+            updateNextPos()
+        }
+    }
+
+    private fun exactGuardedEventTag(event: AnalyticsListener.EventTime): MediaCueTag? {
+        if (replacingGuardedMedia || blockedGuardedCue != null) return null
+        val liveItem = exoPlayer.currentMediaItem ?: return null
+        val liveTag = mediaCueTag(liveItem) ?: return null
+        val receipt = liveTag.guardedReceipt ?: return null
+        val eventPeriodId = event.mediaPeriodId ?: return null
+        val eventCurrentPeriodId = event.currentMediaPeriodId ?: return null
+        val timeline = event.timeline
+        val liveTimeline = exoPlayer.currentTimeline
+        val liveIndex = exoPlayer.currentMediaItemIndex
+        if (event.windowIndex !in 0 until timeline.windowCount ||
+            liveIndex !in 0 until liveTimeline.windowCount ||
+            event.currentWindowIndex != liveIndex) return null
+        val uid = eventPeriodId.periodUid
+        if (uid != eventCurrentPeriodId.periodUid) return null
+        val eventPeriodIndex = timeline.getIndexOfPeriod(uid)
+        val actualPeriodIndex = liveTimeline.getIndexOfPeriod(uid)
+        val eventCurrentPeriodIndex = event.currentTimeline.getIndexOfPeriod(uid)
+        if (eventPeriodIndex == C.INDEX_UNSET || actualPeriodIndex == C.INDEX_UNSET ||
+            eventCurrentPeriodIndex == C.INDEX_UNSET) return null
+        if (timeline.getPeriod(eventPeriodIndex, Timeline.Period()).windowIndex != event.windowIndex ||
+            liveTimeline.getPeriod(actualPeriodIndex, Timeline.Period()).windowIndex != liveIndex ||
+            event.currentTimeline.getPeriod(eventCurrentPeriodIndex, Timeline.Period()).windowIndex != liveIndex) return null
+        val eventItem = timeline.getWindow(event.windowIndex, Timeline.Window()).mediaItem
+        val eventCurrentItem = event.currentTimeline.getWindow(liveIndex, Timeline.Window()).mediaItem
+        val actualItem = liveTimeline.getWindow(liveIndex, Timeline.Window()).mediaItem
+        if (!receipt.ownsEvent(eventItem.mediaId, uid, actualItem.mediaId, eventCurrentPeriodId.periodUid) ||
+            liveItem.mediaId != receipt.mediaId || eventCurrentItem.mediaId != receipt.mediaId ||
+            mediaCueTag(exoPlayer.currentMediaItem) !== liveTag || !guardedTagCurrent(liveTag, allowFinish = true)) return null
+        return liveTag
+    }
+
+    private fun pauseUnconfirmedGuardedTerminal(tag: MediaCueTag, error: PlaybackException? = null) {
+        val receipt = tag.guardedReceipt ?: return
+        val generation = queueEpoch.current()
+        fun stillUnconfirmed(): Boolean {
+            if (replacingGuardedMedia || blockedGuardedCue != null || pause ||
+                !queueEpoch.isCurrent(generation)) return false
+            val live = exoPlayer.currentMediaItem ?: return false
+            val actualTerminal = !exoPlayer.isPlaying && if (error != null)
+                exoPlayer.playerError === error else exoPlayer.playbackState == Player.STATE_ENDED
+            val timeline = exoPlayer.currentTimeline
+            val liveIndex = exoPlayer.currentMediaItemIndex
+            val liveTimelineMatches = timeline.isEmpty ||
+                (liveIndex in 0 until timeline.windowCount &&
+                    timeline.getWindow(liveIndex, Timeline.Window()).mediaItem.mediaId == receipt.mediaId)
+            val sameOwner = mediaCueTag(live) === tag && liveTimelineMatches &&
+                guardedTagCurrent(tag, allowFinish = true)
+            return receipt.mayPauseUnconfirmed(live.mediaId, actualTerminal, sameOwner)
+        }
+        if (!stillUnconfirmed()) return
+        lifecycleScope.launch(Main) {
+            // Allow the exact Analytics callback in this player event batch to
+            // confirm completion or handle an owned error first. Missing period
+            // metadata may only cause a visible, conservative pause: no fallback,
+            // provider retry, skipped cue, or blamed voice.
+            yield()
+            if (stillUnconfirmed()) pauseGuardedAtCue(tag.cueIndex,
+                "朗读片段的完成状态未能确认，已暂停；请手动选择继续或使用本地音源")
+        }
+    }
+
+    private val guardedAnalytics = object : AnalyticsListener {
+        override fun onIsPlayingChanged(eventTime: AnalyticsListener.EventTime, isPlaying: Boolean) {
+            if (isPlaying != exoPlayer.isPlaying) return
+            val tag = exactGuardedEventTag(eventTime) ?: return
+            if (isPlaying && (pause || exoPlayer.playbackState != Player.STATE_READY ||
+                    tag.guardedReceipt?.markStarted() != true)) return
+            handlePlayingState(isPlaying)
+        }
+
+        override fun onPlaybackStateChanged(eventTime: AnalyticsListener.EventTime, state: Int) {
+            if (state != Player.STATE_ENDED || state != exoPlayer.playbackState) return
+            val tag = exactGuardedEventTag(eventTime) ?: return
+            completeGuardedCue(tag)
+        }
+
+        override fun onPlayerError(eventTime: AnalyticsListener.EventTime, error: PlaybackException) {
+            if (exoPlayer.playerError !== error) return
+            val tag = exactGuardedEventTag(eventTime) ?: run {
+                AppLog.putDebug("Guarded TTS ignored unowned player error; no cue retry")
+                return
+            }
+            handleGuardedPlayerError(tag)
+        }
+    }
+
     override fun onPlaybackStateChanged(playbackState: Int) {
         super.onPlaybackStateChanged(playbackState)
+        if (replacingGuardedMedia || blockedGuardedCue != null ||
+            playbackState != exoPlayer.playbackState) return
         when (playbackState) {
             Player.STATE_IDLE -> {
                 // 空闲
@@ -2255,6 +3022,13 @@ class HttpReadAloudService : BaseReadAloudService(),
             Player.STATE_ENDED -> {
                 // 结束
                 playErrorNo = 0
+                val tag = mediaCueTag(exoPlayer.currentMediaItem)
+                // Guarded completion requires exact event-time media/period ownership.
+                // The AnalyticsListener, not this identity-less Player callback, admits it.
+                if (tag?.guardedOwner != null) {
+                    pauseUnconfirmedGuardedTerminal(tag)
+                    return
+                }
                 val currentCue = mediaItemCueIndex(exoPlayer.currentMediaItem)
                 val more = ReadAloudQueueEpoch.nextUnfinishedCue(currentCue, contentList.size)
                 if (more != null) {
@@ -2273,6 +3047,7 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+        if (replacingGuardedMedia || blockedGuardedCue != null) return
         when (reason) {
             Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED -> {
                 if (!timeline.isEmpty && exoPlayer.playbackState == Player.STATE_IDLE) {
@@ -2285,8 +3060,15 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+        if (replacingGuardedMedia || blockedGuardedCue != null) return
+        val live = exoPlayer.currentMediaItem
+        if (mediaItem == null || live == null || mediaItem != live ||
+            mediaCueTag(mediaItem) !== mediaCueTag(live)) return
         if (!admitFileCue(mediaItem)) return
-        if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) currentOfflinePolicy(atSafeBoundary = true)
+        // Guarded modes have a single materialized item. Only authenticated
+        // STATE_ENDED above is a natural recovery boundary, not a seek or add.
+        if (mediaCueTag(mediaItem)?.guardedOwner == null &&
+            reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) currentOfflinePolicy(atSafeBoundary = true)
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) return
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
             playErrorNo = 0
@@ -2300,7 +3082,24 @@ class HttpReadAloudService : BaseReadAloudService(),
         upPlayPos()
     }
 
+    private fun handleGuardedPlayerError(tag: MediaCueTag) {
+        val localRequest = tag.guardedRequest
+        if (tag.guardedReceipt?.wasStarted() == false && localRequest != null &&
+            scheduleLateNarrator(localRequest)) return
+        val reason = if (currentOfflinePolicy().localOnly) NoLocalVoiceException().message.orEmpty()
+            else AutoCueUnconfirmed().message.orEmpty()
+        pauseGuardedAtCue(tag.cueIndex, reason)
+    }
+
     override fun onPlayerError(error: PlaybackException) {
+        if (exoPlayer.playerError !== error || replacingGuardedMedia || blockedGuardedCue != null) return
+        val currentTag = mediaCueTag(exoPlayer.currentMediaItem)
+        if (currentTag?.guardedOwner != null) {
+            pauseUnconfirmedGuardedTerminal(currentTag, error)
+            return // only exact analytics ownership may attribute an error to a voice
+        }
+        if (currentOfflinePolicy().mode != ReadAloudOfflinePolicy.Mode.NORMAL)
+            return // no live guarded item to identify conservatively
         super.onPlayerError(error)
         generateSequence<Throwable>(error) { it.cause }.filterIsInstance<HttpTtsGuardUnsupportedException>()
             .firstOrNull()?.let { pauseUnsupportedAutoSource(it); return }
@@ -2332,6 +3131,17 @@ class HttpReadAloudService : BaseReadAloudService(),
     private fun admitFileCue(mediaItem: MediaItem?): Boolean {
         val tag = mediaCueTag(mediaItem)
         val policy = tag?.offlinePolicy
+        if (tag?.guardedOwner != null && !guardedTagCurrent(tag, allowFinish = true)) {
+            if (mediaCueTag(exoPlayer.currentMediaItem) === tag && blockedGuardedCue == null) {
+                val latest = currentOfflinePolicy()
+                if (tag.offlinePolicy?.epoch !== latest.epoch && handledOfflineEpoch !== latest.epoch) {
+                    onOfflinePolicyChanged(latest)
+                    return guardedTagCurrent(tag, allowFinish = true) && mediaCueTag(exoPlayer.currentMediaItem) === tag
+                }
+                pauseGuardedAtCue(tag.cueIndex, "朗读片段已失效，已暂停")
+            }
+            return false
+        }
         if (policy != null && !isCurrentOfflinePolicy(policy) && tag !== retainedPolicyCue) {
             onOfflinePolicyChanged(currentOfflinePolicy())
             return false
@@ -2349,17 +3159,26 @@ class HttpReadAloudService : BaseReadAloudService(),
         pauseReadAloud()
     }
 
-    override fun onIsPlayingChanged(isPlaying: Boolean) {
-        if (isPlaying && !admitFileCue(exoPlayer.currentMediaItem)) return
+    private fun handlePlayingState(isPlaying: Boolean) {
         super.onIsPlayingChanged(isPlaying)
         postExoPlaybackPhase()
-        if (isPlaying) {
-            upPlayPos()
-        }
+        if (isPlaying) upPlayPos()
+    }
+
+    override fun onIsPlayingChanged(isPlaying: Boolean) {
+        if (replacingGuardedMedia || blockedGuardedCue != null || isPlaying != exoPlayer.isPlaying) return
+        if (mediaCueTag(exoPlayer.currentMediaItem)?.guardedOwner != null ||
+            currentOfflinePolicy().mode != ReadAloudOfflinePolicy.Mode.NORMAL) return
+        if (isPlaying && !admitFileCue(exoPlayer.currentMediaItem)) return
+        handlePlayingState(isPlaying)
     }
 
     private fun retryCurrentCue() {
-        synchronized(queueEpoch) { queueEpoch.next() }
+        val retryEpoch = synchronized(queueEpoch) { queueEpoch.next() }
+        val retrySession = currentReadAloudSessionId
+        val retryChapter = textChapter
+        val retryCue = nowSpeak
+        val retryPolicy = currentOfflinePolicy()
         clearAudioPrefetchState()
         waitingForCue = null
         TtsPluginManager.cancelScope(TtsPluginManager.SCOPE_READ_ALOUD)
@@ -2367,12 +3186,16 @@ class HttpReadAloudService : BaseReadAloudService(),
         downloadTask?.cancel()
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
-        lifecycleScope.launch {
+        delayedRetry?.cancel()
+        delayedRetry = lifecycleScope.launch {
             delay((playErrorNo * 700L).coerceAtMost(3500L))
-            if (pause || nowSpeak !in contentList.indices) return@launch
+            if (pause || nowSpeak != retryCue || nowSpeak !in contentList.indices ||
+                !queueEpoch.isCurrent(retryEpoch) || currentReadAloudSessionId != retrySession ||
+                textChapter !== retryChapter || !isCurrentOfflinePolicy(retryPolicy) ||
+                retryPolicy.mode != ReadAloudOfflinePolicy.Mode.NORMAL) return@launch
             syncReadAloudPositionToCue()
             upTtsProgress(readAloudNumber + 1)
-            if (AppConfig.streamReadAloudAudio) {
+            if (useStreamingAudio()) {
                 downloadAndPlayAudiosStream()
             } else {
                 downloadAndPlayAudios()
@@ -2381,6 +3204,7 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     private fun postExoPlaybackPhase(message: String = "") {
+        if (replacingGuardedMedia || blockedGuardedCue != null) return
         val actualPlaying = exoPlayer.isPlaying
         val buffering = waitingForCue != null || exoPlayer.playbackState == Player.STATE_BUFFERING ||
                 (!pause && exoPlayer.playbackState == Player.STATE_READY && !actualPlaying)
@@ -2408,7 +3232,7 @@ class HttpReadAloudService : BaseReadAloudService(),
     }
 
     private fun deleteCurrentSpeakFile() {
-        if (AppConfig.streamReadAloudAudio) {
+        if (useStreamingAudio()) {
             return
         }
         val mediaItem = exoPlayer.currentMediaItem ?: return

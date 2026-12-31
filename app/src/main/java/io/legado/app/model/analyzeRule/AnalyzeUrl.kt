@@ -53,10 +53,10 @@ import io.legado.app.utils.isJsonObject
 import io.legado.app.utils.isXml
 import io.legado.app.utils.stackTraceStr
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.CancellationException
 import io.legado.app.help.readaloud.speech.HttpTtsGuardUnsupportedException
-import java.io.IOException
+import io.legado.app.help.readaloud.speech.ReadAloudAutoWireAdmission
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
@@ -109,7 +109,8 @@ class AnalyzeUrl(
     private val infoMap: MutableMap<String, String>? = null,
     private val webViewPoolScope: WebViewPool.Scope = WebViewPool.Scope.GLOBAL,
     private val dnsScope: DnsScope = source?.getNetworkDnsScope() ?: DnsScope.READING,
-    private val readAloudRequestGuard: (() -> Unit)? = null
+    private val readAloudRequestGuard: (() -> Unit)? = null,
+    onGuardedCallCreated: ((Call) -> Unit)? = null
 ) : JsExtensions {
     constructor(mUrl: String) : this(mUrl, null)
 
@@ -129,6 +130,9 @@ class AnalyzeUrl(
     private var method = RequestMethod.GET
     private var proxy: String? = null
     private var retry: Int = 0
+    private val readAloudWireAdmission = readAloudRequestGuard?.let {
+        ReadAloudAutoWireAdmission(onGuardedCallCreated, it)
+    }
     private var useWebView: Boolean = false
     private var webJs: String? = null
     private var bodyJs: String? = null
@@ -614,7 +618,9 @@ class AnalyzeUrl(
                 (useWebView || !url.startsWith("http://", true) && !url.startsWith("https://", true)))
                 throw HttpTtsGuardUnsupportedException()
             setCookie()
-            val response = getClient().newCallResponse(retry) {
+            val response = getClient().newCallResponse(
+                if (readAloudWireAdmission != null) 0 else retry
+            ) {
                 readAloudRequestGuard?.invoke()
                 addHeaders(headerMap)
                 when (method) {
@@ -679,12 +685,7 @@ class AnalyzeUrl(
                 // Cronet bypasses OkHttp network interceptors. Guarded AUTO routes
                 // use the existing OkHttp client only; NORMAL remains untouched.
                 withoutCronet()
-                fun checkWire() {
-                    try { readAloudRequestGuard.invoke() }
-                    catch (cancelled: CancellationException) { throw IOException("朗读网络策略已变化", cancelled) }
-                }
-                addInterceptor { chain -> checkWire(); chain.proceed(chain.request()) }
-                addNetworkInterceptor { chain -> checkWire(); chain.proceed(chain.request()) }
+                checkNotNull(readAloudWireAdmission).installOn(this)
             }
             build()
         }
