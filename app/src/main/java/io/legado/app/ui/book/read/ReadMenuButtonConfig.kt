@@ -65,14 +65,87 @@ object ReadMenuButtonConfig {
         return normalized(parsed)
     }
 
-    private fun normalized(parsed:ButtonLayout?):ButtonLayout {
+    internal fun normalized(parsed:ButtonLayout?):ButtonLayout {
         val layout = sanitize(parsed ?: defaultLayout())
         return when {
-            layout.isMisplacedAiDefault() -> defaultLayout()
-            parsed != null && layout.isLegacyDefaultBeforeBubble() -> defaultLayout()
-            parsed != null && layout.isDefaultWithBubbleInSecondRow() -> defaultLayout()
+            layout.isMisplacedAiDefault() -> defaultLayout().preserveOverrides(layout)
+            parsed != null && layout.isLegacyDefaultBeforeBubble() -> defaultLayout().preserveOverrides(layout)
+            parsed != null && layout.isDefaultWithBubbleInSecondRow() -> defaultLayout().preserveOverrides(layout)
             else -> layout
         }
+    }
+
+    /** Historical default migrations only change placement/add defaults, not
+     * a user's icon/title. The original JSON schema and backup rules stay intact. */
+    private fun ButtonLayout.preserveOverrides(prior: ButtonLayout): ButtonLayout {
+        val refs = (prior.firstRow + prior.secondRow).associateBy { it.type to it.id }
+        fun preserve(row: List<ButtonRef>) = row.map { refs[it.type to it.id] ?: it }
+        return ButtonLayout(preserve(firstRow), preserve(secondRow))
+    }
+
+    internal enum class IconCommit { COMMITTED, UNCHANGED, CONFLICT, FAILED, FAILED_ROLLBACK_UNCERTAIN }
+
+    /** Local icon edit CAS and durable write under the existing layout/restore
+     * writer lock. Invoke on IO. Never overwrite a concurrent other-row edit. */
+    internal fun commitIconReplacement(
+        context: Context, row: Int, expected: List<ButtonRef>, oldRef: ButtonRef, newRef: ButtonRef,
+    ): IconCommit = synchronized(writerLock) {
+        // Do not invoke getPrefString's malformed-type repair while holding
+        // this lock (restore may own that repair's configuration lock).
+        val prefs = context.defaultSharedPreferences
+        val raw = prefs.all[PreferKey.readMenuButtonLayout]
+        if (raw != null && raw !is String) return@synchronized IconCommit.CONFLICT
+        val parsed = (raw as? String)?.takeIf { it.isNotBlank() }?.let { value ->
+            runCatching { GSON.fromJson(value, ButtonLayout::class.java) }.getOrNull()
+                ?: return@synchronized IconCommit.CONFLICT
+        }
+        val latest = normalized(parsed)
+        val proposed = proposeIconReplacement(latest, row, expected, oldRef, newRef)
+            ?: return@synchronized IconCommit.CONFLICT
+        if (proposed == latest) return@synchronized IconCommit.UNCHANGED
+        val result = persistIconValue(raw as? String, GSON.toJson(proposed)) { value ->
+            // null means the key was absent; never roll it back to a
+            // normalized default, empty string, or reserialized old JSON.
+            val editor = prefs.edit()
+            if (value == null) editor.remove(PreferKey.readMenuButtonLayout)
+            else editor.putString(PreferKey.readMenuButtonLayout, value)
+            editor.commit()
+        }
+        if (result == IconCommit.FAILED_ROLLBACK_UNCERTAIN) {
+            android.util.Log.e("LegadoReaderMenuIcons",
+                "Icon layout commit and prior-value rollback could not be confirmed on disk")
+        }
+        result
+    }
+
+    /** SharedPreferences updates its in-memory map BEFORE a failed disk
+     * commit returns false. Correct that exact value under the same writer
+     * lock before letting a later load or another local writer proceed.
+     * A second false/exception leaves durable storage uncertain, not success. */
+    internal fun persistIconValue(
+        prior: String?, proposed: String, write: (String?) -> Boolean,
+    ): IconCommit {
+        fun attempt(value: String?): Boolean = try {
+            write(value)
+        } catch (_: Exception) {
+            false
+        }
+        if (attempt(proposed)) return IconCommit.COMMITTED
+        return if (attempt(prior)) IconCommit.FAILED else IconCommit.FAILED_ROLLBACK_UNCERTAIN
+    }
+
+    /** Same-row optimistic check, reusable by the deterministic policy tests. */
+    internal fun proposeIconReplacement(
+        latest: ButtonLayout, row: Int, expected: List<ButtonRef>, oldRef: ButtonRef, newRef: ButtonRef,
+    ): ButtonLayout? {
+        if (row !in 0..1 || oldRef.type != newRef.type || oldRef.id != newRef.id ||
+            oldRef.titleOverride != newRef.titleOverride) return null
+        val current = if (row == 0) latest.firstRow else latest.secondRow
+        if (current != expected) return null
+        val index = current.indexOf(oldRef)
+        if (index < 0 || current.lastIndexOf(oldRef) != index) return null
+        val next = current.toMutableList().apply { set(index, newRef) }
+        return normalized(if (row == 0) latest.copy(firstRow = next) else latest.copy(secondRow = next))
     }
 
     private val writerLock=Any()

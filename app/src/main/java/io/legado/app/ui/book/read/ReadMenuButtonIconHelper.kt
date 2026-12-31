@@ -1,161 +1,156 @@
 package io.legado.app.ui.book.read
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.drawable.BitmapDrawable
-import android.graphics.drawable.Drawable
-import android.net.Uri
-import android.util.LruCache
 import androidx.annotation.DrawableRes
-import androidx.core.content.ContextCompat
-import io.legado.app.help.config.AppConfig
-import io.legado.app.utils.SvgUtils
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.Dp
+import io.legado.app.ui.widget.compose.menuicon.MenuIcon
+import io.legado.app.ui.widget.compose.menuicon.MenuIconAssetStore
+import io.legado.app.ui.widget.compose.menuicon.MenuIconColors
+import io.legado.app.ui.widget.compose.menuicon.MenuIconLocalAsset
+import io.legado.app.ui.widget.compose.menuicon.MenuIconScale
+import io.legado.app.ui.widget.compose.menuicon.MenuIconView
+import io.legado.app.ui.widget.compose.menuicon.validateMenuIconFile
 import io.legado.app.utils.externalFiles
-import io.legado.app.utils.normalizeFileName
-import splitties.init.appCtx
 import java.io.File
-import java.io.FileOutputStream
-import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
+/** The reader uses the single menu icon loader, including native editor previews.
+ * No drawable, bitmap cache or synchronous decoding remains in this adapter. */
 object ReadMenuButtonIconHelper {
-
-    fun drawable(
-        context: Context,
-        ref: ReadMenuButtonConfig.ButtonRef,
-        @DrawableRes fallbackRes: Int,
-        customButtonIconPath: String? = null,
-        targetSize: Int = 96
-    ): Drawable? {
-        val path = readerMenuIconPath(ref, customButtonIconPath, AppConfig.isNightTheme)
-        return loadDrawable(context, path, targetSize)
-            ?: ContextCompat.getDrawable(context, fallbackRes)
+    internal suspend fun assetStore(context: Context): MenuIconAssetStore = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        assetStore(app, File(app.externalFiles, "readMenuIcons"))
     }
 
-    fun saveIcon(context: Context, uri: Uri, oldPath: String? = null, targetSize: Int = 96): String {
-        val dir = iconDir(context).apply { mkdirs() }
-        val extension = uri.lastPathSegment
-            ?.substringAfterLast('.', "")
-            ?.lowercase(Locale.ROOT)
-            ?.takeIf { it.length in 2..5 }
-            ?: "png"
-        val name = "icon_${System.currentTimeMillis()}.$extension".normalizeFileName()
-        val target = File(dir, name)
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(target).use { output -> input.copyTo(output) }
-        } ?: throw IllegalArgumentException("Icon file read failed")
-        if (loadDrawable(context, target.absolutePath, targetSize) == null) {
-            target.delete()
-            throw IllegalArgumentException("Icon parse failed")
-        }
-        clearIcon(oldPath)
-        return target.absolutePath
-    }
+    private fun assetStore(app: Context, directory: File): MenuIconAssetStore =
+        MenuIconAssetStore(directory, app.contentResolver,
+            validateContent = { file, mime, revision -> validateMenuIconFile(app, file, mime, revision) })
 
-    fun clearIcon(path: String?) {
-        if (path.isNullOrBlank()) return
-        runCatching {
-            val file = File(path)
-            val iconDir = iconDir(appCtx).canonicalFile
-            val target = file.canonicalFile
-            if (target.parentFile == iconDir && target.exists() && target.isFile) {
-                target.delete()
-            }
-        }
-    }
-
-    // No work until an actual visible Compose icon asks for a file.
-    // The cache owns only bounded bitmap references; evictions must NOT recycle
-    // images that an active Compose painter may still have in its display list.
-    private data class ComposeIconKey(val path:String,val modified:Long,val bytes:Long,val target:Int,val revision:Long)
-    private val composeDecodeSlots=Semaphore(2)
-    private val composeCache=object:LruCache<ComposeIconKey,Bitmap>(2*1024*1024) {
-        override fun sizeOf(key:ComposeIconKey,value:Bitmap)=value.allocationByteCount
-    }
-    private const val MAX_SVG_ICON_INPUT=16L*1024*1024
-
-    /** Only the ordinary Compose reader requests this. Native editor callers
-     * retain their existing drawable behavior and file semantics. The worker
-     * checks file identity after decode, cancels publication on slot disposal
-     * and caps output dimensions; never performs file work on the UI thread. */
-    internal suspend fun composeBitmap(path:String,targetSize:Int=96,revision:Long=0L):Bitmap? =
+    /** Only a canonical, content-verified app-managed address can be retained
+     * between visible mounts. Legacy mutable paths never get a warm receipt.
+     * An externally altered managed hash address is invalid, not a new asset. */
+    internal suspend fun resolve(context: Context, request: ReaderMenuIconRequest): ReaderMenuAssetResolution? =
         withContext(Dispatchers.IO) {
-            composeDecodeSlots.withPermit {
-                currentCoroutineContext().ensureActive()
-                if(path.isBlank()||targetSize !in 1..512)return@withPermit null
-                val file=runCatching{File(path).canonicalFile}.getOrNull()?:return@withPermit null
-                if(!file.isFile)return@withPermit null
-                val key=ComposeIconKey(file.path,file.lastModified(),file.length(),targetSize,revision)
-                if(key.bytes<=0L)return@withPermit null
-                composeCache.get(key)?.let{
-                    if(file.isFile&&file.lastModified()==key.modified&&file.length()==key.bytes)return@withPermit it
-                }
-                val bitmap=try {
-                    if(file.extension.equals("svg",ignoreCase=true)) {
-                        if(key.bytes<=MAX_SVG_ICON_INPUT)SvgUtils.createBitmap(file.absolutePath,targetSize,targetSize) else null
-                    } else {
-                        val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
-                        BitmapFactory.decodeFile(file.absolutePath,bounds)
-                        val sample=readerMenuIconSample(bounds.outWidth,bounds.outHeight,targetSize)
-                        val raster=sample?.let{
-                            BitmapFactory.decodeFile(file.absolutePath,BitmapFactory.Options().apply{
-                                inSampleSize=it
-                                inPreferredConfig=Bitmap.Config.ARGB_8888
-                            })
-                        }
-                        raster?:if(key.bytes<=MAX_SVG_ICON_INPUT)SvgUtils.createBitmap(file.absolutePath,targetSize,targetSize) else null
-                    }
-                } catch(_:Exception){null} ?: return@withPermit null
-                currentCoroutineContext().ensureActive()
-                if(!file.isFile||file.lastModified()!=key.modified||file.length()!=key.bytes||
-                    bitmap.width<=0||bitmap.height<=0||maxOf(bitmap.width,bitmap.height)>2*targetSize)
-                    return@withPermit null
-                composeCache.put(key,bitmap)
-                bitmap
+            val app = context.applicationContext
+            val directory = File(app.externalFiles, "readMenuIcons").canonicalFile
+            val receipt = assetStore(app, directory).snapshot(request.path) ?: return@withContext null
+            val asset = MenuIconLocalAsset(receipt.path, receipt.revision)
+            val managedHash = readerMenuManagedHash(directory.path, receipt.path)
+            if (managedHash != null && !asset.revision.startsWith("sha256:$managedHash:")) {
+                return@withContext null
             }
+            ReaderMenuAssetResolution(asset, managedHash != null && request.path == receipt.path)
         }
+}
 
-    private fun loadDrawable(context: Context, path: String?, targetSize: Int): Drawable? {
-        if (path.isNullOrBlank()) return null
-        val file = File(path)
-        if (!file.exists()) return null
-        val bitmap = if (file.extension.equals("svg", ignoreCase = true)) {
-            SvgUtils.createBitmap(file.absolutePath, targetSize, targetSize)
-        } else {
-            decodeBitmapFile(file, targetSize)
-                ?: SvgUtils.createBitmap(file.absolutePath, targetSize, targetSize)
-        } ?: return null
-        return BitmapDrawable(context.resources, bitmap)
+internal data class ReaderMenuAssetResolution(val asset: MenuIconLocalAsset, val verifiedManaged: Boolean)
+
+/** No stat/canonicalization here; both inputs have already been canonicalized
+ * on IO by resolve. The digest from the content-addressed filename must match
+ * the actual bounded hash receipt before it can be retained. */
+internal fun readerMenuManagedHash(canonicalDirectory: String, canonicalPath: String): String? {
+    val file = File(canonicalPath)
+    if (file.parent != canonicalDirectory) return null
+    return MANAGED_READER_ICON_NAME.matchEntire(file.name)?.groupValues?.get(1)
+}
+
+private val MANAGED_READER_ICON_NAME =
+    Regex("menu-icon-([0-9a-f]{64})\\.(png|jpg|webp|gif|bmp|svg)")
+
+/** Reader-route-owned receipts only; no bitmap/drawable/file object or IO.
+ * Called on main by the route and active composition. Known config/reset/detach
+ * advances the generation and clears previous addresses before any new draw.
+ * Managed addresses are immutable by the app store; external edits are found
+ * on each actual active revalidation. Legacy mutable paths cannot reuse. */
+internal class ReaderMenuIconReceiptOwner {
+    private var generation = 0L
+    private val receipts = LinkedHashMap<ReaderMenuIconRequest, MenuIconLocalAsset>()
+
+    fun reset(nextGeneration: Long) {
+        generation = nextGeneration
+        receipts.clear()
     }
 
-    private fun iconDir(context: Context): File {
-        return File(context.externalFiles, "readMenuIcons")
-    }
+    fun isCurrent(request: ReaderMenuIconRequest) = request.generation == generation
 
-    private fun decodeBitmapFile(file: File, targetSize: Int): Bitmap? {
-        val options = BitmapFactory.Options().apply {
-            inJustDecodeBounds = true
+    fun receipt(request: ReaderMenuIconRequest): MenuIconLocalAsset? =
+        if (isCurrent(request)) receipts[request] else null
+
+    fun update(request: ReaderMenuIconRequest, resolved: ReaderMenuAssetResolution?) {
+        if (!isCurrent(request)) return
+        if (resolved?.verifiedManaged != true || resolved.asset.path != request.path) {
+            receipts.remove(request)
+            return
         }
-        BitmapFactory.decodeFile(file.absolutePath, options)
-        if (options.outWidth <= 0 || options.outHeight <= 0) return null
-        val target = targetSize.coerceAtLeast(1)
-        var sampleSize = 1
-        var halfWidth = options.outWidth / 2
-        var halfHeight = options.outHeight / 2
-        while (halfWidth / sampleSize >= target && halfHeight / sampleSize >= target) {
-            sampleSize *= 2
-        }
-        return BitmapFactory.decodeFile(
-            file.absolutePath,
-            BitmapFactory.Options().apply {
-                inSampleSize = sampleSize.coerceAtLeast(1)
+        receipts[request] = resolved.asset
+        while (receipts.size > 32) receipts.remove(receipts.keys.first())
+    }
+}
+
+private data class ResolvedReaderMenuIcon(
+    val request: ReaderMenuIconRequest,
+    val asset: MenuIconLocalAsset,
+)
+
+/** Fixed slot dimensions, no local IO/effect on inactive prime or builtin.
+ * Each actual mount/editor generation resolves a full bounded content digest
+ * asynchronously. A replaced request cannot draw a previous receipt, including
+ * between a state update and the next execution of produceState. */
+@Composable
+internal fun ReaderMenuIconContent(
+    ref: ReadMenuButtonConfig.ButtonRef,
+    @DrawableRes fallbackRes: Int,
+    customIconPath: String?,
+    customRevision: Long,
+    generation: Long,
+    isNightTheme: Boolean,
+    tint: Color,
+    width: Dp,
+    height: Dp,
+    scale: MenuIconScale,
+    modifier: Modifier = Modifier,
+    active: Boolean = true,
+    receiptOwner: ReaderMenuIconReceiptOwner? = null,
+) {
+    val fallback = MenuIcon.Painted(painterResource(readerMenuComposeFallbackRes(fallbackRes)))
+    val path = readerMenuIconPath(ref, customIconPath, isNightTheme)
+    val icon = if (path != null && active) {
+        val context = LocalContext.current.applicationContext
+        val request = ReaderMenuIconRequest(path, customRevision, generation)
+        val retained = receiptOwner?.receipt(request)?.let { ResolvedReaderMenuIcon(request, it) }
+        val resolved by produceState<ResolvedReaderMenuIcon?>(retained, request, receiptOwner) {
+            // Retain only the already-verified immutable address for this exact
+            // route generation and path. Mutable legacy file always starts null.
+            value = receiptOwner?.receipt(request)?.let { ResolvedReaderMenuIcon(request, it) }
+            val result = try {
+                ReadMenuButtonIconHelper.resolve(context, request)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Invalid/inaccessible files leave the existing builtin.
+                null
             }
-        )
-    }
+            currentCoroutineContext().ensureActive()
+            if (receiptOwner == null || receiptOwner.isCurrent(request)) {
+                receiptOwner?.update(request, result)
+                value = result?.let { ResolvedReaderMenuIcon(request, it.asset) }
+            } else value = null
+        }
+        resolved?.takeIf { it.request == request &&
+            (receiptOwner == null || receiptOwner.isCurrent(request)) }
+            ?.let { MenuIcon.Local(it.asset, fallback) } ?: fallback
+    } else fallback
+    MenuIconView(icon, modifier = modifier, colors = MenuIconColors(tint, tint),
+        widthDp = width, heightDp = height, scale = scale)
 }

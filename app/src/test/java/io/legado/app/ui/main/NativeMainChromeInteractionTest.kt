@@ -44,6 +44,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.Before
+import org.junit.After
+import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -55,6 +57,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
+import org.robolectric.shadows.ShadowChoreographer
 import java.io.File
 import java.time.Duration
 
@@ -64,9 +67,23 @@ import java.time.Duration
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class NativeMainChromeInteractionTest {
+    private var priorFramePaused: Boolean? = null
+    private var priorFrameDelay: Duration? = null
+
     @Before fun requireRealNativeResources() {
         assumeTrue("Native QA requires -PnativeQaResources=true",
             System.getProperty("native.qa.resources.enabled") == "true")
+        // PAUSED Looper alone does not pause the Choreographer frame clock.
+        // Use an explicitly stepped native vsync, restoring the fixture afterward.
+        priorFramePaused = ShadowChoreographer.isPaused()
+        priorFrameDelay = ShadowChoreographer.getFrameDelay()
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+    }
+
+    @After fun restoreFrameClock() {
+        priorFrameDelay?.let { ShadowChoreographer.setFrameDelay(it) }
+        priorFramePaused?.let { ShadowChoreographer.setPaused(it) }
     }
     @Test fun miuixCompactNavigationDispatchesRealMenuIds() = verifyNavigation(UiDesignEngine.MIUIX, false, false)
     @Test fun miuixStandardNavigationDispatchesRealMenuIds() = verifyNavigation(UiDesignEngine.MIUIX, true, false)
@@ -92,6 +109,7 @@ class NativeMainChromeInteractionTest {
         var mounts=0
         var disposals=0
         var live=0
+        val frames = NativeFrames(root, host, 360, 160)
         try {
             UiDesignPreferences.write(activity,originalDesign.copy(engine=UiDesignEngine.MIUIX))
             host.setContent {
@@ -110,14 +128,11 @@ class NativeMainChromeInteractionTest {
                     }
                 }
             }
-            fun settle() {
-                repeat(8) {
-                    Snapshot.sendApplyNotifications()
-                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
-                    root.measure(View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY),
-                        View.MeasureSpec.makeMeasureSpec(160, View.MeasureSpec.EXACTLY))
-                    root.layout(0,0,360,160)
-                }
+            fun settle(engine: UiDesignEngine) {
+                frames.await("theme serial=${tick.intValue}, engine=$engine", minimumFrames = 8,
+                    ready = { live == 1 && mounts - disposals == live &&
+                        committedTick == tick.intValue && committedEngine == engine },
+                    detail = { "latest=${tick.intValue}, committed=$committedTick, engine=$committedEngine, mounts=$mounts, disposals=$disposals, live=$live" })
             }
             fun checkCommitted(engine:UiDesignEngine) {
                 assertEquals("One active mounted subtree",1,live)
@@ -125,22 +140,23 @@ class NativeMainChromeInteractionTest {
                 assertEquals("Actually supplied engine",engine,committedEngine)
                 assertEquals(mounts-disposals,live)
             }
-            settle()
+            settle(UiDesignEngine.MIUIX)
             checkCommitted(UiDesignEngine.MIUIX)
             for(engine in listOf(UiDesignEngine.MIUIX,UiDesignEngine.MATERIAL_EXPRESSIVE,UiDesignEngine.MIUIX)) {
                 UiDesignPreferences.write(activity,originalDesign.copy(engine=engine))
-                settle()
+                settle(engine)
                 checkCommitted(engine)
                 val stableMounts=mounts
                 repeat(24) {
                     tick.intValue++
-                    settle()
+                    settle(engine)
                     checkCommitted(engine)
                     assertEquals("Ordinary content changes must not remount theme subtree",stableMounts,mounts)
                 }
             }
             println("native theme stress updates=72 mounts=$mounts disposals=$disposals live=$live")
         } finally {
+            frames.close()
             host.disposeComposition()
             owner.pause().stop().destroy()
             prefs.edit().also { editor ->
@@ -210,6 +226,7 @@ class NativeMainChromeInteractionTest {
         root.addView(bar, FrameLayout.LayoutParams(width, height))
         activity.setContentView(root)
         var actualRoles: List<ComposeColor>? = null
+        var committedSelection: Int? = null
         bar.setContent {
             // Same real preference-derived theme as MainNativeChrome. This
             // computes a safety policy, not proof of hardware framebuffer pixels.
@@ -224,19 +241,37 @@ class NativeMainChromeInteractionTest {
                 val inactive = if (miuix) ink.copy(alpha = .70f) else MaterialTheme.colorScheme.onSurfaceVariant
                 SideEffect { actualRoles = listOf(surface,active,ink,inactive) }
             }
-            MainNativeChrome(MainChromeSnapshot(tabs, selected.value, standard, animate = false),
+            val selectedInput = selected.value
+            MainNativeChrome(MainChromeSnapshot(tabs, selectedInput, standard, animate = false),
                 onClick = { clicked += it; selected.value = it }, onLongClick = { longPressed += it })
+            SideEffect { committedSelection = selectedInput }
         }
+        val frames = NativeFrames(root, bar, width, height)
         try {
-            fun settle() {
-                repeat(12) {
-                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
-                    root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-                        View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
-                    root.layout(0, 0, width, height)
-                }
+            // A route callback is not yet proof the native composition committed
+            // the input or updated its selected accessibility semantics.
+            fun settle(index: Int, minimumFrames: Int = 1) {
+                frames.await("route selectedId=${ids[index]}", minimumFrames = minimumFrames,
+                    ready = {
+                        val compose = findComposeRoot(bar)
+                        actualRoles != null && committedSelection == ids[index] && compose != null &&
+                            tabs.withIndex().all { (i, tab) ->
+                                val matches = tabNodes(compose, tab.title)
+                                matches.size == 1 &&
+                                    matches.single().config.getOrNull(SemanticsProperties.Selected) == (i == index)
+                            }
+                    },
+                    detail = {
+                        val compose = findComposeRoot(bar)
+                        "state=${selected.value}, committed=$committedSelection, clicked=$clicked, " +
+                            "actual tabs=" + tabs.associate { tab ->
+                                tab.title to compose?.let { tabNodes(it, tab.title).map { node ->
+                                    node.config.getOrNull(SemanticsProperties.Selected)
+                                } }
+                            }
+                    })
             }
-            settle()
+            settle(0)
             val (surface,active,ink,inactive)=checkNotNull(actualRoles)
             val tint=checkNotNull(safeBackdropTint(surface,listOf(active,ink),.35f,listOf(active,inactive))) {
                 "Actual theme foreground roles must admit a contrast-safe selected material"
@@ -293,22 +328,22 @@ class NativeMainChromeInteractionTest {
                     .getOrNull(SemanticsActions.OnLongClick)?.action
                 assertNotNull("Discovery must have the native long-click action", longAction)
                 assertTrue(longAction!!.invoke())
-                settle()
+                settle(0, minimumFrames = 12)
                 assertEquals(listOf(ids[1]), longPressed)
                 assertTrue(clicked.isEmpty())
                 assertSelected(0)
                 tapTab(1)
-                settle()
+                settle(1)
                 assertEquals(listOf(ids[1]), clicked)
                 assertEquals(ids[1], selected.value)
                 assertSelected(1)
                 // Disabled RSS tab must not dispatch. Then choose final My tab.
                 assertTrue("RSS must expose disabled semantics", SemanticsProperties.Disabled in findTabNode(composeRoot, tabs[2].title).config)
                 tapTab(2)
-                settle()
+                settle(1, minimumFrames = 12)
                 assertEquals(listOf(ids[1]), clicked)
                 tapTab(ids.lastIndex)
-                settle()
+                settle(ids.lastIndex)
                 assertEquals(listOf(ids[1], ids.last()), clicked)
                 assertEquals(ids.last(), selected.value)
                 val after = render(root, width, height, night)
@@ -322,6 +357,7 @@ class NativeMainChromeInteractionTest {
                 } finally { after.recycle() }
             } finally { before.recycle() }
         } finally {
+            frames.close()
             bar.disposeComposition()
         }
         } finally {
@@ -352,15 +388,54 @@ class NativeMainChromeInteractionTest {
         return null
     }
 
-    private fun findTabNode(root: ViewRootForTest, title: String): SemanticsNode {
-        val nodes = root.semanticsOwner.getAllSemanticsNodes(true)
-        val matches = nodes.filter { node ->
+    private fun tabNodes(root: ViewRootForTest, title: String): List<SemanticsNode> =
+        root.semanticsOwner.getAllSemanticsNodes(true).filter { node ->
             node.config.getOrNull(SemanticsProperties.Selected) != null &&
                 (node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == title } == true ||
                     node.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(title) == true)
         }
+
+    private fun findTabNode(root: ViewRootForTest, title: String): SemanticsNode {
+        val matches = tabNodes(root, title)
+        val nodes = root.semanticsOwner.getAllSemanticsNodes(true)
         assertEquals("Expected exactly one real tab semantics node for $title; all candidates: ${nodes.filter { it.config.getOrNull(SemanticsProperties.Selected) != null }.map { it.config.toString() }}", 1, matches.size)
         return matches.single()
+    }
+
+    /** Step actual Robolectric Android/Compose work, not a synthetic state update.
+     * The deadline is a finite number of native frames; failing to commit remains
+     * a failure with the actual selected/serial/tree and frame-clock diagnostics. */
+    private class NativeFrames(
+        private val root: FrameLayout, private val host: ComposeView,
+        private val width: Int, private val height: Int
+    ) {
+        private val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        private val canvas = Canvas(bitmap)
+
+        fun await(
+            what: String, minimumFrames: Int = 1,
+            ready: () -> Boolean, detail: () -> String
+        ) {
+            repeat(120) { frame ->
+                Snapshot.sendApplyNotifications()
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                host.forceLayout()
+                root.forceLayout()
+                root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                root.layout(0, 0, width, height)
+                if (root.isAttachedToWindow) {
+                    bitmap.eraseColor(Color.TRANSPARENT)
+                    root.draw(canvas)
+                }
+                if (frame + 1 >= minimumFrames && ready()) return
+            }
+            fail("Native frame deadline exhausted waiting for $what; ${detail()}; " +
+                "uptime=${SystemClock.uptimeMillis()}, nextVsync=${ShadowChoreographer.getNextVsyncTime()}, " +
+                "attached=${host.isAttachedToWindow}, composition=${host.hasComposition}")
+        }
+
+        fun close() { bitmap.recycle() }
     }
 
     private fun saveFrame(bitmap: Bitmap, name: String) {

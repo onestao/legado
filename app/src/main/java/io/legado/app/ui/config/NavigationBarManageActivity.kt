@@ -8,11 +8,13 @@ import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
-import android.widget.ImageView
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,7 +27,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import io.legado.app.ui.main.HomeMenuIconView
+import io.legado.app.ui.main.homeMenuIconSpec
+import io.legado.app.ui.main.rememberHomeMenuHostVisible
+import io.legado.app.ui.widget.compose.menuicon.MenuIconLocalAsset
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.ComposeView
 import io.legado.app.ui.widget.compose.setLegadoContent
@@ -75,6 +86,8 @@ import io.legado.app.utils.observeEvent
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -99,6 +112,9 @@ class NavigationBarManageActivity : BaseActivity<ActivityThemeManageBinding>(), 
     private var summaryTextState by mutableStateOf("")
     private var isNightMode by mutableStateOf(false)
     private var bottomNavItemsState by mutableStateOf(MainBottomNavConfig.items())
+    private var editorIconAssets by mutableStateOf<Map<String, MenuIconLocalAsset>>(emptyMap())
+    private var editorIconLoadGeneration=0L
+    private var editorIconLoadJob: Job?=null
     private var editingEntry: NavigationBarIconConfig.Entry? = null
     private var editingDialog: LinearLayout? = null
     private var pendingConfig: NavigationBarIconConfig.Config? = null
@@ -114,8 +130,12 @@ class NavigationBarManageActivity : BaseActivity<ActivityThemeManageBinding>(), 
     private val dateFormat by lazy { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
 
     private val selectIcon = registerForActivityResult(HandleFileContract()) { result ->
-        val request = pendingIconRequest?.takeIf { it.code == result.requestCode } ?: return@registerForActivityResult
+        val request = pendingIconRequest?.takeIf {
+            matchesNavigationIconPickerResult(it.nonce,result.value,result.uri!=null)
+        } ?: return@registerForActivityResult
+        pendingIconRequest=null
         val uri = result.uri ?: return@registerForActivityResult
+        if(editingEntry !== request.entry) return@registerForActivityResult
         lifecycleScope.launch {
             kotlin.runCatching {
                 withContext(Dispatchers.IO) {
@@ -124,8 +144,7 @@ class NavigationBarManageActivity : BaseActivity<ActivityThemeManageBinding>(), 
                             this@NavigationBarManageActivity,
                             uri,
                             request.entry,
-                            request.item.key,
-                            resources.getDimensionPixelSize(R.dimen.main_sidebar_search_icon_size)
+                            request.item.key
                         )
                     } else {
                         NavigationBarIconConfig.saveIconToPackage(
@@ -133,19 +152,21 @@ class NavigationBarManageActivity : BaseActivity<ActivityThemeManageBinding>(), 
                             uri,
                             request.entry,
                             request.item.key,
-                            request.selected,
-                            resources.getDimensionPixelSize(R.dimen.main_bottom_nav_icon_size)
+                            request.selected
                         )
                     }
                 }
             }.onSuccess {
-                editingEntry = it
-                pendingConfig = it.config.copy(icons = it.config.icons.toMutableMap())
-                notifyAppliedIfNeeded(it)
-                refreshEditDialog()
+                notifyCommittedIconIfActive(it)
+                if(editingEntry === request.entry) {
+                    editingEntry = it
+                    pendingConfig = it.config.copy(icons = it.config.icons.toMutableMap())
+                    refreshEditDialog()
+                }
                 loadPackages()
                 toastOnUi(R.string.success)
             }.onFailure {
+                if(it is CancellationException)throw it
                 toastOnUi(it.localizedMessage ?: getString(R.string.navigation_icon_decode_failed))
             }
         }
@@ -472,6 +493,8 @@ class NavigationBarManageActivity : BaseActivity<ActivityThemeManageBinding>(), 
             return
         }
         editingEntry = base
+        editorIconAssets=emptyMap()
+        refreshEditorIconAssets()
         pendingConfig = editingEntry!!.config.copy(icons = editingEntry!!.config.icons.toMutableMap())
         val root = buildEditView()
         editingDialog = root
@@ -481,6 +504,17 @@ class NavigationBarManageActivity : BaseActivity<ActivityThemeManageBinding>(), 
                 saveEditingPackage()
             }
             cancelButton()
+        }.setOnDismissListener {
+            if(editingDialog===root) {
+                editorIconLoadGeneration++
+                editorIconLoadJob?.cancel()
+                // Retain the abandoned launch until its own result drains;
+                // a late cancellation must not clear a newer picker.
+                editingDialog=null
+                editingEntry=null
+                pendingConfig=null
+                editorIconAssets=emptyMap()
+            }
         }
     }
 
@@ -633,6 +667,7 @@ class NavigationBarManageActivity : BaseActivity<ActivityThemeManageBinding>(), 
     }
 
     private fun refreshEditDialog() {
+        refreshEditorIconAssets()
         val root = editingDialog ?: return
         root.removeAllViews()
         buildEditView().let { rebuilt ->
@@ -784,77 +819,76 @@ class NavigationBarManageActivity : BaseActivity<ActivityThemeManageBinding>(), 
         }
     }
 
-    private fun singlePreviewButton(entry: NavigationBarIconConfig.Entry, item: NavigationBarIconConfig.NavItem): ImageView {
-        return ImageView(this).apply {
-            contentDescription = getString(item.titleRes)
-            setPadding(8.dp, 8.dp, 8.dp, 8.dp)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setImageDrawable(NavigationBarIconConfig.previewSingleDrawable(this@NavigationBarManageActivity, entry, item))
-            background = UiCorner.actionSelector(
-                context.themeMutedColorOrDefault(),
-                context.themeCardColorOrDefault(),
-                UiCorner.actionRadius(context)
-            )
-            layoutParams = LinearLayout.LayoutParams(44.dp, 44.dp).apply { marginStart = 8.dp }
-            setOnClickListener {
-                selector(
-                    contentDescription,
-                    listOf(getString(R.string.select_image), getString(R.string.delete))
-                ) { _, index ->
-                    if (index == 0) {
-                        val code = requestSingleIconBase + NavigationBarIconConfig.extraItems.indexOf(item)
-                        pendingIconRequest = IconRequest(code, entry, item, selected = false, single = true)
-                        selectIcon.launch {
-                            mode = HandleFileContract.FILE
-                            requestCode = code
-                            title = getString(R.string.navigation_icon_select_file)
-                            allowExtensions = arrayOf("ico", "svg", "png", "jpg", "jpeg")
-                        }
-                    } else {
-                        editingEntry = NavigationBarIconConfig.clearSingleIcon(entry, item.key)
-                        pendingConfig = editingEntry!!.config.copy(icons = editingEntry!!.config.icons.toMutableMap())
-                        notifyAppliedIfNeeded(editingEntry!!)
-                        refreshEditDialog()
-                        loadPackages()
-                    }
-                }
-            }
+    private fun refreshEditorIconAssets() {
+        val entry=editingEntry ?: return
+        val generation=++editorIconLoadGeneration
+        editorIconLoadJob?.cancel()
+        editorIconAssets=emptyMap()
+        editorIconLoadJob=lifecycleScope.launch {
+            val assets=try { NavigationBarIconConfig.snapshotMenuIcons(this@NavigationBarManageActivity,entry) }
+                catch(cancelled: CancellationException) { throw cancelled }
+                catch(_: Exception) { emptyMap() }
+            if(editorIconLoadGeneration==generation && editingEntry===entry) editorIconAssets=assets
         }
     }
 
-    private fun previewButton(entry: NavigationBarIconConfig.Entry, item: NavigationBarIconConfig.NavItem, selected: Boolean): ImageView {
-        return ImageView(this).apply {
-            contentDescription = getString(if (selected) R.string.navigation_icon_selected else R.string.navigation_icon_normal)
-            setPadding(8.dp, 8.dp, 8.dp, 8.dp)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setImageDrawable(NavigationBarIconConfig.previewDrawable(this@NavigationBarManageActivity, entry, item, selected))
-            background = UiCorner.actionSelector(
-                context.themeMutedColorOrDefault(),
-                context.themeCardColorOrDefault(),
-                UiCorner.actionRadius(context)
-            )
-            layoutParams = LinearLayout.LayoutParams(44.dp, 44.dp).apply { marginStart = 8.dp }
-            setOnClickListener {
-                selector(
-                    contentDescription,
-                    listOf(getString(R.string.select_image), getString(R.string.delete))
-                ) { _, index ->
-                    if (index == 0) {
-                        val code = NavigationBarIconConfig.items.indexOf(item) * 2 + if (selected) 1 else 0
-                        pendingIconRequest = IconRequest(code, entry, item, selected)
+    private fun singlePreviewButton(entry: NavigationBarIconConfig.Entry, item: NavigationBarIconConfig.NavItem): ComposeView =
+        iconPreviewButton(entry,item,selected=false,single=true)
+
+    private fun previewButton(entry: NavigationBarIconConfig.Entry, item: NavigationBarIconConfig.NavItem, selected: Boolean): ComposeView =
+        iconPreviewButton(entry,item,selected,single=false)
+
+    private fun iconPreviewButton(entry: NavigationBarIconConfig.Entry,item: NavigationBarIconConfig.NavItem,
+        selected: Boolean,single: Boolean): ComposeView {
+        val label=getString(if(single) item.titleRes else if(selected) R.string.navigation_icon_selected else R.string.navigation_icon_normal)
+        fun chooseIcon() {
+            if(editingEntry!==entry) return
+            selector(label,listOf(getString(R.string.select_image),getString(R.string.delete))) { _, index ->
+                if(editingEntry!==entry) return@selector
+                if(index==0) {
+                    if(pendingIconRequest!=null) return@selector
+                    val code=if(single) requestSingleIconBase+NavigationBarIconConfig.extraItems.indexOf(item)
+                        else NavigationBarIconConfig.items.indexOf(item)*2+if(selected)1 else 0
+                    val request=IconRequest(code,entry,item,selected,single)
+                    pendingIconRequest=request
+                    try {
                         selectIcon.launch {
-                            mode = HandleFileContract.FILE
-                            requestCode = code
-                            title = getString(R.string.navigation_icon_select_file)
-                            allowExtensions = arrayOf("ico", "svg", "png", "jpg", "jpeg")
+                            value=request.nonce
+                            mode=HandleFileContract.FILE
+                            requestCode=code
+                            title=getString(R.string.navigation_icon_select_file)
+                            allowExtensions=arrayOf("ico","svg","png","jpg","jpeg","gif","webp","bmp")
                         }
-                    } else {
-                        editingEntry = NavigationBarIconConfig.clearIcon(entry, item.key, selected)
-                        pendingConfig = editingEntry!!.config.copy(icons = editingEntry!!.config.icons.toMutableMap())
-                        notifyAppliedIfNeeded(editingEntry!!)
-                        refreshEditDialog()
-                        loadPackages()
+                    } catch(error:Exception) {
+                        if(pendingIconRequest===request)pendingIconRequest=null
+                        toastOnUi(error.localizedMessage ?: getString(R.string.navigation_icon_decode_failed))
                     }
+                } else lifecycleScope.launch {
+                    try {
+                        val updated=if(single) NavigationBarIconConfig.clearSingleIcon(this@NavigationBarManageActivity,entry,item.key)
+                            else NavigationBarIconConfig.clearIcon(this@NavigationBarManageActivity,entry,item.key,selected)
+                        notifyCommittedIconIfActive(updated)
+                        if(editingEntry===entry) {
+                            editingEntry=updated
+                            pendingConfig=updated.config.copy(icons=updated.config.icons.toMutableMap())
+                            refreshEditDialog()
+                        }
+                        loadPackages()
+                    } catch(cancelled: CancellationException) { throw cancelled }
+                    catch(error: Exception) { toastOnUi(error.localizedMessage ?: getString(R.string.navigation_icon_decode_failed)) }
+                }
+            }
+        }
+        return ComposeView(this).apply {
+            background=UiCorner.actionSelector(context.themeMutedColorOrDefault(),context.themeCardColorOrDefault(),UiCorner.actionRadius(context))
+            layoutParams=LinearLayout.LayoutParams(44.dp,44.dp).apply { marginStart=8.dp }
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+            setLegadoContent {
+                Box(Modifier.fillMaxSize().clickable(role=Role.Button,onClick=::chooseIcon)
+                    .semantics { contentDescription=label },contentAlignment=Alignment.Center) {
+                    HomeMenuIconView(homeMenuIconSpec(item.key,editorIconAssets),28f.dp,selected,
+                        tint=ComposeColor(this@NavigationBarManageActivity.primaryTextColor),
+                        active=rememberHomeMenuHostVisible(androidx.compose.ui.platform.LocalView.current))
                 }
             }
         }
@@ -862,12 +896,13 @@ class NavigationBarManageActivity : BaseActivity<ActivityThemeManageBinding>(), 
 
     private fun saveEditingPackage() {
         val config = pendingConfig ?: return
+        val entry=editingEntry ?: return
         normalizeStandardBottomConfig(config)
         val name = editingDialog?.findViewWithTag<EditText>("name")?.text?.toString()?.trim().orEmpty()
         lifecycleScope.launch {
             kotlin.runCatching {
                 withContext(Dispatchers.IO) {
-                    NavigationBarIconConfig.addOrUpdate(config.copy(name = name), editingEntry)
+                    NavigationBarIconConfig.addOrUpdate(config.copy(name = name), entry)
                 }
             }.onSuccess {
                 if (notifyAppliedIfNeeded(it)) {
@@ -1075,6 +1110,14 @@ class NavigationBarManageActivity : BaseActivity<ActivityThemeManageBinding>(), 
         }
     }
 
+    /** A durable icon commit belongs to the active package, not its dismissed
+     * dialog. Emit refresh only for the active owner; never reapply this
+     * possibly superseded Entry. Home resolves the latest exact IO receipt. */
+    private fun notifyCommittedIconIfActive(entry:NavigationBarIconConfig.Entry) {
+        if(NavigationBarIconConfig.isActiveCommittedIconOwner(entry))
+            postEvent(EventBus.NAVIGATION_BAR_CHANGED,entry.config.isNightMode)
+    }
+
     private fun notifyAppliedIfNeeded(entry: NavigationBarIconConfig.Entry): Boolean {
         if (entry.dirName == NavigationBarIconConfig.activeDirName(entry.config.isNightMode)) {
             NavigationBarIconConfig.apply(entry)
@@ -1149,7 +1192,8 @@ class NavigationBarManageActivity : BaseActivity<ActivityThemeManageBinding>(), 
         val entry: NavigationBarIconConfig.Entry,
         val item: NavigationBarIconConfig.NavItem,
         val selected: Boolean,
-        val single: Boolean = false
+        val single: Boolean = false,
+        val nonce:String=java.util.UUID.randomUUID().toString()
     )
 
     private companion object {
@@ -1296,3 +1340,9 @@ private fun BottomNavItemsManageContent(
         }
     }
 }
+
+
+/** File picker contract's echoed nonce is authoritative; requestCode is mutable.
+ * A nonce-less cancellation can drain only the sole outstanding launch. */
+internal fun matchesNavigationIconPickerResult(expected:String,returned:String?,hasUri:Boolean):Boolean =
+    if(returned!=null) returned==expected else !hasUri

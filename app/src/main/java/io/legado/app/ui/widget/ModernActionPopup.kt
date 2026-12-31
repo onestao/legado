@@ -10,6 +10,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.PopupMenu
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.annotation.MenuRes
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -52,6 +54,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import io.legado.app.help.config.AppConfig
@@ -62,6 +65,13 @@ import io.legado.app.ui.widget.compose.rememberAppDialogStyle
 import io.legado.app.ui.widget.compose.toMiuixPalette
 import io.legado.app.utils.activity
 import io.legado.app.utils.dpToPx
+
+/** Strict Compose owner only; existing native popup dismissal is unchanged. */
+enum class StrictPopupCloseReason { Cancelled, Detached, Selected }
+
+internal fun shouldRestoreStrictPopupFocus(reason: StrictPopupCloseReason,
+    wasFocused: Boolean, currentOwner: Boolean, sameFocusedWindow: Boolean): Boolean =
+    reason == StrictPopupCloseReason.Cancelled && wasFocused && currentOwner && sameFocusedWindow
 
 object ModernActionPopup {
 
@@ -86,8 +96,12 @@ object ModernActionPopup {
         private val backCallback: OnBackPressedCallback?,
         private val anchor: View,
         private val anchorDetachListener: View.OnAttachStateChangeListener,
-        private val hostDetachListener: View.OnAttachStateChangeListener
+        private val hostDetachListener: View.OnAttachStateChangeListener,
+        private val snapDismiss: Boolean? = null,
+        private val onClosed: ((StrictPopupCloseReason) -> Unit)? = null,
+        private val strictActionOwner: (() -> Boolean)? = null,
     ) {
+        private val strictDispatch = strictActionOwner?.let { StrictPopupDispatch() }
         private var dismissed = false
         val isShowing: Boolean
             get() = !dismissed && overlay.parent != null
@@ -97,19 +111,59 @@ object ModernActionPopup {
         val hasAttachedOverlay: Boolean
             get() = overlay.parent === host
 
-        fun dismiss() {
-            if (dismissed) return
+        private fun retire() {
             dismissed = true
             visibleState.value = false
             backCallback?.remove()
             anchor.removeOnAttachStateChangeListener(anchorDetachListener)
             host.removeOnAttachStateChangeListener(hostDetachListener)
-            val delay = if (AppConfig.isEInkMode) 0L else 170L
-            overlay.postDelayed({
-                if (overlay.parent === host) {
-                    host.removeView(overlay)
+        }
+
+        fun dismiss() = dismiss(StrictPopupCloseReason.Cancelled)
+
+        internal fun dismissForDetach() = dismiss(StrictPopupCloseReason.Detached)
+
+        private fun dismiss(reason: StrictPopupCloseReason) {
+            if (dismissed || strictDispatch?.cancel() == false) return
+            retire()
+            val delay = if (snapDismiss ?: AppConfig.isEInkMode) 0L else 170L
+            val removeOverlay = Runnable {
+                if (overlay.parent === host) host.removeView(overlay)
+                onClosed?.invoke(reason)
+            }
+            // A Compose caller's close lease must complete even when its host
+            // already detached; legacy posted-removal semantics remain intact.
+            if (onClosed != null) {
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(removeOverlay, delay)
+            } else overlay.postDelayed(removeOverlay, delay)
+        }
+
+        /** One queued action for this exact strict owner. Back/detach can
+         * cancel until dispatch begins. The owner lease remains held through
+         * the callback, even though its overlay is already removed. */
+        internal fun dispatchStrict(action: Action) {
+            val dispatch = strictDispatch ?: return
+            val owner = strictActionOwner ?: return
+            if (dismissed || !action.enabled || action.persistent || !owner() || !dispatch.claim()) return
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                if (!owner() || !isShowing) {
+                    dismissForDetach()
+                    return@post
                 }
-            }, delay)
+                if (!dispatch.begin()) return@post
+                retire()
+                var reason = StrictPopupCloseReason.Detached
+                try {
+                    if (overlay.parent === host) host.removeView(overlay)
+                    if (owner()) {
+                        reason = StrictPopupCloseReason.Selected
+                        action.invoke()
+                    }
+                } finally {
+                    dispatch.finish()
+                    onClosed?.invoke(reason)
+                }
+            }
         }
     }
 
@@ -138,6 +192,61 @@ object ModernActionPopup {
             ?: anchor.activity?.window?.decorView as? ViewGroup
             ?: return previousPopup
         val snapshot = calculateAnchorSnapshot(anchor, host, actions, maxHeightRatio, bottomGapDp)
+        return showOnHost(anchor, host, snapshot, actions, previousPopup,
+            anchor.activity?.onBackPressedDispatcher, null, false, null)
+    }
+
+    /**
+     * A genuine Compose child has bounds, not a platform ImageButton. Anchor
+     * in the actual LocalView's window/root, including nested dialogs, with
+     * the real view-tree back owner (never the parent Activity decor guess).
+     */
+    fun show(
+        anchorHost: View,
+        anchorBoundsInWindow: IntRect,
+        actions: List<Action>,
+        previousPopup: Handle? = null,
+        maxHeightRatio: Float = 0.62f,
+        bottomGapDp: Int = 8,
+        onClosed: (StrictPopupCloseReason) -> Unit,
+        canDispatch: () -> Boolean,
+    ): Handle? {
+        // Strict reduced menus only contain one-shot rows. Keep the legacy
+        // persistent-menu implementations at their original owners.
+        if (actions.isEmpty() || actions.any { it.persistent } || !anchorHost.isAttachedToWindow) return null
+        val host = anchorHost.rootView as? ViewGroup ?: return null
+        if (!host.isAttachedToWindow || host.windowToken != anchorHost.windowToken) return null
+        val backOwner = anchorHost.findViewTreeOnBackPressedDispatcherOwner() ?: return null
+        val windowToken = anchorHost.windowToken ?: return null
+        val location = IntArray(2).also(host::getLocationInWindow)
+        val bounds = popupAnchorInHost(anchorBoundsInWindow, location[0], location[1],
+            host.width, host.height) ?: return null
+        val snapshot = calculateAnchorSnapshotFromCoords(bounds.left, bounds.top, bounds.right, bounds.bottom,
+            host, actions, maxHeightRatio, bottomGapDp)
+        return showOnHost(anchorHost, host, snapshot, actions, previousPopup,
+            backOwner.onBackPressedDispatcher,
+            snapMotion = true, strictComposeOwner = true, onClosed = onClosed,
+            strictActionOwner = {
+                anchorHost.isAttachedToWindow && host.isAttachedToWindow &&
+                    anchorHost.rootView === host && anchorHost.windowToken == windowToken &&
+                    host.windowToken == windowToken &&
+                    anchorHost.findViewTreeOnBackPressedDispatcherOwner() === backOwner &&
+                    canDispatch()
+            })
+    }
+
+    private fun showOnHost(
+        anchor: View,
+        host: ViewGroup,
+        snapshot: AnchorSnapshot,
+        actions: List<Action>,
+        previousPopup: Handle?,
+        backDispatcher: OnBackPressedDispatcher?,
+        snapMotion: Boolean?,
+        strictComposeOwner: Boolean,
+        onClosed: ((StrictPopupCloseReason) -> Unit)?,
+        strictActionOwner: (() -> Boolean)? = null,
+    ): Handle? {
         previousPopup?.dismiss()
         val visibleState = mutableStateOf(false)
         var handle: Handle? = null
@@ -158,39 +267,54 @@ object ModernActionPopup {
         val anchorDetachListener = object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) = Unit
             override fun onViewDetachedFromWindow(v: View) {
-                handle?.dismiss()
+                handle?.dismissForDetach()
             }
         }
         val hostDetachListener = object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) = Unit
             override fun onViewDetachedFromWindow(v: View) {
-                handle?.dismiss()
+                handle?.dismissForDetach()
             }
         }
         anchor.addOnAttachStateChangeListener(anchorDetachListener)
         host.addOnAttachStateChangeListener(hostDetachListener)
-        val backCallback = anchor.activity?.let { activity ->
+        val backCallback = backDispatcher?.let { dispatcher ->
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
                     handle?.dismiss()
                 }
-            }.also { activity.onBackPressedDispatcher.addCallback(it) }
+            }.also { dispatcher.addCallback(it) }
         }
-        handle = Handle(
+        val created = Handle(
             visibleState = visibleState,
             overlay = overlay,
             host = host,
             backCallback = backCallback,
             anchor = anchor,
             anchorDetachListener = anchorDetachListener,
-            hostDetachListener = hostDetachListener
+            hostDetachListener = hostDetachListener,
+            snapDismiss = snapMotion,
+            onClosed = onClosed,
+            strictActionOwner = strictActionOwner,
         )
+        handle = created
+        if (strictComposeOwner) {
+            overlay.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) = Unit
+                override fun onViewDetachedFromWindow(v: View) {
+                    // External host/overlay removal also retires the real lease.
+                    created.dismissForDetach()
+                }
+            })
+        }
         overlay.setLegadoContent {
             ModernActionPopupOverlay(
                 snapshot = snapshot,
                 actions = actions,
                 visible = visibleState.value,
-                onDismiss = handle::dismiss
+                onDismiss = created::dismiss,
+                snapMotion = snapMotion,
+                strictAction = if (strictComposeOwner) created::dispatchStrict else null
             )
         }
         host.addView(
@@ -202,9 +326,9 @@ object ModernActionPopup {
         )
         overlay.requestFocus()
         overlay.post {
-            visibleState.value = true
+            if (!strictComposeOwner || created.isShowing) visibleState.value = true
         }
-        return handle
+        return created
     }
 
     fun showFromMenu(
@@ -423,7 +547,9 @@ object ModernActionPopup {
         snapshot: AnchorSnapshot,
         actions: List<Action>,
         visible: Boolean,
-        onDismiss: () -> Unit
+        onDismiss: () -> Unit,
+        snapMotion: Boolean? = null,
+        strictAction: ((Action) -> Unit)? = null,
     ) {
         val style = rememberAppDialogStyle(AppDialogSurfaceRole.Menu)
         val palette = style.toMiuixPalette()
@@ -444,7 +570,7 @@ object ModernActionPopup {
         val progress by animateFloatAsState(
             targetValue = if (visible) 1f else 0f,
             animationSpec = tween(
-                durationMillis = if (AppConfig.isEInkMode) 0 else 150,
+                durationMillis = if (snapMotion ?: AppConfig.isEInkMode) 0 else 150,
                 easing = FastOutSlowInEasing
             ),
             label = "modernActionPopup"
@@ -510,6 +636,11 @@ object ModernActionPopup {
                                 selected = isChecked,
                                 palette = palette,
                                 onClick = {
+                                    if (!action.enabled) return@LegadoMiuixChoiceRow
+                                    if (strictAction != null) {
+                                        strictAction(action)
+                                        return@LegadoMiuixChoiceRow
+                                    }
                                     if (action.persistent) {
                                         // 不关闭弹窗，就地更新状态
                                         checkedStates = checkedStates.toMutableList().apply {
@@ -647,4 +778,42 @@ object ModernActionPopup {
             ?.bottom ?: 0
         return (hostHeight - navigationBottom).coerceAtLeast(1)
     }
+}
+
+/** Translate actual window-relative Compose bounds into the same host's local
+ * rectangle. Reject empty/detached geometry before showing any popup. */
+internal fun popupAnchorInHost(bounds: IntRect, hostWindowX: Int, hostWindowY: Int,
+    hostWidth: Int, hostHeight: Int): IntRect? {
+    if (hostWidth <= 0 || hostHeight <= 0 || bounds.right <= bounds.left || bounds.bottom <= bounds.top) return null
+    fun local(value: Int, origin: Int, extent: Int): Int =
+        (value.toLong() - origin).coerceIn(0L, extent.toLong()).toInt()
+    val left = local(bounds.left, hostWindowX, hostWidth)
+    val top = local(bounds.top, hostWindowY, hostHeight)
+    val right = local(bounds.right, hostWindowX, hostWidth)
+    val bottom = local(bounds.bottom, hostWindowY, hostHeight)
+    return if (right > left && bottom > top) IntRect(left, top, right, bottom) else null
+}
+
+/** Strict popup's main-thread action claim; no second dispatch and no
+ * action after pre-dispatch cancellation. Overlay and lease owners close
+ * separately so callbacks retain the lease until completion. */
+internal class StrictPopupDispatch {
+    private enum class State { Active, Pending, Dispatching, Closed }
+    private var state = State.Active
+    fun claim(): Boolean {
+        if (state != State.Active) return false
+        state = State.Pending
+        return true
+    }
+    fun begin(): Boolean {
+        if (state != State.Pending) return false
+        state = State.Dispatching
+        return true
+    }
+    fun cancel(): Boolean {
+        if (state == State.Dispatching || state == State.Closed) return false
+        state = State.Closed
+        return true
+    }
+    fun finish() { check(state == State.Dispatching); state = State.Closed }
 }

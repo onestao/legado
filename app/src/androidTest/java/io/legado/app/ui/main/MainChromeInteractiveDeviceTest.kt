@@ -731,6 +731,16 @@ class MainChromeInteractiveDeviceTest {
                         abs(panel.translationX)<=0.5f && scrim.alpha>=0.999f
                 }
                 systemSnapshot("sidebar-open")
+                // Native row retains focus and pointer ownership; the passive
+                // Compose children expose neither keyboard nor accessibility owner.
+                scenario.onActivity { a ->
+                    val row=a.findViewById<ViewGroup>(R.id.side_nav_bookshelf_row)
+                    val icon=a.findViewById<View>(R.id.side_nav_bookshelf)
+                    assertEquals(ViewGroup.FOCUS_BLOCK_DESCENDANTS,row.descendantFocusability)
+                    assertTrue(row.isClickable && row.isFocusable)
+                    assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,icon.importantForAccessibility)
+                    assertFalse(icon.requestFocus())
+                }
                 fun verifyUnchangedPage(a: MainActivity) {
                     assertSame(originalContent,a.findViewById<ViewGroup>(R.id.content_container))
                     assertEquals(originalPage,a.findViewById<ViewPager>(R.id.view_pager_main).currentItem)
@@ -2246,20 +2256,39 @@ class MainChromeInteractiveDeviceTest {
                     }
                     snapshot(scenario,"$name-product.png").recycle()
                     scenario.onActivity { a ->
-                        fun icons(v: View): List<MainChromeIconView> = when (v) {
-                            is MainChromeIconView -> listOf(v)
-                            is ViewGroup -> (0 until v.childCount).flatMap { icons(v.getChildAt(it)) }
-                            else -> emptyList()
+                        val chrome = a.findViewById<View>(R.id.main_native_chrome)
+                        val visibleOwner=checkNotNull(root(chrome)).view
+                        assertTrue("Visible dock admits local artwork", homeMenuHostVisible(visibleOwner,a.lifecycle,Rect()))
+                        val oldVisibility=chrome.visibility
+                        try {
+                            chrome.visibility=View.INVISIBLE
+                            assertFalse("Hidden dock cannot admit local animation",homeMenuHostVisible(visibleOwner,a.lifecycle,Rect()))
+                        } finally { chrome.visibility=oldVisibility }
+                        assertFalse("Detached child cannot admit local animation",homeMenuHostVisible(View(a),a.lifecycle,Rect()))
+                        fun imageViews(v: View): Int = when (v) {
+                            is android.widget.ImageView -> 1
+                            is ViewGroup -> (0 until v.childCount).sumOf { imageViews(v.getChildAt(it)) }
+                            else -> 0
                         }
-                        val glyphs = icons(a.findViewById(R.id.main_native_chrome))
-                        assertEquals("Five actual AndroidView glyphs", 5, glyphs.size)
-                        assertEquals("Exactly one checked (filled stock selector) glyph", 1,
-                            glyphs.count { android.R.attr.state_checked in it.drawableState })
-                        glyphs.forEach { glyph ->
-                            assertEquals(glyph.isSelected, android.R.attr.state_checked in glyph.drawableState)
-                            glyph.drawable?.let { drawable ->
-                                assertEquals(glyph.isSelected, android.R.attr.state_checked in drawable.state)
+                        assertEquals("No native ImageView inside the Compose navigation",0,imageViews(chrome))
+                        val bounds = tabBounds(a)
+                        assertEquals("Five actual visible semantic tabs",5,bounds.size)
+                        val owner = checkNotNull(root(chrome))
+                        val menu = a.findViewById<NavigationBarView>(R.id.bottom_navigation_view).menu
+                        val tabs = owner.semanticsOwner.getAllSemanticsNodes(true).filter {
+                            it.config.getOrNull(SemanticsProperties.Selected) != null
+                        }
+                        assertEquals("One selected actual Compose slot",1,tabs.count {
+                            it.config.getOrNull(SemanticsProperties.Selected) == true
+                        })
+                        for (i in 0 until menu.size()) {
+                            val item = menu.getItem(i)
+                            if (!item.isVisible) continue
+                            val tab = tabs.single {
+                                it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(item.title.toString()) == true
                             }
+                            assertEquals(item.itemId == R.id.menu_bookshelf,tab.config.getOrNull(SemanticsProperties.Selected))
+                            assertTrue("Actual tab click action",tab.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.OnClick)!=null)
                         }
                     }
                     scenario.onActivity{a->
@@ -2655,6 +2684,104 @@ class MainChromeInteractiveDeviceTest {
         }
     }
 
+    /** Actual native shell remains opaque and owns no artwork/accessibility.
+     * Real pointer navigation uses the exact existing pager/Menu route IDs. */
+    @Test fun actualEInkBottomArtworkStandardAndFloating() {
+        requireFixture()
+        val prefs=app.defaultSharedPreferences
+        val keys=setOf(PreferKey.themeMode,PreferKey.defaultHomePage,PreferKey.mainLayoutPreset,
+            PreferKey.defaultTopBarStyle,PreferKey.navigationBarPackageDay,PreferKey.navigationBarPackageNight,
+            PreferKey.topBarPackageDay,PreferKey.topBarPackageNight,PreferKey.defaultTopBarShowSearch,
+            PreferKey.bottomBarLayoutMode,PreferKey.bottomBarSidebarGravity,PreferKey.bottomBarEffectMode,
+            PreferKey.floatingBottomBarHideSearch,PreferKey.liquidGlassLevel,PreferKey.frostedGlassLevel,
+            PreferKey.showDiscovery,PreferKey.showRss,PreferKey.showReadRecord,PreferKey.mergeDiscoveryRss,
+            PreferKey.autoRefresh,PreferKey.autoCheckNewBackup,"autoUpdateVariant")
+        val saved=prefs.all.filterKeys { it in keys }
+        val oldEink=AppConfig.isEInkMode
+        val oldPrivacy=LocalConfig.privacyPolicyOk
+        val oldVersion=LocalConfig.versionCode
+        val oldPassword=LocalConfig.password
+        val localKeys=listOf("privacyPolicyOk","appVersionCode","password")
+        val existed=localKeys.associateWith { LocalConfig.contains(it) }
+        assertTrue(oldPassword.isNullOrEmpty())
+        try {
+            LocalConfig.privacyPolicyOk=true
+            LocalConfig.versionCode=app.packageManager.getPackageInfo(app.packageName,0).longVersionCode
+            LocalConfig.password=""
+            prefs.edit().putString(PreferKey.themeMode,"3").putString(PreferKey.defaultHomePage,"bookshelf")
+                .putBoolean(PreferKey.showDiscovery,true).putBoolean(PreferKey.showRss,true)
+                .putBoolean(PreferKey.showReadRecord,true).putBoolean(PreferKey.mergeDiscoveryRss,false)
+                .putBoolean(PreferKey.autoRefresh,false).putBoolean(PreferKey.autoCheckNewBackup,false)
+                .putBoolean("autoUpdateVariant",false).commit()
+            AppConfig.isEInkMode=true
+            for (preset in listOf(MainLayoutPresetConfig.PRESET_DEFAULT,MainLayoutPresetConfig.PRESET_REGULAR)) {
+                MainLayoutPresetConfig.apply(app,preset,notify=false)
+                MainSession().use { scenario ->
+                    scenario.launch(Intent(app,MainActivity::class.java).putExtra("targetPage","bookshelf"))
+                    waitFor(scenario,"EInk Compose dock $preset") {
+                        it.findViewById<View>(R.id.main_native_chrome).isShown &&
+                            selected(it)==R.id.menu_bookshelf &&
+                            !it.findViewById<View>(R.id.bottom_navigation_glass_view).isShown
+                    }
+                    lateinit var target:Rect
+                    scenario.onActivity { a ->
+                        val menuView=a.findViewById<NavigationBarView>(R.id.bottom_navigation_view)
+                        assertEquals(View.INVISIBLE,menuView.visibility)
+                        assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,menuView.importantForAccessibility)
+                        val chrome=a.findViewById<View>(R.id.main_native_chrome)
+                        val owner=checkNotNull(root(chrome))
+                        val nodes=owner.semanticsOwner.getAllSemanticsNodes(true).filter {
+                            it.config.getOrNull(SemanticsProperties.Selected)!=null
+                        }
+                        val visible=(0 until menuView.menu.size()).map { menuView.menu.getItem(it) }.filter { it.isVisible }
+                        assertEquals(visible.size,nodes.size)
+                        visible.forEach { item -> assertTrue(item.icon==null) }
+                        assertEquals(1,nodes.count { it.config.getOrNull(SemanticsProperties.Selected)==true })
+                        val first=nodes.first().boundsInRoot.width
+                        nodes.forEach { node ->
+                            assertEquals(first,node.boundsInRoot.width,2f)
+                            assertTrue(node.config.getOrNull(SemanticsProperties.Text).isNullOrEmpty())
+                            assertTrue(node.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.OnClick)!=null)
+                        }
+                        val my=menuView.menu.findItem(R.id.menu_my_config)
+                        val node=nodes.single {
+                            it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(my.title.toString())==true
+                        }
+                        val rect=node.boundsInRoot
+                        val origin=IntArray(2).also(owner.view::getLocationOnScreen)
+                        target=Rect((origin[0]+rect.left).roundToInt(),(origin[1]+rect.top).roundToInt(),
+                            (origin[0]+rect.right).roundToInt(),(origin[1]+rect.bottom).roundToInt())
+                        assertFalse(a.findViewById<View>(R.id.bottom_navigation_indicator_container).isShown)
+                        assertTrue(a.mainChromeRawReaderForTest==null)
+                    }
+                    snapshot(scenario,"eink-$preset-before.png").recycle()
+                    val down=SystemClock.uptimeMillis()
+                    send(down,MotionEvent.ACTION_DOWN,target.centerX(),target.centerY())
+                    send(down,MotionEvent.ACTION_UP,target.centerX(),target.centerY())
+                    waitFor(scenario,"EInk exact My route $preset") { selected(it)==R.id.menu_my_config }
+                    snapshot(scenario,"eink-$preset-selected.png").recycle()
+                }
+            }
+        } finally {
+            prefs.edit().also { editor ->
+                keys.forEach { editor.remove(it) }
+                saved.forEach { (key,value) -> when(value) {
+                    is String -> editor.putString(key,value)
+                    is Boolean -> editor.putBoolean(key,value)
+                    is Int -> editor.putInt(key,value)
+                    is Long -> editor.putLong(key,value)
+                    is Float -> editor.putFloat(key,value)
+                    else -> Unit
+                } }
+            }.commit()
+            LocalConfig.privacyPolicyOk=oldPrivacy
+            LocalConfig.versionCode=oldVersion
+            LocalConfig.password=oldPassword
+            LocalConfig.edit().also { ed -> existed.filterValues { !it }.keys.forEach { ed.remove(it) } }.commit()
+            AppConfig.isEInkMode=oldEink
+        }
+    }
+
     /** The real Me -> About row now enters the same MainActivity's Nav3 child.
      * This checks actual UI ownership and cancellation, not physical system
      * preview pixels (those still require the separate gesture fixture). */
@@ -2900,7 +3027,7 @@ class MainChromeInteractiveDeviceTest {
                     val materialHost = a.findViewById<View>(R.id.main_home_material_host)
                     assertTrue(materialHost.isShown)
                     assertEquals(View.GONE, a.findViewById<View>(R.id.bottom_controls).visibility)
-                    assertNull(a.mainChromeRawReaderForTest)
+                    assertTrue(a.mainChromeRawReaderForTest==null)
                     var p: android.view.ViewParent? = a.findViewById<View>(R.id.content_container).parent
                     while (p != null && p !== materialHost) p = p.parent
                     assertSame("Real pager producer mounted in the same route composition", materialHost, p)

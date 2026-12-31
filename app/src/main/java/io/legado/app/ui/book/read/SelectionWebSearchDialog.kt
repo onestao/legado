@@ -28,6 +28,16 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.widget.PopupMenu
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.platform.ComposeView
+import io.legado.app.ui.widget.NativeMenuArtworkHost
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
+import io.legado.app.ui.widget.compose.menuicon.MenuIcon
+import io.legado.app.ui.widget.compose.menuicon.MenuIconColors
+import io.legado.app.ui.widget.compose.menuicon.MenuIconScale
+import io.legado.app.ui.widget.compose.menuicon.MenuIconView
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import io.legado.app.R
@@ -71,6 +81,7 @@ class SelectionWebSearchDialog() : BottomSheetDialogFragment(R.layout.dialog_sel
     private var currentSearchRootHost: String? = null
     private var webViewUserAgent: String = ""
     private var pendingShowAfterLoad = false
+    private val menuIconTint = mutableIntStateOf(Color.TRANSPARENT)
 
     override fun onAttach(context: Context) {
         super.onAttach(context)
@@ -253,9 +264,7 @@ class SelectionWebSearchDialog() : BottomSheetDialogFragment(R.layout.dialog_sel
             palette.stroke,
             UiCorner.panelRadius(requireContext())
         )
-        val iconTint = palette.textColor
-        btnBack.setColorFilter(iconTint)
-        btnMore.setColorFilter(iconTint)
+        menuIconTint.intValue = palette.textColor
         editQuery.setTextColor(palette.textColor)
         editQuery.setHintTextColor(palette.secondaryTextColor)
         progressBar.progressTintList = ColorStateList.valueOf(palette.accentColor)
@@ -302,7 +311,22 @@ class SelectionWebSearchDialog() : BottomSheetDialogFragment(R.layout.dialog_sel
         }
     }
 
+    private fun bindMenuArtwork(owner: NativeMenuArtworkHost, artwork: ComposeView, iconRes: Int) {
+        owner.bindArtwork(artwork) {
+            val tint = ComposeColor(menuIconTint.intValue)
+            MenuIconView(
+                icon = MenuIcon.Painted(painterResource(iconRes)),
+                colors = MenuIconColors(tint, tint),
+                size = 22.dp,
+                scale = MenuIconScale.Fit
+            )
+        }
+    }
+
     private fun bindActions() = binding.run {
+        // The frames keep all native click/pressed/accessibility and popup-anchor behaviour.
+        bindMenuArtwork(btnBack, btnBackArtwork, R.drawable.ic_arrow_back)
+        bindMenuArtwork(btnMore, btnMoreArtwork, R.drawable.ic_more_vert)
         btnBack.setOnClickListener { handleBack() }
         btnMore.setOnClickListener { showMoreMenu() }
         editQuery.setOnEditorActionListener { _, actionId, event ->

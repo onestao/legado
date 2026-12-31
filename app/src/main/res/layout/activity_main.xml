@@ -167,15 +167,13 @@
                 android:clickable="true"
                 android:focusable="true">
 
-                <androidx.appcompat.widget.AppCompatImageView
+                <androidx.compose.ui.platform.ComposeView
                     android:id="@+id/search_button_icon"
                     android:layout_width="@dimen/main_search_button_icon_size"
                     android:layout_height="@dimen/main_search_button_icon_size"
                     android:layout_gravity="center"
                     android:contentDescription="@null"
-                    android:importantForAccessibility="no"
-                    android:src="@drawable/ic_search"
-                    android:tint="@color/primaryText" />
+                    android:importantForAccessibility="no" />
 
             </FrameLayout>
 
@@ -314,14 +312,13 @@
                         android:paddingStart="@dimen/main_sidebar_item_padding_horizontal"
                         android:paddingEnd="@dimen/main_sidebar_item_padding_horizontal">
 
-                        <androidx.appcompat.widget.AppCompatImageButton
+                        <androidx.compose.ui.platform.ComposeView
                             android:id="@+id/side_nav_bookshelf"
                             android:layout_width="@dimen/main_sidebar_item_icon_size"
                             android:layout_height="@dimen/main_sidebar_item_icon_size"
                             android:background="@drawable/bg_more_icon_button_clear"
                             android:contentDescription="@string/bookshelf"
-                            android:padding="@dimen/main_sidebar_item_icon_padding"
-                            android:scaleType="centerInside" />
+                            android:padding="@dimen/main_sidebar_item_icon_padding" />
 
                         <TextView
                             android:id="@+id/side_nav_bookshelf_text"
@@ -356,14 +353,13 @@
                         android:paddingStart="@dimen/main_sidebar_item_padding_horizontal"
                         android:paddingEnd="@dimen/main_sidebar_item_padding_horizontal">
 
-                        <androidx.appcompat.widget.AppCompatImageButton
+                        <androidx.compose.ui.platform.ComposeView
                             android:id="@+id/side_nav_discovery"
                             android:layout_width="@dimen/main_sidebar_item_icon_size"
                             android:layout_height="@dimen/main_sidebar_item_icon_size"
                             android:background="@drawable/bg_more_icon_button_clear"
                             android:contentDescription="@string/discovery"
-                            android:padding="@dimen/main_sidebar_item_icon_padding"
-                            android:scaleType="centerInside" />
+                            android:padding="@dimen/main_sidebar_item_icon_padding" />
 
                         <TextView
                             android:id="@+id/side_nav_discovery_text"
@@ -390,14 +386,13 @@
                         android:paddingStart="@dimen/main_sidebar_item_padding_horizontal"
                         android:paddingEnd="@dimen/main_sidebar_item_padding_horizontal">
 
-                        <androidx.appcompat.widget.AppCompatImageButton
+                        <androidx.compose.ui.platform.ComposeView
                             android:id="@+id/side_nav_rss"
                             android:layout_width="@dimen/main_sidebar_item_icon_size"
                             android:layout_height="@dimen/main_sidebar_item_icon_size"
                             android:background="@drawable/bg_more_icon_button_clear"
                             android:contentDescription="@string/rss"
-                            android:padding="@dimen/main_sidebar_item_icon_padding"
-                            android:scaleType="centerInside" />
+                            android:padding="@dimen/main_sidebar_item_icon_padding" />
 
                         <TextView
                             android:id="@+id/side_nav_rss_text"
@@ -424,14 +419,13 @@
                         android:paddingStart="@dimen/main_sidebar_item_padding_horizontal"
                         android:paddingEnd="@dimen/main_sidebar_item_padding_horizontal">
 
-                        <androidx.appcompat.widget.AppCompatImageButton
+                        <androidx.compose.ui.platform.ComposeView
                             android:id="@+id/side_nav_read_record"
                             android:layout_width="@dimen/main_sidebar_item_icon_size"
                             android:layout_height="@dimen/main_sidebar_item_icon_size"
                             android:background="@drawable/bg_more_icon_button_clear"
                             android:contentDescription="@string/side_nav_stats"
-                            android:padding="@dimen/main_sidebar_item_icon_padding"
-                            android:scaleType="centerInside" />
+                            android:padding="@dimen/main_sidebar_item_icon_padding" />
 
                         <TextView
                             android:id="@+id/side_nav_read_record_text"
@@ -458,14 +452,13 @@
                         android:paddingStart="@dimen/main_sidebar_item_padding_horizontal"
                         android:paddingEnd="@dimen/main_sidebar_item_padding_horizontal">
 
-                        <androidx.appcompat.widget.AppCompatImageButton
+                        <androidx.compose.ui.platform.ComposeView
                             android:id="@+id/side_nav_my_config"
                             android:layout_width="@dimen/main_sidebar_item_icon_size"
                             android:layout_height="@dimen/main_sidebar_item_icon_size"
                             android:background="@drawable/bg_more_icon_button_clear"
                             android:contentDescription="@string/my"
-                            android:padding="@dimen/main_sidebar_item_icon_padding"
-                            android:scaleType="centerInside" />
+                            android:padding="@dimen/main_sidebar_item_icon_padding" />
 
                         <TextView
                             android:id="@+id/side_nav_my_config_text"
@@ -493,15 +486,13 @@
                         android:paddingEnd="@dimen/main_sidebar_item_padding_horizontal"
                         android:visibility="gone">
 
-                        <androidx.appcompat.widget.AppCompatImageButton
+                        <androidx.compose.ui.platform.ComposeView
                             android:id="@+id/side_nav_ai"
                             android:layout_width="@dimen/main_sidebar_item_icon_size"
                             android:layout_height="@dimen/main_sidebar_item_icon_size"
                             android:background="@drawable/bg_more_icon_button_clear"
                             android:contentDescription="@string/side_nav_assistant"
-                            android:padding="@dimen/main_sidebar_item_icon_padding"
-                            android:scaleType="centerInside"
-                            android:src="@drawable/ic_bottom_ai_e" />
+                            android:padding="@dimen/main_sidebar_item_icon_padding" />
 
                         <TextView
                             android:id="@+id/side_nav_ai_text"
@@ -532,16 +523,13 @@
                 android:paddingStart="@dimen/main_sidebar_item_padding_horizontal"
                 android:paddingEnd="@dimen/main_sidebar_item_padding_horizontal">
 
-                <androidx.appcompat.widget.AppCompatImageButton
+                <androidx.compose.ui.platform.ComposeView
                     android:id="@+id/side_search_button"
                     android:layout_width="@dimen/main_sidebar_search_icon_size"
                     android:layout_height="@dimen/main_sidebar_search_icon_size"
                     android:background="@drawable/bg_more_icon_button_clear"
                     android:contentDescription="@string/search"
-                    android:padding="@dimen/main_sidebar_search_icon_padding"
-                    android:scaleType="centerInside"
-                    android:src="@drawable/ic_search"
-                    android:tint="@color/primaryText" />
+                    android:padding="@dimen/main_sidebar_search_icon_padding" />
 
                 <TextView
                     android:layout_width="0dp"

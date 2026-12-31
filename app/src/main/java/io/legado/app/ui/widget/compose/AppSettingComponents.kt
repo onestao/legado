@@ -9,8 +9,6 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
-import android.widget.ImageButton
-import android.widget.ImageView
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -23,6 +21,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -75,9 +74,16 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
@@ -85,10 +91,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import io.legado.app.R
+import io.legado.app.ui.widget.compose.menuicon.MenuIcon
+import io.legado.app.ui.widget.compose.menuicon.MenuIconColors
+import io.legado.app.ui.widget.compose.menuicon.MenuIconView
+import kotlin.math.ceil
+import kotlin.math.floor
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.UiCorner
 import io.legado.app.lib.theme.accentColor
@@ -103,6 +114,7 @@ import io.legado.app.utils.ColorUtils
 import io.legado.app.lib.theme.composeActionRadius
 import io.legado.app.lib.theme.composePanelRadius
 import io.legado.app.ui.widget.ModernActionPopup
+import io.legado.app.ui.widget.shouldRestoreStrictPopupFocus
 import top.yukonga.miuix.kmp.basic.Card as MiuixCard
 import top.yukonga.miuix.kmp.basic.CardDefaults as MiuixCardDefaults
 import top.yukonga.miuix.kmp.basic.Checkbox as MiuixCheckbox
@@ -720,33 +732,52 @@ fun AppManagementMoreActionButton(
             label = contentDescription ?: stringResource(R.string.more_menu), tint = tint)
         return
     }
-    // Match AppChromeOverflow's reduced-motion Miuix fallback condition exactly;
-    // do not call the native dispatcher-hosted WindowListPopup which crashed earlier.
-    var popupHandle by remember { mutableStateOf<ModernActionPopup.Handle?>(null) }
-    DisposableEffect(Unit) {
+    // Keep the existing real, text-only ModernActionPopup and snap
+    // presentation for reduced motion, but use the actual Compose target.
+    val anchorHost = LocalView.current
+    var coordinates by remember(anchorHost) { mutableStateOf<LayoutCoordinates?>(null) }
+    var popupHandle by remember(anchorHost) { mutableStateOf<ModernActionPopup.Handle?>(null) }
+    val lifetime = remember(anchorHost) { ReducedMenuLifetime() }
+    val observer = LocalAppManagementMenuObserver.current
+    val focusRequester = remember(anchorHost) { FocusRequester() }
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val label = contentDescription ?: stringResource(R.string.more_menu)
+    DisposableEffect(anchorHost, lifetime) {
         onDispose {
-            popupHandle?.dismiss()
+            lifetime.active = false
+            coordinates = null
+            popupHandle?.dismissForDetach()
             popupHandle = null
         }
     }
-    AndroidView(
-        factory = { context ->
-            ImageButton(context).apply {
-                val padding = (8 * resources.displayMetrics.density).toInt()
-                background = null
-                scaleType = ImageView.ScaleType.CENTER
-                setPadding(padding, padding, padding, padding)
-            }
-        },
-        update = { button ->
-            button.setImageResource(iconRes)
-            button.contentDescription = contentDescription
-            button.setColorFilter(tint.toArgb())
-            button.setOnClickListener { view ->
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        modifier = modifier.size(AppSettingDensity.MinTouch)
+            .onGloballyPositioned { coordinates = it }
+            .clip(shape)
+            .then(if (pressed) Modifier.background(Color(palette.settings.rowPressed), shape) else Modifier)
+            .then(if (focused) Modifier.border(1.dp, tint, shape) else Modifier)
+            .focusRequester(focusRequester)
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button) {
+                if (lifetime.token != null || !lifetime.active) return@clickable
+                val anchor = coordinates?.takeIf { it.isAttached } ?: return@clickable
+                val bounds = anchor.boundsInWindow()
+                if (!bounds.left.isFinite() || !bounds.top.isFinite() ||
+                    !bounds.right.isFinite() || !bounds.bottom.isFinite() ||
+                    bounds.width <= 0f || bounds.height <= 0f) return@clickable
                 val actions = actionsProvider().filter { it.text.isNotBlank() }
-                if (actions.isEmpty()) return@setOnClickListener
-                popupHandle = ModernActionPopup.show(
-                    anchor = view,
+                if (actions.isEmpty()) return@clickable
+                val token = Any()
+                lifetime.token = token
+                val restoreFocus = focused
+                val focusWindow = anchorHost.windowToken
+                val focusRoot = anchorHost.rootView
+                val handle = ModernActionPopup.show(
+                    anchorHost = anchorHost,
+                    anchorBoundsInWindow = IntRect(floor(bounds.left).toInt(), floor(bounds.top).toInt(),
+                        ceil(bounds.right).toInt(), ceil(bounds.bottom).toInt()),
                     actions = actions.map { action ->
                         ModernActionPopup.Action(
                             title = action.text.toString(),
@@ -755,13 +786,46 @@ fun AppManagementMoreActionButton(
                             invoke = action.onClick
                         )
                     },
-                    previousPopup = popupHandle
+                    previousPopup = popupHandle,
+                    onClosed = { reason ->
+                        if (lifetime.token === token) {
+                            // Keep ownership through action and close callback.
+                            lifetime.token = null
+                            if (lifetime.active) popupHandle = null
+                            observer?.invoke(token, false)
+                            if (shouldRestoreStrictPopupFocus(reason, restoreFocus,
+                                    currentOwner = lifetime.active && lifetime.token == null &&
+                                        coordinates?.isAttached == true,
+                                    sameFocusedWindow = anchorHost.isAttachedToWindow && anchorHost.hasWindowFocus() &&
+                                        anchorHost.rootView === focusRoot && anchorHost.windowToken == focusWindow)) {
+                                focusRequester.requestFocus()
+                            }
+                        }
+                    },
+                    canDispatch = {
+                        lifetime.active && lifetime.token === token && coordinates?.isAttached == true
+                    }
                 )
+                if (handle != null) {
+                    popupHandle = handle
+                    observer?.invoke(token, true)
+                } else if (lifetime.token === token) {
+                    lifetime.token = null
+                }
             }
-        },
-        modifier = modifier.size(AppSettingDensity.MinTouch)
-    )
+            .semantics { this.contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        MenuIconView(
+            icon = MenuIcon.Painted(painterResource(iconRes)),
+            size = 24.dp,
+            colors = MenuIconColors(tint, tint),
+        )
+    }
+
 }
+
+private class ReducedMenuLifetime(var active: Boolean = true, var token: Any? = null)
 
 @Composable
 fun AppManagementIconAction(

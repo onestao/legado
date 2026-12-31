@@ -646,7 +646,7 @@ private fun CompactSettingChoiceValue(
 ) {
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         item.selectedOption?.iconName?.let { icon ->
-            LegadoResourceIcon(iconName = icon, modifier = Modifier.size(20.dp))
+            LegadoResourceIcon(iconName = icon, size = 20.dp)
             Spacer(Modifier.width(8.dp))
         }
         Text(item.selectedLabel.toString(),

@@ -3,12 +3,13 @@ package io.legado.app.ui.book.explore
 import android.animation.ValueAnimator
 import android.os.Build
 import android.os.Bundle
-import android.view.MenuItem
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
 import io.legado.app.base.VMBaseActivity
@@ -19,6 +20,10 @@ import io.legado.app.ui.book.SearchBookOpenHelper
 import io.legado.app.ui.book.search.SearchResultBackOwner
 import io.legado.app.help.config.AppConfig
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.widget.compose.RouteHeader
+import io.legado.app.ui.widget.compose.RouteHeaderAction
+import io.legado.app.ui.widget.compose.RouteHeaderPlacement
+import io.legado.app.ui.widget.compose.setLegadoContent
 import io.legado.app.ui.widget.number.NumberPickerDialog
 import io.legado.app.utils.stableSearchBookKey
 import io.legado.app.utils.viewbindingdelegate.viewBinding
@@ -56,38 +61,60 @@ class ExploreShowActivity : VMBaseActivity<ActivityExploreShowBinding, ExploreSh
         if (::resultBack.isInitialized) resultBack.windowFocusChanged(hasFocus)
     }
 
-    private val menuPage by lazy {
-        binding.titleBar.menu.add(getString(R.string.menu_page, 1)).apply {
-            setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-            setOnMenuItemClickListener {
-                val page = viewModel.pageLiveData.value ?: 1
-                val token=resultBack.prepare()
-                try {
-                    NumberPickerDialog(this@ExploreShowActivity)
-                        .setTitle(getString(R.string.change_page))
-                        .setMaxValue(999)
-                        .setMinValue(1)
-                        .setValue(page)
-                        .showWithDismiss({ resultBack.prepared(token) }) { targetPage ->
-                            if (page != targetPage) {
-                                oldPage = targetPage
-                                viewModel.skipPage(targetPage)
-                                isClearAll = true
-                                composeBooks.clear()
-                                composeHasMore.value = true
-                                composeHasPrevious.value = targetPage > 1
-                                composeBottomError.value = null
-                                composeTopError.value = null
-                                composeTopLoading.value = false
-                                scrollToBottom(forceLoad = true)
-                            }
-                        }
-                } catch (t: Throwable) {
-                    resultBack.prepared(token)
-                    throw t
+    // The original lazy toolbar item only appeared after pageLiveData emitted.
+    private val composePage = mutableStateOf<Int?>(null)
+
+    private fun initComposeHeader() {
+        val exploreName = intent.getStringExtra("exploreName").orEmpty()
+        // Keep the existing body composition's independently applied navigation-bar inset.
+        binding.routeHeader.consumeWindowInsets = false
+        binding.routeHeader.setViewCompositionStrategy(
+            ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
+        )
+        binding.routeHeader.setLegadoContent {
+            RouteHeader(
+                title = exploreName,
+                onBack = { supportFinishAfterTransition() },
+                actions = composePage.value?.let { page ->
+                    listOf(
+                        RouteHeaderAction(
+                            label = stringResource(R.string.menu_page, page),
+                            placement = RouteHeaderPlacement.ALWAYS,
+                            id = 0, // Menu.NONE: original menu.add(title) identifier
+                            onClick = { showPagePicker() }
+                        )
+                    )
+                }.orEmpty()
+            )
+        }
+    }
+
+    private fun showPagePicker() {
+        val page = viewModel.pageLiveData.value ?: 1
+        val token=resultBack.prepare()
+        try {
+            NumberPickerDialog(this@ExploreShowActivity)
+                .setTitle(getString(R.string.change_page))
+                .setMaxValue(999)
+                .setMinValue(1)
+                .setValue(page)
+                .showWithDismiss({ resultBack.prepared(token) }) { targetPage ->
+                    if (page != targetPage) {
+                        oldPage = targetPage
+                        viewModel.skipPage(targetPage)
+                        isClearAll = true
+                        composeBooks.clear()
+                        composeHasMore.value = true
+                        composeHasPrevious.value = targetPage > 1
+                        composeBottomError.value = null
+                        composeTopError.value = null
+                        composeTopLoading.value = false
+                        scrollToBottom(forceLoad = true)
+                    }
                 }
-                true
-            }
+        } catch (t: Throwable) {
+            resultBack.prepared(token)
+            throw t
         }
     }
 
@@ -95,7 +122,7 @@ class ExploreShowActivity : VMBaseActivity<ActivityExploreShowBinding, ExploreSh
         resultBack = SearchResultBackOwner(this,usePlatformRootBack) {
             !composeBottomLoading.value && !composeTopLoading.value && !viewModel.hasResultBackWork
         }
-        binding.titleBar.title = intent.getStringExtra("exploreName")
+        initComposeHeader()
         initComposeList()
         viewModel.booksData.observe(this) { upData(it) }
         viewModel.addBooksData.observe(this) { upDataTop(it) }
@@ -114,7 +141,7 @@ class ExploreShowActivity : VMBaseActivity<ActivityExploreShowBinding, ExploreSh
             bookshelfTick.intValue++
         }
         viewModel.pageLiveData.observe(this) {
-            menuPage.title = getString(R.string.menu_page, it)
+            composePage.value = it
         }
         lifecycleScope.launch { viewModel.resultBackWorkChanges.collect { resultBack.refresh() } }
         viewModel.initData(intent)

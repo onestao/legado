@@ -26,7 +26,6 @@ import android.view.WindowManager
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.BackEventCompat
@@ -34,6 +33,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.constraintlayout.widget.ConstraintSet
 import androidx.activity.viewModels
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets as ComposeWindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.unit.dp
@@ -51,9 +52,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.ViewCompositionStrategy
-import androidx.appcompat.widget.AppCompatImageButton
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import io.legado.app.ui.widget.compose.menuicon.MenuIconLocalAsset
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.ViewCompat
@@ -137,7 +144,6 @@ import io.legado.app.ui.widget.compose.PredictiveBackGestureSession
 import io.legado.app.ui.widget.compose.PredictiveBackPreview
 import io.legado.app.ui.widget.compose.ComposeThemeImageState
 import io.legado.app.ui.widget.dialog.TextDialog
-import io.legado.app.ui.widget.text.BadgeView
 import io.legado.app.utils.isCreated
 import io.legado.app.utils.BitmapUtils
 import io.legado.app.utils.ShibbolethCodec
@@ -239,6 +245,8 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         aiFloatingBall?.let { placeAiFloatingBall(it, animate = true, attached = true) }
     }
     private var bottomNavigationConfigSignature: String? = null
+    private var bottomNavigationConfigJob: Job? = null
+    private var bottomNavigationConfigGeneration=0L
     private var bottomNavigationInset = 0
     private var mainChromeSnapshot by mutableStateOf(MainChromeSnapshot())
     // Diagnostic reference only in a debug test package; no new source binding,
@@ -251,6 +259,13 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         check(BuildConfig.DEBUG && packageName == "io.legado.app.tts.test")
         mainChromeDebugChromatic = value
     }
+    private var homeMenuIconAssets by mutableStateOf<Map<String, MenuIconLocalAsset>>(emptyMap())
+    private var homeIconSelectedMenu by mutableIntStateOf(0)
+    private var homeIconUiRevision by mutableIntStateOf(0)
+    private var homeIconLoadJob: Job? = null
+    private var homeIconLoadGeneration = 0L
+    private var homeIconOwner: Pair<Boolean,String>? = null
+    private var lastHomeIconSnapshot: NavigationBarIconConfig.CurrentMenuIconSnapshot? = null
     private var mainChromeBadgeCount = 0
     private val renderedEInkMode = AppConfig.isEInkMode
     private var mainPagerScrollActive = false
@@ -261,6 +276,8 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     private fun usesNativeMainChrome() = !AppConfig.isEInkMode && !isSidebarMode()
+    // Do not conflate composition artwork with optics, pager motion or geometry.
+    private fun usesComposeMainArtwork() = !isSidebarMode()
 
     private fun mainPageMotionEnabled(): Boolean {
         val scale = if (Build.VERSION.SDK_INT >= 26) {
@@ -370,7 +387,15 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                             }
                         }
                     },
-                    searchControl = { AndroidView(factory = { search }, modifier = Modifier.fillMaxSize()) },
+                    searchControl = {
+                        Box(Modifier.fillMaxSize().combinedClickable(role=Role.Button,
+                            onClick={search.performClick()},onLongClick={search.performLongClick()})
+                            .semantics { contentDescription=getString(R.string.search) },contentAlignment=Alignment.Center) {
+                            val extent=with(LocalDensity.current) { resources.getDimensionPixelSize(R.dimen.main_search_button_icon_size).toDp() }
+                            HomeMenuIconView(homeMenuIconSpec(NavigationBarIconConfig.EXTRA_SEARCH,homeMenuIconAssets),
+                                extent,false,tint=ComposeColor(homeIconTint(false)),active=rememberHomeMenuHostVisible(androidx.compose.ui.platform.LocalView.current))
+                        }
+                    },
                 )
             }
         }
@@ -384,6 +409,9 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         }
         mainNativeChrome.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
         mainNativeChrome.setContent {
+            if(mainChromeSnapshot.eInk) {
+                MainNativeChrome(mainChromeSnapshot,onClick=::dispatchMainChromeItem,onLongClick=::longPressMainChromeItem)
+            } else {
             val navProfile = rememberUiGlassSurface(UiGlassSurface.MAIN_NAV)
             LaunchedEffect(navProfile) { scheduleLiquidGlassSetup() }
             MainNativeChrome(mainChromeSnapshot, onClick = ::dispatchMainChromeItem,
@@ -396,6 +424,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 } else null,
                 chromatic = if (BuildConfig.DEBUG && packageName == "io.legado.app.tts.test")
                     mainChromeDebugChromatic ?: true else true)
+            }
         }
         syncNativeMainChromeVisibility()
         publishMainChromeSnapshot()
@@ -429,6 +458,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     private fun syncNativeMainChromeVisibility() = binding.run {
+        bottomNavigationView.importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         if (mainHomeMaterialCandidate) {
             bottomNavigationView.visibility = View.INVISIBLE
             mainNativeChrome.visibility = View.GONE
@@ -439,22 +469,14 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         val native = usesNativeMainChrome()
         // Keep the existing Menu and item metadata for the legacy sidebar and route callbacks.
         // INVISIBLE keeps its geometry but removes all interaction and accessibility targeting.
-        bottomNavigationView.visibility = if (native) View.INVISIBLE else View.VISIBLE
-        mainNativeChrome.visibility = if (native) View.VISIBLE else View.GONE
+        bottomNavigationView.visibility = View.INVISIBLE
+        mainNativeChrome.visibility = if (usesComposeMainArtwork()) View.VISIBLE else View.GONE
         bottomNavigationGlass.pressMotionEnabled = native && !isStandardBottomMode() && mainPageMotionEnabled()
         if (!bottomNavigationGlass.pressMotionEnabled) resetFloatingGlassLight()
-        if (native) {
+        if (usesComposeMainArtwork()) {
             bottomNavigationIndicatorContainer.animate().cancel()
             bottomIndicatorAnimator.cancel()
             bottomNavigationIndicatorContainer.visibility = View.GONE
-        } else if (mainChromeBadgeCount > 0 && onUpBooksBadgeView == null) {
-            // Restore badge when changing back to the non-Compose e-ink / sidebar shell.
-            bottomNavigationView.post {
-                if (!usesNativeMainChrome() && onUpBooksBadgeView == null) {
-                    onUpBooksBadgeView = bottomNavigationView.addBadgeView(bookshelfPosition())
-                    onUpBooksBadgeView?.setBadgeCount(mainChromeBadgeCount)
-                }
-            }
         }
     }
 
@@ -476,8 +498,8 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     private fun publishMainChromeSnapshot() = binding.run {
-        if (!usesNativeMainChrome()) return@run
-        bottomNavigationGlass.pressMotionEnabled = !mainHomeMaterialCandidate && !isStandardBottomMode() && mainPageMotionEnabled()
+        if (!usesComposeMainArtwork()) return@run
+        bottomNavigationGlass.pressMotionEnabled = usesNativeMainChrome() && !mainHomeMaterialCandidate && !isStandardBottomMode() && mainPageMotionEnabled()
         if (!bottomNavigationGlass.pressMotionEnabled) resetFloatingGlassLight()
         val selectedId = getBottomNavigationItemId(pagePosition)
         val menu = bottomNavigationView.menu
@@ -490,11 +512,12 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 val tint = bottomNavigationView.itemIconTintList?.let { it.getColorForState(state, it.defaultColor) }
                 add(MainChromeTab(
                     item.itemId, item.title?.toString().orEmpty(),
-                    item.icon.snapshotMainChromeIcon(this@MainActivity, selected), tint,
+                    null, tint ?: homeIconTint(selected),
                     badge = if (item.itemId == R.id.menu_bookshelf) mainChromeBadgeCount else 0,
                     longPress = item.itemId == R.id.menu_discovery && isDiscoveryRssMerged(),
                     enabled = item.isEnabled,
                     shortTitle = shortMainChromeTitle(item.itemId, item.title?.toString().orEmpty()),
+                    glyph = homeMenuIconSpec(actualHomeIconKey(item.itemId),homeMenuIconAssets),
                 ))
             }
         }
@@ -503,9 +526,10 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             mainPagerScrollActive && previous.tabs.map { tab -> tab.menuId } == tabs.map { tab -> tab.menuId }
         }
         mainChromeSnapshot = MainChromeSnapshot(tabs, selectedId, isStandardBottomMode(),
-            animate = mainPageMotionEnabled(), pagerProgress = progress,
+            animate = mainPageMotionEnabled(), pagerProgress = progress.takeUnless { AppConfig.isEInkMode },
             liquidLensReady = liquidMainChromeReady(),
-            lensDepthDp = UiDesignPreferences.readGlassSurface(this@MainActivity, UiGlassSurface.MAIN_NAV).strength.lensDp)
+            lensDepthDp = if(AppConfig.isEInkMode)0f else UiDesignPreferences.readGlassSurface(this@MainActivity, UiGlassSurface.MAIN_NAV).strength.lensDp,
+            eInk=AppConfig.isEInkMode)
     }
     private val sidebarTouchSlop by lazy {
         ViewConfiguration.get(this).scaledTouchSlop
@@ -531,7 +555,6 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             })
         }
     }
-    private var onUpBooksBadgeView: BadgeView? = null
     private val appearanceRefreshRunnable = Runnable {
         refreshAppearanceKitNow()
     }
@@ -1075,6 +1098,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         viewPagerMain.addOnPageChangeListener(PageChangeCallback())
         bottomNavigationView.setOnNavigationItemSelectedListener(this@MainActivity)
         bottomNavigationView.setOnNavigationItemReselectedListener(this@MainActivity)
+        initHomeIconHosts()
         bindSideNavigationButtons()
         bottomNavigationView.menu.findItem(getBottomNavigationItemId(initialPage))?.isChecked = true
         initNativeMainChrome()
@@ -1082,11 +1106,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         searchButton.setOnClickListener {
             startActivity(Intent(this@MainActivity, SearchActivity::class.java))
         }
-        sideSearchButton.setOnClickListener {
-            closeSideNavigation()
-            startActivity(Intent(this@MainActivity, SearchActivity::class.java))
-        }
-        sideSearchButton.setOnLongClickListener {
+        sideSearchRow.setOnLongClickListener {
             closeSideNavigation()
             if (AppConfig.aiAssistantEnabled) {
                 startActivity(Intent(this@MainActivity, AiChatActivity::class.java))
@@ -1250,17 +1270,20 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     private fun refreshBottomNavigationConfig(scheduleWarmup: Boolean = true) {
-        val signature = NavigationBarIconConfig.currentSignature(AppConfig.isNightTheme)
-        if (bottomNavigationConfigSignature == signature) {
-            return
-        }
-        bottomNavigationConfigSignature = signature
-        NavigationBarIconConfig.applyCurrentBottomConfig(AppConfig.isNightTheme)
-        applyBottomNavigationIcons()
-        applyBottomLayoutMode()
-        if (scheduleWarmup) scheduleLiquidGlassWarmup()
-        binding.bottomNavigationView.doOnLayout {
-            updateBottomNavigationIndicator(animate = false)
+        val generation=++bottomNavigationConfigGeneration
+        val night=AppConfig.isNightTheme
+        val owner=NavigationBarIconConfig.activeDirName(night)
+        bottomNavigationConfigJob?.cancel()
+        bottomNavigationConfigJob=lifecycleScope.launch {
+            val (entry,signature)=withContext(IO) { NavigationBarIconConfig.readCurrentMetadata(night) }
+            if(generation!=bottomNavigationConfigGeneration || night!=AppConfig.isNightTheme ||
+                !NavigationBarIconConfig.isPublishedCurrent(night,owner,entry) || bottomNavigationConfigSignature==signature) return@launch
+            bottomNavigationConfigSignature=signature
+            NavigationBarIconConfig.applyResolvedBottomConfig(entry)
+            applyBottomNavigationIcons()
+            applyBottomLayoutMode()
+            if(scheduleWarmup) scheduleLiquidGlassWarmup()
+            binding.bottomNavigationView.doOnLayout { updateBottomNavigationIndicator(animate=false) }
         }
     }
 
@@ -1562,13 +1585,15 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             elevation = resources.getDimension(R.dimen.main_search_button_elevation)
             background = createSolidBottomShellDrawable(bottomBarCornerRadius, oval = true)
             layoutParams = ConstraintLayout.LayoutParams(size, size)
-            addView(ImageView(this@MainActivity).apply {
-                scaleType = ImageView.ScaleType.CENTER_INSIDE
+            descendantFocusability=ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            isFocusable=true
+            addView(ComposeView(this@MainActivity).apply {
                 setPadding(iconPadding, iconPadding, iconPadding, iconPadding)
                 layoutParams = FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
+                bindHomeIconHost(this, NavigationBarIconConfig.EXTRA_SEARCH, (size-2*iconPadding).coerceAtLeast(1))
             })
             syncAiFloatingBallIcon(this)
             setOnClickListener {
@@ -1702,9 +1727,6 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             closeSideNavigation()
             startActivity(Intent(this@MainActivity, AiChatActivity::class.java))
         }
-        sideNavAi.setOnClickListener {
-            sideNavAiRow.performClick()
-        }
         sideNavigationRowMap().forEach { (itemId, row) ->
             row.setOnClickListener {
                 if (itemId == R.id.menu_bookshelf) {
@@ -1721,14 +1743,9 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 }
             }
         }
-        sideNavigationButtonMap().forEach { (itemId, button) ->
-            button.setOnClickListener {
-                sideNavigationRowMap()[itemId]?.performClick()
-            }
-        }
     }
 
-    private fun sideNavigationButtonMap(): Map<Int, AppCompatImageButton> = binding.run {
+    private fun sideNavigationButtonMap(): Map<Int, ComposeView> = binding.run {
         linkedMapOf(
             R.id.menu_bookshelf to sideNavBookshelf,
             R.id.menu_discovery to sideNavDiscovery,
@@ -1760,6 +1777,8 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
 
     private fun updateSideNavigationItems() = binding.run {
         val selectedItemId = getBottomNavigationItemId(pagePosition)
+        homeIconSelectedMenu=selectedItemId
+        homeIconUiRevision++
         val mergedDiscovery = isDiscoveryRssMerged()
         sideNavigationButtonMap().forEach { (itemId, button) ->
             val menuItem = bottomNavigationView.menu.findItem(itemId)
@@ -1768,9 +1787,9 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             button.isVisible = visible
             button.isSelected = itemId == selectedItemId
             val title = sideNavigationTitle(itemId, menuItem?.title)
-            button.contentDescription = title
-            button.setImageDrawable(menuItem?.icon?.constantState?.newDrawable()?.mutate() ?: menuItem?.icon)
-            button.imageTintList = null
+            sideNavigationRowMap()[itemId]?.contentDescription = title
+            button.isEnabled = menuItem?.isEnabled == true
+            sideNavigationRowMap()[itemId]?.isEnabled = menuItem?.isEnabled == true
             sideNavigationTextMap()[itemId]?.let {
                 it.text = title
                 it.applyUiTitleTypeface(this@MainActivity)
@@ -1780,9 +1799,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         sideNavBookshelfGroups.isVisible = sideBookshelfGroupsExpanded &&
                 bottomNavigationView.menu.findItem(R.id.menu_bookshelf)?.isVisible == true
         sideNavAiRow.isVisible = AppConfig.aiAssistantEnabled
-        sideNavAi.setImageDrawable(NavigationBarIconConfig.currentDrawable(this@MainActivity, "ai", false))
-        sideNavAi.imageTintList = bottomNavigationView.createThemeColorStateList()
-        sideNavAi.contentDescription = getString(R.string.side_nav_assistant)
+        sideNavAiRow.contentDescription = getString(R.string.side_nav_assistant)
         sideNavAiText.text = getString(R.string.side_nav_assistant)
         sideNavAiText.applyUiTitleTypeface(this@MainActivity)
     }
@@ -1943,7 +1960,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     private fun applySideNavigationBackground() = binding.run {
-        val path = NavigationBarIconConfig.currentSidebarBackgroundPath(AppConfig.isNightTheme)
+        val path = NavigationBarIconConfig.publishedSidebarBackgroundPath(AppConfig.isNightTheme)
         if (path.isNullOrBlank()) {
             clearSideNavigationBackground()
             return@run
@@ -1981,7 +1998,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 }.getOrNull()
             }
             if (sideNavigationBackgroundLoadingKey != cacheKey ||
-                NavigationBarIconConfig.currentSidebarBackgroundPath(AppConfig.isNightTheme) != path ||
+                NavigationBarIconConfig.publishedSidebarBackgroundPath(AppConfig.isNightTheme) != path ||
                 isFinishing ||
                 isDestroyed
             ) {
@@ -2112,6 +2129,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 searchButtonContainer.outlineProvider = ViewOutlineProvider.BACKGROUND
             }
             if (AppConfig.isEInkMode) {
+                bottomNavigationWallpaper.visibility=View.GONE
                 bottomNavigationGlassView.visibility = android.view.View.GONE
                 bottomNavigationIndicatorContainer.visibility = android.view.View.GONE
                 bottomNavigationIndicatorGlassView.visibility = android.view.View.GONE
@@ -2119,7 +2137,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
                 bottomNavigationShellOverlay.visibility = android.view.View.VISIBLE
                 searchButtonShellOverlay.visibility = if (standardMode) android.view.View.GONE else android.view.View.VISIBLE
                 bottomNavigationShellOverlay.replaceMainRimBackground(if (standardMode) {
-                    createStandardBottomShellDrawable()
+                    createEInkBottomShellDrawable(cornerRadius=0f,oval=false)
                 } else {
                     createEInkBottomShellDrawable(
                         cornerRadius = bottomPillRadius,
@@ -2322,11 +2340,10 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
 
     private fun refreshAppearanceKitNow() = binding.run {
         bottomNavigationConfigSignature = ""
-        NavigationBarIconConfig.applyCurrentBottomConfig(AppConfig.isNightTheme)
+        refreshBottomNavigationConfig(scheduleWarmup=false)
         bottomNavigationView.menu.clear()
         bottomNavigationView.inflateMenu(R.menu.main_bnv)
         applyBottomNavigationIcons()
-        onUpBooksBadgeView = null
         upBottomMenu()
         refreshMainThemeBackground(force = true, scheduleWarmup = false)
         applyBottomLayoutMode()
@@ -2339,13 +2356,86 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     private fun syncAiFloatingBallIcon(ball: View) {
-        val imageView = (ball as? ViewGroup)?.getChildAt(0) as? ImageView ?: return
-        val hasCustomSearchIcon = NavigationBarIconConfig.hasCurrentSingleIcon(NavigationBarIconConfig.EXTRA_SEARCH)
-        imageView.setImageDrawable(searchSingleDrawable())
-        imageView.imageTintList = if (hasCustomSearchIcon) {
-            null
-        } else {
-            binding.bottomNavigationView.createThemeColorStateList()
+        // The one Compose icon host reads the current immutable asset receipt.
+        homeIconUiRevision++
+    }
+
+    private fun actualHomeIconKey(menuId: Int): String = if(menuId==R.id.menu_discovery && isDiscoveryRssMerged() &&
+        resolveDiscoveryNavTarget()==idRss) "rss" else homeMenuIconKey(menuId)
+
+    private fun homeIconTint(selected: Boolean): Int {
+        val colors=binding.bottomNavigationView.createThemeColorStateList()
+        val state=if(selected) intArrayOf(android.R.attr.state_checked,android.R.attr.state_selected) else intArrayOf()
+        return colors.getColorForState(state,colors.defaultColor)
+    }
+
+    private fun bindHomeIconHost(view: ComposeView,key: String,extentPx: Int,menuId: Int? = null) {
+        view.importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        view.isFocusable=false
+        view.isFocusableInTouchMode=false
+        view.isClickable=false
+        view.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        view.setContent {
+            LegadoComposeTheme {
+                val active=rememberHomeMenuHostVisible(view)
+                if(!active) return@LegadoComposeTheme
+                val selected=menuId!=null && homeIconSelectedMenu==menuId
+                val iconState=remember(homeIconUiRevision,selected) {
+                    Triple(menuId?.let(::actualHomeIconKey) ?: key,view.isEnabled,homeIconTint(selected))
+                }
+                val extent=with(LocalDensity.current) { extentPx.toDp() }
+                Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
+                    HomeMenuIconView(homeMenuIconSpec(iconState.first,homeMenuIconAssets),extent,selected,iconState.second,
+                        ComposeColor(iconState.third),active=active)
+                }
+            }
+        }
+    }
+
+    private fun initHomeIconHosts() = binding.run {
+        val sideExtent=(resources.getDimensionPixelSize(R.dimen.main_sidebar_item_icon_size)-
+            2*resources.getDimensionPixelSize(R.dimen.main_sidebar_item_icon_padding)).coerceAtLeast(1)
+        (sideNavigationRowMap().values + listOf(sideNavAiRow,sideSearchRow,searchButton))
+            .filterIsInstance<ViewGroup>().forEach {
+                it.descendantFocusability=ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                it.isFocusable=true
+            }
+        sideNavigationButtonMap().forEach { (id,view) -> bindHomeIconHost(view,homeMenuIconKey(id),sideExtent,id) }
+        bindHomeIconHost(sideNavAi,"ai",sideExtent)
+        bindHomeIconHost(sideSearchButton,NavigationBarIconConfig.EXTRA_SEARCH,
+            (resources.getDimensionPixelSize(R.dimen.main_sidebar_search_icon_size)-
+                2*resources.getDimensionPixelSize(R.dimen.main_sidebar_search_icon_padding)).coerceAtLeast(1))
+        bindHomeIconHost(searchButtonIcon,NavigationBarIconConfig.EXTRA_SEARCH,
+            resources.getDimensionPixelSize(R.dimen.main_search_button_icon_size))
+    }
+
+    private fun refreshHomeMenuIconAssets() {
+        val generation=++homeIconLoadGeneration
+        val night=AppConfig.isNightTheme
+        homeIconLoadJob?.cancel()
+        val owner=night to NavigationBarIconConfig.activeDirName(night)
+        val prior=lastHomeIconSnapshot
+        // Explicit event invalidates every mutable legacy path before IO.
+        // A retained immutable receipt requires the exact still-published
+        // config/generation/owner and a hash-derived address, not filename alone.
+        homeMenuIconAssets=if(prior!=null)retainedHomeMenuIconAssets(prior.assets,prior.managedKeys,
+            homeIconOwner==owner && NavigationBarIconConfig.isCurrentMenuIconSnapshot(prior)) else emptyMap()
+        homeIconOwner=owner
+        publishMainChromeSnapshot()
+        homeIconLoadJob=lifecycleScope.launch {
+            val snapshot=try { NavigationBarIconConfig.snapshotCurrentMenuIcons(this@MainActivity,night) }
+                catch(cancelled:kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch(_:Exception) { null }
+            if(generation==homeIconLoadGeneration && night==AppConfig.isNightTheme && owner==homeIconOwner) {
+                if(snapshot!=null && NavigationBarIconConfig.isCurrentMenuIconSnapshot(snapshot)) {
+                    lastHomeIconSnapshot=snapshot
+                    homeMenuIconAssets=snapshot.assets
+                } else {
+                    lastHomeIconSnapshot=null
+                    homeMenuIconAssets=emptyMap()
+                }
+                publishMainChromeSnapshot()
+            }
         }
     }
 
@@ -2370,43 +2460,22 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     private fun applyBottomNavigationIcons() = binding.run {
-        val hasCustom = NavigationBarIconConfig.applyTo(
-            bottomNavigationView.menu,
-            this@MainActivity,
-            AppConfig.isNightTheme
-        )
-        if (hasCustom) {
-            bottomNavigationView.itemIconTintList = null
-        } else {
-            bottomNavigationView.restoreThemeIconTint()
-        }
+        // The hidden native Menu owns logical destinations only.
+        val menu=bottomNavigationView.menu
+        for(index in 0 until menu.size()) menu.getItem(index).icon=null
+        bottomNavigationView.restoreThemeIconTint()
+        refreshHomeMenuIconAssets()
         updateSideNavigationItems()
         syncSearchButtonTint()
         publishMainChromeSnapshot()
     }
 
-    private fun syncSearchButtonTint() = binding.run {
-        val hasCustomSearchIcon = NavigationBarIconConfig.hasCurrentSingleIcon(NavigationBarIconConfig.EXTRA_SEARCH)
-        val drawable = searchSingleDrawable()
-        searchButtonIcon.setImageDrawable(drawable.copyForImageView())
-        sideSearchButton.setImageDrawable(drawable.copyForImageView())
-        val tint = if (hasCustomSearchIcon) null else bottomNavigationView.createThemeColorStateList()
-        searchButtonIcon.imageTintList = tint
-        sideSearchButton.imageTintList = tint
-        aiFloatingBall?.let(::syncAiFloatingBallIcon)
-    }
-
-    private fun searchSingleDrawable(): Drawable? {
-        return NavigationBarIconConfig.currentSingleDrawable(this, NavigationBarIconConfig.EXTRA_SEARCH)
-            ?: ContextCompat.getDrawable(this, R.drawable.ic_search)
-    }
-
-    private fun Drawable?.copyForImageView(): Drawable? {
-        return this?.constantState?.newDrawable()?.mutate() ?: this?.mutate()
+    private fun syncSearchButtonTint() {
+        homeIconUiRevision++
     }
 
     private fun createSolidBottomShellDrawable(cornerRadius: Float, oval: Boolean): GradientDrawable {
-        val config = NavigationBarIconConfig.currentEntry(AppConfig.isNightTheme).config
+        val config = NavigationBarIconConfig.publishedCurrentEntry(AppConfig.isNightTheme).config
         val baseColor = bottomBackground
         val alpha = standardBottomBarOpacityLevel(config.opacity)
         return GradientDrawable().apply {
@@ -2420,7 +2489,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     private fun createStandardBottomShellDrawable(): Drawable {
-        val config = NavigationBarIconConfig.currentEntry(AppConfig.isNightTheme).config
+        val config = NavigationBarIconConfig.publishedCurrentEntry(AppConfig.isNightTheme).config
         val baseColor = bottomBackground
         val alpha = standardBottomBarOpacityLevel(config.opacity)
         // Never touch the user's explicit solid mode, bar opacity, wallpaper, or e-ink.
@@ -2428,7 +2497,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         val tints = binding.bottomNavigationView.itemIconTintList
         val material = if (alpha == 1f && AppConfig.bottomBarEffectMode != "solid" &&
             UiGlassPolicy.materialAllowed(AppConfig.isEInkMode, UiDesignPreferences.read(this).glass) &&
-            NavigationBarIconConfig.currentBottomWallpaperPath(AppConfig.isNightTheme).isNullOrBlank() &&
+            NavigationBarIconConfig.publishedBottomWallpaperPath(AppConfig.isNightTheme).isNullOrBlank() &&
             tints != null) {
             UiGlassPolicy.staticMaterial(baseColor or 0xff000000.toInt(), baseColor, primaryColor)
                 .takeIf { m -> listOf(primaryTextColor, secondaryTextColor, tints.defaultColor,
@@ -2447,9 +2516,9 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     private fun renderStandardBottomWallpaper() = binding.run {
-        val config = NavigationBarIconConfig.currentEntry(AppConfig.isNightTheme).config
+        val config = NavigationBarIconConfig.publishedCurrentEntry(AppConfig.isNightTheme).config
         val alpha = standardBottomBarOpacityLevel(config.opacity)
-        val wallpaper = NavigationBarIconConfig.currentBottomWallpaperPath(AppConfig.isNightTheme)
+        val wallpaper = NavigationBarIconConfig.publishedBottomWallpaperPath(AppConfig.isNightTheme)
             ?.let(::File)
             ?.takeIf { it.isFile && it.canRead() }
         bottomNavigationWallpaper.isVisible = wallpaper != null
@@ -2480,8 +2549,9 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             if (!oval) {
                 this.cornerRadius = cornerRadius
             }
-            setColor(baseColor)
-            setStroke(1.dpToPx(), AppColorUtils.withAlpha(Color.BLACK, 0.42f))
+            setColor(baseColor or 0xff000000.toInt())
+            setStroke(1.dpToPx(), AppColorUtils.withAlpha(
+                if(AppColorUtils.isColorLight(baseColor)) Color.BLACK else Color.WHITE,0.42f))
         }
     }
 
@@ -2660,7 +2730,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     private fun bottomBarBorderColor(
-        config: NavigationBarIconConfig.Config = NavigationBarIconConfig.currentEntry(AppConfig.isNightTheme).config
+        config: NavigationBarIconConfig.Config = NavigationBarIconConfig.publishedCurrentEntry(AppConfig.isNightTheme).config
     ): Int? {
         val color = config.borderColor ?: return null
         return AppColorUtils.withAlpha(color, config.borderAlpha.coerceIn(0, 100) / 100f)
@@ -2849,19 +2919,8 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     private fun bindMergedDiscoveryLongClick() {
-        val menuView = binding.bottomNavigationView.getChildAt(0) as? ViewGroup ?: return
-        val itemView = findBottomNavigationItemView(menuView, R.id.menu_discovery) ?: return
-        if (mergedDiscoveryLongClickView === itemView) return
         mergedDiscoveryLongClickView?.setOnLongClickListener(null)
-        itemView.setOnLongClickListener {
-            if (isDiscoveryRssMerged()) {
-                toggleMergedDiscoveryNavTarget()
-                true
-            } else {
-                false
-            }
-        }
-        mergedDiscoveryLongClickView = itemView
+        mergedDiscoveryLongClickView=null
     }
 
     private fun isDiscoveryRssMerged(): Boolean {
@@ -3028,6 +3087,8 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         clearLiquidGlassCallbacks()
         resetLiquidGlassBindingState()
         clearSideNavigationBackground()
+        homeIconLoadGeneration++
+        homeIconLoadJob?.cancel()
         super.onDestroy()
         Coroutine.async {
             BookHelp.clearInvalidCache()
@@ -3055,12 +3116,6 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         observeEvent<Int>(EventBus.ALOUD_STATE) { refreshMainRootBack() }
         viewModel.onUpBooksLiveData.observe(this) {
             mainChromeBadgeCount = it
-            if (!usesNativeMainChrome()) {
-                if (onUpBooksBadgeView == null) {
-                    onUpBooksBadgeView = binding.bottomNavigationView.addBadgeView(bookshelfPosition())
-                }
-                onUpBooksBadgeView?.setBadgeCount(it)
-            }
             publishMainChromeSnapshot()
         }
         observeEvent<String>(EventBus.RECREATE) { event ->
@@ -3143,7 +3198,6 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         }
         pagePosition = target
         binding.bottomNavigationView.menu.findItem(getBottomNavigationItemId(target))?.isChecked = true
-        onUpBooksBadgeView = null
         applyBottomNavigationIcons()
         applyMergedDiscoveryIcon()
         publishMainChromeSnapshot()
@@ -3171,15 +3225,13 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             }
             if (!addedKeys.add(itemKey)) return@forEachIndexed
             val spec = MainBottomNavConfig.spec(itemKey) ?: return@forEachIndexed
-            menu.add(0, spec.menuId, index, spec.titleRes).setIcon(spec.iconRes)
+            menu.add(0, spec.menuId, index, spec.titleRes)
         }
         if (mergedDiscovery) {
             val item = menu.findItem(R.id.menu_discovery) ?: return
             if (resolveDiscoveryNavTarget() == idRss) {
-                item.setIcon(R.drawable.ic_bottom_rss_feed)
                 item.setTitle(R.string.rss)
             } else {
-                item.setIcon(R.drawable.ic_bottom_explore)
                 item.setTitle(R.string.discovery)
             }
         }
@@ -3188,10 +3240,8 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     private fun applyMergedDiscoveryIcon() {
         binding.run {
         if (!isDiscoveryRssMerged()) return@run
-        val key = if (resolveDiscoveryNavTarget() == idRss) "rss" else "discovery"
-        NavigationBarIconConfig.currentMenuDrawable(this@MainActivity, key)?.let { icon ->
-            bottomNavigationView.menu.findItem(R.id.menu_discovery)?.icon = icon
-        }
+        // Compose resolves the merged route glyph using the current logical target.
+        publishMainChromeSnapshot()
         }
     }
 

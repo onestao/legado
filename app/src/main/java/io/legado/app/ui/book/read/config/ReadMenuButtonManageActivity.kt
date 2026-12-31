@@ -16,6 +16,18 @@ import android.view.ViewTreeObserver
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
+import androidx.compose.foundation.clickable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
@@ -47,6 +59,8 @@ import io.legado.app.lib.theme.themeCardColorOrDefault
 import io.legado.app.lib.theme.themeMutedColorOrDefault
 import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.ui.book.read.ReadMenuButtonIconHelper
+import io.legado.app.ui.book.read.ReaderMenuIconContent
+import io.legado.app.ui.widget.compose.menuicon.MenuIconScale
 import io.legado.app.ui.book.read.ReadMenuButtonConfig
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.utils.GSON
@@ -148,17 +162,10 @@ class ReadMenuButtonManageActivity : BaseActivity<ActivityThemeManageBinding>() 
                 toastOnUi(R.string.read_menu_guard_layout_changed)
                 return@runWork
             }
-            // Keep the existing icon intact until the new target has been
-            // checked. This helper must never delete or replace oldPath here.
-            val path = withContext(Dispatchers.IO) {
-                ReadMenuButtonIconHelper.saveIcon(applicationContext, uri, null)
-            }
-            if (uiAlive && backState.ownsWork(token)) {
-                val changed = replaceRef(request.target, ref, ref.withIconPath(request.nightIcon, path))
-                if (changed) toastOnUi(R.string.success)
-                // Preserve old/shared paths. A stale or cancelled result can
-                // leave an unreferenced new file; never delete another owner's file.
-            }
+            // Unique bounded staging and actual Coil decode happen on IO.
+            // No old asset is touched while the picker result is cancellable.
+            val asset = ReadMenuButtonIconHelper.assetStore(applicationContext).save(uri)
+            commitIconRef(token, request.target, ref, ref.withIconPath(request.nightIcon, asset.path))
         }
         refreshBack()
     }
@@ -1130,29 +1137,45 @@ class ReadMenuButtonManageActivity : BaseActivity<ActivityThemeManageBinding>() 
                 value = request.nonce
                 mode = HandleFileContract.FILE
                 title = getString(R.string.read_menu_icon_select_file)
-                allowExtensions = arrayOf("png", "jpg", "jpeg", "webp", "bmp", "svg")
+                allowExtensions = arrayOf("png", "jpg", "jpeg", "webp", "bmp", "svg", "gif")
             }
         }
     }
 
     private fun clearIcon(ref: ReadMenuButtonConfig.ButtonRef, nightIcon: Boolean) {
-        // Clear this layout association only. An icon path can still be used
-        // by another row/definition; deleting it eagerly loses user data.
-        if (replaceRef(snapshotRow(), ref, ref.withIconPath(nightIcon, ""))) {
-            toastOnUi(R.string.success)
-        }
+        val target = snapshotRow()
+        runWork { token -> commitIconRef(token, target, ref, ref.withIconPath(nightIcon, "")) }
     }
 
-    private fun replaceRef(
+    /** Cross-instance confirmed local mutation; disk commit and latest-row CAS
+     * occur on IO under the existing layout/restore writerLock. EventBus only
+     * follows the persisted outcome. Other custom-definition writers/restore
+     * can still refer to any old path, so this lane cannot prove exclusive
+     * ownership and intentionally keeps all old and abandoned assets. */
+    private suspend fun commitIconRef(
+        token: Any,
         target: ReadMenuRowTarget<ReadMenuButtonConfig.ButtonRef>,
         oldRef: ReadMenuButtonConfig.ButtonRef,
-        newRef: ReadMenuButtonConfig.ButtonRef
-    ): Boolean {
-        val row = target.expected.toMutableList()
-        val index = row.indexOf(oldRef)
-        if (index < 0) return false
-        row[index] = newRef
-        return commitRow(target, row)
+        newRef: ReadMenuButtonConfig.ButtonRef,
+    ) {
+        commitLocal(token) {
+            val result = withContext(Dispatchers.IO) {
+                ReadMenuButtonConfig.commitIconReplacement(
+                    applicationContext, target.row, target.expected, oldRef, newRef,
+                )
+            }
+            when (result) {
+                ReadMenuButtonConfig.IconCommit.COMMITTED -> {
+                    notifyReadMenuChanged()
+                    if (uiAlive) toastOnUi(R.string.success)
+                }
+                ReadMenuButtonConfig.IconCommit.UNCHANGED -> if (uiAlive) toastOnUi(R.string.success)
+                ReadMenuButtonConfig.IconCommit.CONFLICT -> if (uiAlive) toastOnUi(R.string.read_menu_guard_layout_changed)
+                ReadMenuButtonConfig.IconCommit.FAILED,
+                ReadMenuButtonConfig.IconCommit.FAILED_ROLLBACK_UNCERTAIN ->
+                    if (uiAlive) toastOnUi(R.string.read_menu_guard_operation_failed)
+            }
+        }
     }
 
     private fun buttonTitle(ref: ReadMenuButtonConfig.ButtonRef): String {
@@ -1230,28 +1253,72 @@ class ReadMenuButtonManageActivity : BaseActivity<ActivityThemeManageBinding>() 
         override fun onBindViewHolder(holder: ButtonViewHolder, position: Int) {
             holder.bind(itemList[position])
         }
+
+        override fun onViewRecycled(holder: ButtonViewHolder) {
+            holder.recyclePreview()
+            super.onViewRecycled(holder)
+        }
     }
+
+    private data class PreviewIcon(
+        val ref: ReadMenuButtonConfig.ButtonRef,
+        val fallbackRes: Int,
+        val customPath: String?,
+        val customRevision: Long,
+        val generation: Long,
+        val nightTheme: Boolean,
+        val tint: Int,
+    )
 
     private inner class ButtonViewHolder(
         private val itemBinding: ItemThemePackageBinding
     ) : RecyclerView.ViewHolder(itemBinding.root) {
+        private var preview by mutableStateOf<PreviewIcon?>(null)
+        private var previewGeneration = 0L
+
+        init {
+            // This shared XML is also used by unrelated theme-package cards.
+            // Replace only this holder's preview, retaining its exact 74x102
+            // CardView, clipping and content description. No native ImageView
+            // decoder, tint or bitmap ownership remains in this reader editor.
+            val oldView = itemBinding.ivPreview
+            val parent = oldView.parent as ViewGroup
+            val index = parent.indexOfChild(oldView)
+            val params = oldView.layoutParams
+            val description = oldView.contentDescription.toString()
+            val compose = ComposeView(oldView.context).apply {
+                setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindowOrReleasedFromPool)
+                setContent {
+                    preview?.let { current ->
+                        ReaderMenuIconContent(current.ref, current.fallbackRes, current.customPath,
+                            current.customRevision, current.generation, current.nightTheme,
+                            ComposeColor(current.tint), 74.dp, 102.dp, MenuIconScale.Crop,
+                            Modifier.semantics { contentDescription = description }
+                                .clickable(role = Role.Button) {
+                                    if (canInteract && preview == current) showIconOptions(current.ref)
+                                })
+                    }
+                }
+            }
+            parent.removeViewAt(index)
+            parent.addView(compose, index, params)
+        }
+
+        fun recyclePreview() {
+            // Cancel the old composition producer; a rebinding receives a new generation.
+            preview = null
+        }
 
         fun bind(ref: ReadMenuButtonConfig.ButtonRef) = itemBinding.run {
             root.background = UiCorner.opaqueRounded(
                 themeCardColorOrDefault(),
                 UiCorner.panelRadius(this@ReadMenuButtonManageActivity)
             )
-            ivPreview.setImageDrawable(
-                ReadMenuButtonIconHelper.drawable(
-                    this@ReadMenuButtonManageActivity,
-                    ref,
-                    buttonIconRes(ref),
-                    ref.id.toLongOrNull()?.let { customButtons[it]?.iconPath }
-                )
-            )
-            ivPreview.setColorFilter(primaryTextColor)
-            ivPreview.setBackgroundColor(Color.TRANSPARENT)
-            ivPreview.setOnClickListener { if (canInteract) showIconOptions(ref) }
+            val custom = if (ref.type == ReadMenuButtonConfig.TYPE_CUSTOM) {
+                ref.id.toLongOrNull()?.let { customButtons[it] }
+            } else null
+            preview = PreviewIcon(ref, buttonIconRes(ref), custom?.iconPath, custom?.updateTime ?: 0L,
+                ++previewGeneration, AppConfig.isNightTheme, primaryTextColor)
             tvName.text = buttonTitle(ref)
             tvSource.text = if (ref.type == ReadMenuButtonConfig.TYPE_CUSTOM) {
                 getString(R.string.read_menu_custom_button)

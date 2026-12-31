@@ -57,6 +57,7 @@ import org.robolectric.annotation.LooperMode
 import splitties.init.injectAsAppCtx
 import java.io.File
 import java.time.Duration
+import kotlin.math.abs
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[28],application=Application::class,manifest=Config.NONE)
@@ -119,11 +120,13 @@ class NativeReaderFloatingChromeTest {
                     }
                 }
             }}}
-            fun settle(){repeat(30){
+            fun pumpFrame() {
                 Snapshot.sendApplyNotifications()
                 shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
-                root.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY));root.layout(0,0,width,height)
-            }}
+                root.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY))
+                root.layout(0,0,width,height)
+            }
+            fun settle(){ repeat(30) { pumpFrame() } }
             settle()
             if(glassFallback) {
                 val glass=checkNotNull(findGlass(host)) { "Missing actual passive native backdrop" }
@@ -140,9 +143,77 @@ class NativeReaderFloatingChromeTest {
             val compose=checkNotNull(findRoot(host))
             fun nodes()=compose.semanticsOwner.getAllSemanticsNodes(true)
             fun tag(t:String)=checkNotNull(nodes().firstOrNull{it.config.getOrNull(SemanticsProperties.TestTag)==t}){"Missing actual node: $t"}
+            // Semantics ScrollBy acknowledges scheduling, not completion of a
+            // suspend/animated scroll. Observe the real scrolling node every
+            // frame; don't assume a fixed number of layout passes is enough.
+            data class Axis(val value: Float, val maximum: Float) {
+                fun atEnd() = maximum.isFinite() && value >= maximum - .5f
+            }
+            fun axis(t: String, vertical: Boolean): Axis? {
+                val node = nodes().firstOrNull { it.config.getOrNull(SemanticsProperties.TestTag) == t }
+                val range = node?.config?.getOrNull(
+                    if (vertical) SemanticsProperties.VerticalScrollAxisRange
+                    else SemanticsProperties.HorizontalScrollAxisRange
+                ) ?: return null
+                return Axis(range.value(), range.maxValue())
+            }
+            fun page(): Pair<Int, Int>? {
+                // Read the actual localized page indicator rendered by
+                // ReadMenuButtonRow, not a guessed page from width or x pixels.
+                val text = nodes().flatMap {
+                    it.config.getOrNull(SemanticsProperties.Text).orEmpty()
+                }.map { it.text }.toSet()
+                return (2..buttons.size).asSequence().flatMap { total ->
+                    (1..total).asSequence().map { current -> current to total }
+                }.singleOrNull { (current, total) ->
+                    activity.getString(R.string.p2_reader_menu_page, current, total) in text
+                }
+            }
+            fun diagnostic(): String {
+                val scroll = nodes().firstOrNull { it.config.getOrNull(SemanticsProperties.TestTag) == "reader-menu-scroll" }
+                val pager = nodes().firstOrNull { it.config.getOrNull(SemanticsProperties.TestTag) == "reader-menu-pager" }
+                val configured = nodes().mapNotNull { node ->
+                    node.config.getOrNull(SemanticsProperties.TestTag)
+                        ?.takeIf { it.startsWith("reader-action:") }?.let { tag -> "$tag=${node.boundsInRoot}" }
+                }
+                return "vertical=${axis("reader-menu-scroll", true)} scrollBounds=${scroll?.boundsInRoot} " +
+                    "horizontal=${axis("reader-menu-pager", false)} page=${page()} pagerBounds=${pager?.boundsInRoot} " +
+                    "actionBounds=$configured density=${activity.resources.displayMetrics.density}"
+            }
+            fun awaitScroll(t: String, vertical: Boolean, reason: String, reached: (Axis) -> Boolean) {
+                var previous: Axis? = null
+                var previousPage: Pair<Int, Int>? = null
+                var stable = 0
+                // 120 simulated frames, not wall-clock sleeps. Progress and
+                // stability are observed independently from the acceptance flag.
+                repeat(120) {
+                    pumpFrame()
+                    val now = axis(t, vertical)
+                    val nowPage = if (vertical) null else page()
+                    val old = previous
+                    val samePosition = now != null && old != null && abs(now.value - old.value) < .01f &&
+                        (now.maximum == old.maximum || abs(now.maximum - old.maximum) < .01f) &&
+                        nowPage == previousPage
+                    stable = if (now != null && reached(now)) {
+                        if (samePosition) stable + 1 else 1
+                    } else 0
+                    previous = now
+                    previousPage = nowPage
+                    if (stable >= 4) {
+                        println("Reader scroll settled $reason: ${diagnostic()}")
+                        return
+                    }
+                }
+                fail("Reader scroll did not settle $reason: ${diagnostic()}")
+            }
             if(allActions) {
+                checkNotNull(axis("reader-menu-scroll", true)) { diagnostic() }
+                println("Reader vertical scroll before: ${diagnostic()}")
                 val scroll=checkNotNull(tag("reader-menu-scroll").config.getOrNull(SemanticsActions.ScrollBy)?.action)
-                assertTrue(scroll(0f,height.toFloat()*2));settle()
+                // Preserve the original unconditional acceptance assertion;
+                // when already at the end, remaining there is a valid result.
+                assertTrue(scroll(0f,height.toFloat()*2))
+                awaitScroll("reader-menu-scroll", true, "to bottom") { it.atEnd() }
             }
             val wanted=if(allActions)buttons.map{it.id} else listOf("search")
             for(id in wanted) {
@@ -150,11 +221,25 @@ class NativeReaderFloatingChromeTest {
                 var button=visible()
                 var moves=0
                 while(button==null && moves++<buttons.size) {
-                    val pager=tag("reader-menu-pager")
+                    val pager = tag("reader-menu-pager")
+                    val before = checkNotNull(axis("reader-menu-pager", false)) { diagnostic() }
+                    val beforePage = checkNotNull(page()) { "No actual page indicator: ${diagnostic()}" }
+                    // Last page is allowed to stay put. Missing configured
+                    // action here still fails the original assertion below.
+                    if (beforePage.first == beforePage.second) break
+                    assertTrue("Pager clipped to zero width: ${diagnostic()}", pager.boundsInRoot.width > 0f)
+                    println("Reader horizontal scroll before $id: ${diagnostic()}")
                     val scroll=checkNotNull(pager.config.getOrNull(SemanticsActions.ScrollBy)?.action)
-                    assertTrue(scroll(pager.boundsInRoot.width,0f));settle();button=visible()
+                    assertTrue(scroll(pager.boundsInRoot.width,0f))
+                    awaitScroll("reader-menu-pager", false, "from page $beforePage for $id") { next ->
+                        val actualPage = page()
+                        actualPage != null && actualPage.second == beforePage.second &&
+                            actualPage.first > beforePage.first &&
+                            abs(next.value - before.value) > .01f
+                    }
+                    button=visible()
                 }
-                val actual=checkNotNull(button){"Configured action inaccessible: $id"}
+                val actual=checkNotNull(button){"Configured action inaccessible: $id; ${diagnostic()}"}
                 assertTrue(actual.boundsInRoot.width>=48f)
                 assertTrue(checkNotNull(actual.config.getOrNull(SemanticsActions.OnClick)?.action)())
             }

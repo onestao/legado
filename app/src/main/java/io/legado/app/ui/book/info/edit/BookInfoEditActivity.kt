@@ -3,13 +3,14 @@ package io.legado.app.ui.book.info.edit
 import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
-import android.view.Menu
-import android.view.MenuItem
 import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.viewModels
 import androidx.appcompat.widget.AppCompatCheckBox
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
 import androidx.core.widget.NestedScrollView
@@ -35,6 +36,10 @@ import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.lib.theme.view.ThemeEditText
 import io.legado.app.ui.book.changecover.ChangeCoverDialog
 import io.legado.app.ui.file.HandleFileContract
+import io.legado.app.ui.widget.compose.RouteHeader
+import io.legado.app.ui.widget.compose.RouteHeaderAction
+import io.legado.app.ui.widget.compose.RouteHeaderPlacement
+import io.legado.app.ui.widget.compose.setLegadoContent
 import io.legado.app.ui.widget.image.CoverImageView
 import io.legado.app.utils.dpToPx
 import io.legado.app.utils.FileUtils
@@ -73,24 +78,29 @@ class BookInfoEditActivity :
         initEvent()
     }
 
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.book_info_edit, menu)
-        return super.onCompatCreateOptionsMenu(menu)
-    }
-
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
-            R.id.menu_save -> saveData()
-        }
-        return super.onCompatOptionsItemSelected(item)
-    }
-
     private fun initView() {
+        binding.routeHeader.setViewCompositionStrategy(
+            ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
+        )
+        binding.routeHeader.setLegadoContent {
+            RouteHeader(
+                title = stringResource(R.string.book_info_edit),
+                onBack = { supportFinishAfterTransition() },
+                actions = listOf(
+                    RouteHeaderAction(
+                        label = stringResource(R.string.action_save),
+                        icon = painterResource(R.drawable.ic_save),
+                        placement = RouteHeaderPlacement.IF_ROOM,
+                        onClick = { saveData() }
+                    )
+                )
+            )
+        }
         binding.root.setOnApplyWindowInsetsListenerCompat { view, windowInsets ->
             val typeMask = WindowInsetsCompat.Type.systemBars() or
                 WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime()
             val insets = windowInsets.getInsets(typeMask)
-            // The TitleBar owns the top inset; the form must also avoid side cutouts
+            // The Compose header owns the top inset; the form must also avoid side cutouts
             // and remain scrollable when the keyboard reduces its available height.
             view.updatePadding(left = insets.left, right = insets.right, bottom = insets.bottom)
             windowInsets

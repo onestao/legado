@@ -3,7 +3,14 @@ package io.legado.app.ui.widget.compose.menuicon
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.material3.MaterialTheme
+import android.graphics.drawable.Animatable
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
@@ -19,10 +26,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.BitmapImage
+import coil3.DrawableImage
 import coil3.compose.AsyncImage
 import coil3.memory.MemoryCache
 import coil3.size.Scale
 import coil3.size.Precision
+
+internal enum class MenuIconResultPhase { Loading, StaticSuccess, AnimatedSuccess, Error, Disposed }
+internal data class MenuIconResultState(val requestKey: String, val phase: MenuIconResultPhase, val warm: Boolean = false)
 
 /**
  * The one image surface for menu icons. The caller owns meaningful semantics,
@@ -47,6 +58,7 @@ internal fun MenuIconView(
     widthDp: Dp = size,
     heightDp: Dp = size,
     scale: MenuIconScale = MenuIconScale.Fit,
+    onResultChanged: ((MenuIconResultState) -> Unit)? = null,
 ) {
     val width = requireMenuIconSize(widthDp)
     val height = requireMenuIconSize(heightDp)
@@ -102,6 +114,18 @@ internal fun MenuIconView(
                 }
             }
 
+            // Optional owner-only invalidation for recorded foregrounds. Warm cache
+            // already draws the same static pixels, so success is not a second generation.
+            val currentCallback by rememberUpdatedState(onResultChanged)
+            var phase by remember(memoryKey) { mutableStateOf(
+                if (warmPainter != null) MenuIconResultPhase.StaticSuccess else MenuIconResultPhase.Loading) }
+            if (onResultChanged != null) {
+                LaunchedEffect(memoryKey,phase) { currentCallback?.invoke(MenuIconResultState(memoryKey.key,phase,warmPainter != null && phase == MenuIconResultPhase.StaticSuccess)) }
+                DisposableEffect(memoryKey) {
+                    onDispose { currentCallback?.invoke(MenuIconResultState(memoryKey.key,MenuIconResultPhase.Disposed)) }
+                }
+            }
+
             AsyncImage(
                 model = request,
                 imageLoader = loader,
@@ -113,6 +137,15 @@ internal fun MenuIconView(
                 contentScale = contentScale,
                 alpha = alpha,
                 colorFilter = null,
+                onLoading = if (onResultChanged == null) null else { _ ->
+                    if (warmPainter == null) phase = MenuIconResultPhase.Loading
+                },
+                onSuccess = if (onResultChanged == null) null else { state ->
+                    val image = state.result.image
+                    phase = if (image is DrawableImage && image.drawable is Animatable)
+                        MenuIconResultPhase.AnimatedSuccess else MenuIconResultPhase.StaticSuccess
+                },
+                onError = if (onResultChanged == null) null else { _ -> phase = MenuIconResultPhase.Error },
             )
         }
     }

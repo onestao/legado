@@ -39,6 +39,14 @@ import io.legado.app.utils.getPrefString
 import io.legado.app.utils.normalizeFileName
 import io.legado.app.utils.putPrefBoolean
 import io.legado.app.utils.putPrefString
+import io.legado.app.ui.widget.compose.menuicon.MenuIconAssetStore
+import io.legado.app.ui.widget.compose.menuicon.MenuIconLocalAsset
+import io.legado.app.ui.widget.compose.menuicon.validateMenuIconFile
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import android.util.AtomicFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
@@ -72,8 +80,19 @@ object NavigationBarIconConfig {
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
     )
 
-    private var currentDayEntryCache: CachedEntry? = null
-    private var currentNightEntryCache: CachedEntry? = null
+    private val iconEditorMutex = Mutex()
+    @Volatile private var iconCatalogGeneration=0L
+
+    @Volatile private var currentDayEntryCache: CachedEntry? = null
+    @Volatile private var currentNightEntryCache: CachedEntry? = null
+    @Volatile private var publishedDayEntry: CachedEntry? = null
+    @Volatile private var publishedNightEntry: CachedEntry? = null
+    private fun publishMetadata(night:Boolean, value:CachedEntry) {
+        val entry=value.entry
+        val snapshot=value.copy(generation=iconCatalogGeneration,
+            entry=entry.copy(config=entry.config.copy(icons=entry.config.icons.toMutableMap())))
+        if(night) publishedNightEntry=snapshot else publishedDayEntry=snapshot
+    }
     private val iconBitmapCache = object : LinkedHashMap<String, Bitmap>(maxIconBitmapCacheSize, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>): Boolean {
             return size > maxIconBitmapCacheSize
@@ -127,7 +146,8 @@ object NavigationBarIconConfig {
     private data class CachedEntry(
         val dirName: String,
         val lastModified: Long,
-        val entry: Entry
+        val entry: Entry,
+        val generation:Long=-1L,
     )
 
     enum class Source { BUILTIN, LOCAL, REMOTE, BOTH }
@@ -191,6 +211,7 @@ object NavigationBarIconConfig {
         )
     }
 
+    @Synchronized
     fun currentEntry(isNight: Boolean): Entry {
         val dirName = activeDirName(isNight)
         if (dirName == DEFAULT_DIR_NAME) return defaultEntry(isNight)
@@ -198,17 +219,45 @@ object NavigationBarIconConfig {
         val configFile = File(dir, packageFileName)
         val lastModified = configFile.lastModified()
         val cached = if (isNight) currentNightEntryCache else currentDayEntryCache
-        if (cached?.dirName == dirName && cached.lastModified == lastModified) {
+        if (!atomicRecoveryPending(configFile) && cached?.dirName == dirName && cached.lastModified == lastModified) {
             return cached.entry
         }
         val entry = readEntry(dir) ?: defaultEntry(isNight)
-        val next = CachedEntry(dirName, lastModified, entry)
+        val next = CachedEntry(dirName, configFile.lastModified(), entry)
         if (isNight) {
             currentNightEntryCache = next
         } else {
             currentDayEntryCache = next
         }
+        publishMetadata(isNight,next)
         return entry
+    }
+
+    /** Main shell reads only already-published metadata, never waits for an
+     * import/AtomicFile writer. Until initial load, keep persisted layout settings. */
+    internal fun publishedCurrentEntry(isNight: Boolean): Entry {
+        val name=activeDirName(isNight)
+        if(name==DEFAULT_DIR_NAME) return defaultEntry(isNight)
+        val cached=if(isNight) publishedNightEntry else publishedDayEntry
+        return cached?.takeIf { it.dirName==name }?.entry ?: defaultEntry(isNight).let { fallback ->
+            fallback.copy(config=fallback.config.copy(layoutMode=AppConfig.bottomBarLayoutMode,
+                sidebarGravity=AppConfig.bottomBarSidebarGravity,effectMode=AppConfig.bottomBarEffectMode,
+                opacity=AppConfig.liquidGlassLevel,hideSearchInFloatingStyle=AppConfig.floatingBottomBarHideSearch))
+        }
+    }
+
+    internal fun publishedSidebarBackgroundPath(isNight:Boolean) = resolveSidebarBackgroundPath(publishedCurrentEntry(isNight))
+    internal fun publishedBottomWallpaperPath(isNight:Boolean) = resolveBottomWallpaperPath(publishedCurrentEntry(isNight))
+
+    @Synchronized
+    internal fun readCurrentMetadata(isNight:Boolean):Pair<Entry,String> =
+        currentEntry(isNight) to currentSignature(isNight)
+
+    internal fun isPublishedCurrent(isNight:Boolean, owner:String, entry:Entry):Boolean {
+        if(activeDirName(isNight)!=owner) return false
+        if(owner==DEFAULT_DIR_NAME) return entry.dirName==DEFAULT_DIR_NAME
+        val cached=if(isNight) currentNightEntryCache else currentDayEntryCache
+        return cached?.dirName==owner && cached.entry==entry
     }
 
     fun currentSignature(isNight: Boolean): String {
@@ -234,13 +283,22 @@ object NavigationBarIconConfig {
         }
     }
 
+    @Synchronized
     fun select(entry: Entry) {
+        iconCatalogGeneration++
         val key = if (entry.config.isNightMode) activeNightKey else activeDayKey
         appCtx.putPrefString(key, entry.dirName)
+        if(entry.source!=Source.REMOTE && entry.dirName!=DEFAULT_DIR_NAME) {
+            val receipt=CachedEntry(entry.dirName,-1,entry.copy(config=entry.config.copy(icons=entry.config.icons.toMutableMap())))
+            if(entry.config.isNightMode) currentNightEntryCache=receipt else currentDayEntryCache=receipt
+            publishMetadata(entry.config.isNightMode,receipt)
+        }
     }
 
-    fun applyCurrentBottomConfig(isNight: Boolean) {
-        val config = normalizeConfig(currentEntry(isNight).config)
+    fun applyCurrentBottomConfig(isNight: Boolean) = applyResolvedBottomConfig(currentEntry(isNight))
+
+    internal fun applyResolvedBottomConfig(entry: Entry) {
+        val config = normalizeConfig(entry.config)
         AppConfig.bottomBarLayoutMode = config.layoutMode
         AppConfig.bottomBarSidebarGravity = config.sidebarGravity
         AppConfig.bottomBarEffectMode = config.effectMode
@@ -320,6 +378,7 @@ object NavigationBarIconConfig {
         }
     }
 
+    @Synchronized
     fun addOrUpdate(config: Config, oldEntry: Entry? = null): Entry {
         val name = config.name.trim().ifBlank { defaultName(config.isNightMode) }
         val keepOldDir = oldEntry != null &&
@@ -336,7 +395,14 @@ object NavigationBarIconConfig {
             throw IllegalArgumentException(appCtx.getString(R.string.navigation_bar_name_exists))
         }
         val dir = localDir(config.isNightMode, dirName).apply { mkdirs() }
-        val source = normalizeConfig(config)
+        val latest = if (keepOldDir) readEntry(dir) else null
+        val safeConfig = if (latest != null && oldEntry != null && latest.config.icons != oldEntry.config.icons) {
+            // An unrelated settings edit may preserve the latest icon refs, but cannot
+            // silently overwrite a concurrent icon change with a stale map.
+            require(config.icons == oldEntry.config.icons) { "Navigation icon package has changed; reopen the editor" }
+            config.copy(icons=latest.config.icons.toMutableMap())
+        } else config
+        val source = normalizeConfig(safeConfig)
         val normalized = source.copy(
             name = name,
             layoutMode = source.layoutMode,
@@ -348,9 +414,24 @@ object NavigationBarIconConfig {
             updatedAt = System.currentTimeMillis(),
             icons = source.icons.toMutableMap()
         )
-        File(dir, packageFileName).writeText(GSON.toJson(normalized))
+        val atomic = AtomicFile(File(dir, packageFileName))
+        val output = atomic.startWrite()
+        try {
+            output.write(GSON.toJson(normalized).toByteArray(Charsets.UTF_8))
+            atomic.finishWrite(output)
+        } catch (error: Throwable) {
+            atomic.failWrite(output)
+            throw error
+        }
+        check(readConfig(dir) == normalized) { "Navigation icon configuration commit could not be verified" }
         clearRuntimeCache()
-        return Entry(normalized, Source.LOCAL, dirName, localDir = dir)
+        val committed=Entry(normalized, Source.LOCAL, dirName, localDir = dir)
+        if(activeDirName(normalized.isNightMode)==dirName) {
+            val receipt=CachedEntry(dirName,File(dir,packageFileName).lastModified(),committed)
+            if(normalized.isNightMode)currentNightEntryCache=receipt else currentDayEntryCache=receipt
+            publishMetadata(normalized.isNightMode,receipt)
+        }
+        return committed
     }
 
     private fun localNameExists(isNightMode: Boolean, name: String, excludeDirName: String? = null): Boolean {
@@ -370,6 +451,7 @@ object NavigationBarIconConfig {
         }
     }
 
+    @Synchronized
     fun deleteLocal(entry: Entry) {
         if (entry.dirName == DEFAULT_DIR_NAME) return
         FileUtils.delete(entry.localDir ?: localDir(entry.config.isNightMode, entry.dirName), deleteRootDir = true)
@@ -472,6 +554,7 @@ object NavigationBarIconConfig {
         }
     }
 
+    @Synchronized
     fun copyEntryForMode(entry: Entry, isNightMode: Boolean): Entry? {
         if (entry.config.isNightMode == isNightMode) return entry
         if (entry.dirName == DEFAULT_DIR_NAME) return null
@@ -508,75 +591,161 @@ object NavigationBarIconConfig {
         AppCloudStorage.deleteNavigationBarPackage(entry.config.isNightMode, entry.dirName, containerId, scope)
     }
 
-    fun saveIconToPackage(
-        context: Context,
-        uri: Uri,
-        entry: Entry,
-        itemKey: String,
-        selected: Boolean,
-        targetSize: Int
-    ): Entry {
-        if (entry.dirName == DEFAULT_DIR_NAME) {
-            throw IllegalArgumentException(context.getString(R.string.navigation_bar_default_readonly))
-        }
-        val bitmap = decodeIconBitmap(context, uri, targetSize) ?: throw IllegalArgumentException(context.getString(R.string.navigation_icon_decode_failed))
-        val output = drawCenteredIcon(bitmap, targetSize)
-        if (bitmap !== output && !bitmap.isRecycled) bitmap.recycle()
-        val dirName = entry.dirName.ifBlank {
-            entry.config.name.normalizeFileName().ifBlank { "navigation_${System.currentTimeMillis()}" }
-        }
-        val dir = entry.localDir ?: localDir(entry.config.isNightMode, dirName).apply { mkdirs() }
-        val state = if (selected) STATE_SELECTED else STATE_NORMAL
-        val fileName = "${itemKey}_$state.png"
-        val file = File(dir, fileName)
-        FileOutputStream(file).use { output.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        if (!output.isRecycled) output.recycle()
-        val config = entry.config.copy(icons = entry.config.icons.toMutableMap())
-        config.icons[iconKey(itemKey, state)] = fileName
-        return addOrUpdate(config, entry)
+    private fun menuIconStore(context: Context, dir: File) = MenuIconAssetStore(
+        dir, context.contentResolver, { file, mime, revision -> validateMenuIconFile(context, file, mime, revision) }
+    )
+
+    /** Full IO revision snapshot. Only published receipts enter composition. */
+    internal suspend fun snapshotMenuIcons(context: Context, entry: Entry): Map<String, MenuIconLocalAsset> = withContext(Dispatchers.IO) {
+        if (entry.dirName == DEFAULT_DIR_NAME || entry.config.icons.isEmpty()) return@withContext emptyMap()
+        val dir = entry.localDir ?: localDir(entry.config.isNightMode, entry.dirName)
+        val store = menuIconStore(context, dir)
+        entry.config.icons.mapNotNull { (key, path) ->
+            val file = File(path).let { if (it.isAbsolute) it else File(dir, path) }
+            val receipt = if (file.extension.equals("ico", true)) {
+                // Old raw ICO files are not a Coil format. Preserve the original;
+                // publish only extracted PNG through the same validated store.
+                try { store.saveStream { file.inputStream().use { ByteArrayInputStream(NavigationMenuIconIco.extract(it)) } } }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { null }
+            } else store.snapshot(file.absolutePath)
+            receipt?.let { key to MenuIconLocalAsset(it.path, it.revision) }
+        }.toMap()
     }
 
-    fun saveSingleIconToPackage(
-        context: Context,
-        uri: Uri,
-        entry: Entry,
-        itemKey: String,
-        targetSize: Int
-    ): Entry {
-        if (entry.dirName == DEFAULT_DIR_NAME) {
-            throw IllegalArgumentException(context.getString(R.string.navigation_bar_default_readonly))
+    internal data class CurrentMenuIconSnapshot internal constructor(
+        val night:Boolean, val owner:String, val generation:Long,
+        val config:Config, val assets:Map<String,MenuIconLocalAsset>, val managedKeys:Set<String>,
+    )
+
+    private data class IconConfigTicket(val owner:String,val generation:Long,val entry:Entry)
+
+    /** One exact config read before IO asset work, then recheck under the same
+     * writer monitor. UI only receives immutable published receipts and may
+     * compare current generation without acquiring a lock or reading disk. */
+    internal suspend fun snapshotCurrentMenuIcons(context:Context,night:Boolean):CurrentMenuIconSnapshot? =
+        withContext(Dispatchers.IO) {
+            val ticket=synchronized(this@NavigationBarIconConfig) {
+                val owner=activeDirName(night)
+                val entry=if(owner==DEFAULT_DIR_NAME)defaultEntry(night)
+                    else readEntry(localDir(night,owner)) ?: return@withContext null
+                IconConfigTicket(owner,iconCatalogGeneration,entry)
+            }
+            val assets=snapshotMenuIcons(context,ticket.entry)
+            val dir=ticket.entry.localDir?.canonicalFile
+            val managed=if(dir==null)emptySet() else assets.mapNotNull { (key,asset) ->
+                val path=ticket.entry.config.icons[key] ?: return@mapNotNull null
+                val original=runCatching { File(path).let { if(it.isAbsolute)it else File(dir,it.path) }.canonicalFile }
+                    .getOrNull() ?: return@mapNotNull null
+                val digest=MANAGED_ICON_NAME.matchEntire(original.name)?.groupValues?.get(1)
+                key.takeIf { original.parentFile==dir && original.path==asset.path &&
+                    digest!=null && asset.revision.startsWith("sha256:$digest:") }
+            }.toSet()
+            synchronized(this@NavigationBarIconConfig) {
+                if(activeDirName(night)!=ticket.owner || iconCatalogGeneration!=ticket.generation) return@withContext null
+                val latest=if(ticket.owner==DEFAULT_DIR_NAME)defaultEntry(night)
+                    else readEntry(localDir(night,ticket.owner)) ?: return@withContext null
+                if(latest.config!=ticket.entry.config) return@withContext null
+                val metadata=CachedEntry(ticket.owner,latest.localDir?.let { File(it,packageFileName).lastModified() } ?: 0,latest)
+                if(night)currentNightEntryCache=metadata else currentDayEntryCache=metadata
+                publishMetadata(night,metadata)
+                CurrentMenuIconSnapshot(night,ticket.owner,ticket.generation,
+                    latest.config.copy(icons=latest.config.icons.toMutableMap()),assets.toMap(),managed.toSet())
+            }
         }
-        val bitmap = decodeIconBitmap(context, uri, targetSize)
-            ?: throw IllegalArgumentException(context.getString(R.string.navigation_icon_decode_failed))
-        val output = drawCenteredIcon(bitmap, targetSize)
-        if (bitmap !== output && !bitmap.isRecycled) bitmap.recycle()
-        val dirName = entry.dirName.ifBlank {
-            entry.config.name.normalizeFileName().ifBlank { "navigation_${System.currentTimeMillis()}" }
-        }
-        val dir = entry.localDir ?: localDir(entry.config.isNightMode, dirName).apply { mkdirs() }
-        val fileName = "${itemKey}_single.png"
-        val file = File(dir, fileName)
-        FileOutputStream(file).use { output.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        if (!output.isRecycled) output.recycle()
-        val config = entry.config.copy(icons = entry.config.icons.toMutableMap())
-        config.icons[singleIconKey(itemKey)] = fileName
-        return addOrUpdate(config, entry)
+
+    private val MANAGED_ICON_NAME=Regex("menu-icon-([0-9a-f]{64})\\.(png|jpg|webp|gif|bmp|svg)")
+
+    internal fun isCurrentMenuIconSnapshot(snapshot:CurrentMenuIconSnapshot):Boolean {
+        if(snapshot.generation!=iconCatalogGeneration || activeDirName(snapshot.night)!=snapshot.owner)return false
+        val published=if(snapshot.night)publishedNightEntry else publishedDayEntry
+        return published?.dirName==snapshot.owner && published.entry.config==snapshot.config
     }
 
-    fun clearIcon(entry: Entry, itemKey: String, selected: Boolean): Entry {
-        if (entry.dirName == DEFAULT_DIR_NAME) return entry
-        val state = if (selected) STATE_SELECTED else STATE_NORMAL
-        val config = entry.config.copy(icons = entry.config.icons.toMutableMap())
-        config.icons.remove(iconKey(itemKey, state))
-        return addOrUpdate(config, entry)
+    /** Refresh-only notification after a durable icon commit. Unrelated
+     * package changes may advance the global generation; they must not
+     * suppress refreshing the still-active owner. Never reapply this Entry. */
+    internal fun isActiveCommittedIconOwner(entry:Entry):Boolean =
+        entry.dirName!=DEFAULT_DIR_NAME && matchesActiveNavigationIconOwner(activeDirName(entry.config.isNightMode),entry.dirName)
+
+    internal fun iconAssetKey(itemKey: String, selected: Boolean): String =
+        iconKey(itemKey, if (selected) STATE_SELECTED else STATE_NORMAL)
+
+    internal fun singleIconAssetKey(itemKey: String): String = singleIconKey(itemKey)
+
+    private fun latestIconEntry(expected: Entry): Entry {
+        if (expected.dirName.isBlank()) return expected
+        val current = readEntry(expected.localDir ?: localDir(expected.config.isNightMode, expected.dirName))
+            ?: throw IllegalStateException("Navigation icon package was removed")
+        require(current.config == expected.config) { "Navigation icon package has changed; reopen the editor" }
+        return current
     }
 
-    fun clearSingleIcon(entry: Entry, itemKey: String): Entry {
-        if (entry.dirName == DEFAULT_DIR_NAME) return entry
-        val config = entry.config.copy(icons = entry.config.icons.toMutableMap())
-        config.icons.remove(singleIconKey(itemKey))
-        return addOrUpdate(config, entry)
+    private suspend fun editIcon(context: Context, uri: Uri?, entry: Entry, key: String): Entry = withContext(Dispatchers.IO) {
+        iconEditorMutex.withLock {
+            require(entry.dirName != DEFAULT_DIR_NAME) { context.getString(R.string.navigation_bar_default_readonly) }
+            val (current,editGeneration)=synchronized(this@NavigationBarIconConfig) {
+                latestIconEntry(entry) to iconCatalogGeneration
+            }
+            if (uri == null && current.dirName.isBlank()) return@withLock current
+            // Use a fresh unique provisional directory for a new package: an aborted
+            // save may leave a harmless orphan, never overwrite another package.
+            val dirName = current.dirName.ifBlank { "${current.config.name.normalizeFileName().ifBlank { "navigation" }}_${UUID.randomUUID()}" }
+            val dir = current.localDir ?: localDir(current.config.isNightMode, dirName)
+            check(dir.canonicalFile == localDir(current.config.isNightMode,dirName).canonicalFile &&
+                dir.canonicalFile.parentFile == typeDir(current.config.isNightMode).canonicalFile) {
+                "Navigation icon package path is not owned by this mode"
+            }
+            val receipt = if (uri != null) {
+                require(uri.scheme in setOf("content","file")) { "Menu icon must be a local file or content URI" }
+                val store = menuIconStore(context,dir)
+                store.saveStream {
+                    val input = context.contentResolver.openInputStream(uri)?.buffered()
+                        ?: throw IllegalArgumentException("Cannot open icon")
+                    try {
+                        input.mark(6)
+                        val prefix=ByteArray(6)
+                        var count=0
+                        while(count<prefix.size) {
+                            val n=input.read(prefix,count,prefix.size-count)
+                            if(n<0) break
+                            require(n>0) { "Icon input stalled" }
+                            count+=n
+                        }
+                        input.reset()
+                        if(count==6 && NavigationMenuIconIco.isContainerHeader(prefix)) {
+                            ByteArrayInputStream(input.use(NavigationMenuIconIco::extract))
+                        } else input
+                    } catch(error:Throwable) { input.close(); throw error }
+                }
+            } else null
+            // Revalidate exact config after the suspend/decode and before publication.
+            // Do not delete uncertain previous paths: legacy package copies/refs may share them.
+            synchronized(this@NavigationBarIconConfig) {
+                require(iconCatalogGeneration==editGeneration) { "Navigation icon package changed while saving; reopen the editor" }
+                val latest=latestIconEntry(current)
+                val config=latest.config.copy(icons=latest.config.icons.toMutableMap())
+                if (receipt == null) config.icons.remove(key) else {
+                    val published=File(receipt.path).canonicalFile
+                    check(published.parentFile == dir.canonicalFile && published.isFile) { "Icon publication no longer exists" }
+                    config.icons[key]=published.name
+                }
+                addOrUpdate(config,latest.copy(dirName=dirName,localDir=dir))
+            }
+        }
     }
+
+    suspend fun saveIconToPackage(context: Context, uri: Uri, entry: Entry, itemKey: String, selected: Boolean): Entry =
+        editIcon(context,uri,entry,iconAssetKey(itemKey,selected))
+
+    suspend fun saveSingleIconToPackage(context: Context, uri: Uri, entry: Entry, itemKey: String): Entry =
+        editIcon(context,uri,entry,singleIconAssetKey(itemKey))
+
+    suspend fun clearIcon(context: Context, entry: Entry, itemKey: String, selected: Boolean): Entry =
+        editIcon(context,null,entry,iconAssetKey(itemKey,selected))
+
+    suspend fun clearSingleIcon(context: Context, entry: Entry, itemKey: String): Entry =
+        editIcon(context,null,entry,singleIconAssetKey(itemKey))
 
     fun saveSidebarBackgroundToPackage(
         context: Context,
@@ -656,6 +825,11 @@ object NavigationBarIconConfig {
         val config = entry.config.copy(icons = entry.config.icons.toMutableMap())
         config.wallpaperPath = null
         return addOrUpdate(config, entry)
+    }
+
+    /** Stock selector metadata for the invisible native menu model; custom assets are Compose only. */
+    fun applyStockTo(menu: Menu, context: Context) {
+        items.forEach { item -> menu.findItem(item.menuId)?.icon = ContextCompat.getDrawable(context,item.defaultIconRes) }
     }
 
     fun applyTo(menu: Menu, context: Context, isNight: Boolean): Boolean {
@@ -846,14 +1020,19 @@ object NavigationBarIconConfig {
         return Entry(config, Source.LOCAL, dir.name, localDir = dir)
     }
 
+    private fun atomicRecoveryPending(file:File):Boolean =
+        File(file.path+".bak").exists() || File(file.path+".new").exists()
+
+    @Synchronized
     private fun readConfig(dir: File): Config? {
-        val file = File(dir, packageFileName)
-        if (!file.exists()) return null
-        return GSON.fromJsonObject<Config>(file.readText()).getOrNull()?.let(::normalizeConfig)
+        // openRead recovers the pre-29 .bak, including missing base file, and
+        // cleans the modern unfinished .new. Serialize with active writes.
+        val raw = readNavigationAtomicText(File(dir,packageFileName)) ?: return null
+        return GSON.fromJsonObject<Config>(raw).getOrNull()?.let(::normalizeConfig)
     }
 
     private fun importZipInternal(zipFile: File, remoteUpdatedAt: Long = 0L): Entry {
-        val unzipDir = tempDir.getFile("import_${System.currentTimeMillis()}").apply {
+        val unzipDir = tempDir.getFile("import_${UUID.randomUUID()}").apply {
             if (exists()) FileUtils.delete(this, deleteRootDir = true)
             mkdirs()
         }
@@ -871,14 +1050,28 @@ object NavigationBarIconConfig {
             }
             val dirName = config.name.normalizeFileName().ifBlank { "navigation_${System.currentTimeMillis()}" }
             val targetDir = localDir(config.isNightMode, dirName)
-            if (targetDir.exists()) {
-                FileUtils.delete(targetDir, deleteRootDir = true)
+            val staged = File(tempDir,"publish_${UUID.randomUUID()}")
+            val previous = File(tempDir,"previous_${UUID.randomUUID()}")
+            try {
+                check(packageFile.parentFile?.copyRecursively(staged,overwrite=true)==true) { "Navigation package staging failed" }
+                // An imported backup may refer to an earlier package config.
+                AtomicFile(File(staged,packageFileName)).delete()
+                File(staged,packageFileName).writeText(GSON.toJson(config))
+                synchronized(this@NavigationBarIconConfig) {
+                    val hadPrevious=targetDir.exists()
+                    if(hadPrevious) check(targetDir.renameTo(previous)) { "Navigation package backup failed" }
+                    if(!staged.renameTo(targetDir)) {
+                        if(hadPrevious) check(previous.renameTo(targetDir)) { "Navigation package rollback failed" }
+                        error("Navigation package publication failed")
+                    }
+                    clearRuntimeCache()
+                }
+                if(previous.exists()) FileUtils.delete(previous,deleteRootDir=true)
+                Entry(config, Source.LOCAL, dirName, localDir = targetDir, remoteUpdatedAt = remoteUpdatedAt)
+            } finally {
+                if(staged.exists()) FileUtils.delete(staged,deleteRootDir=true)
+                // A failed rollback preserves the previous directory for recovery.
             }
-            targetDir.mkdirs()
-            packageFile.parentFile?.copyRecursively(targetDir, overwrite = true)
-            File(targetDir, packageFileName).writeText(GSON.toJson(config))
-            clearRuntimeCache()
-            Entry(config, Source.LOCAL, dirName, localDir = targetDir, remoteUpdatedAt = remoteUpdatedAt)
         } finally {
             FileUtils.delete(unzipDir, deleteRootDir = true)
         }
@@ -1219,7 +1412,9 @@ object NavigationBarIconConfig {
         return BitmapDrawable(context.resources, bitmap)
     }
 
+    @Synchronized
     private fun clearRuntimeCache() {
+        iconCatalogGeneration++
         currentDayEntryCache = null
         currentNightEntryCache = null
         synchronized(iconBitmapCache) {
@@ -1432,3 +1627,7 @@ object NavigationBarIconConfig {
         val name: String = ""
     )
 }
+
+
+internal fun matchesActiveNavigationIconOwner(active:String,committed:String):Boolean =
+    active==committed && committed.isNotBlank()

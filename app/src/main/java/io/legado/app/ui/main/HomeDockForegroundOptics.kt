@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -60,6 +61,23 @@ internal class HomeDockForegroundRecording(private val layer: GraphicsLayer):Hom
     private data class CoordinateKey(val root:LayoutCoordinates,val extent:IntSize,val origin:Offset)
     private var coordinateKey:CoordinateKey?=null
     private var desiredContent:Any?=null
+    private var originalIconIds = emptySet<Int>()
+    private var badgeIds = emptySet<Int>()
+    private var recordingActualGlyphs=false
+    private val stockDrawnThisRecording=mutableSetOf<Int>()
+    private var recordedStockFallbackIds=emptySet<Int>()
+    fun stockFallbackDrawn(id:Int) {
+        if(recordingActualGlyphs) stockDrawnThisRecording+=id
+    }
+    private data class GlyphPosition(val coordinates: LayoutCoordinates, val origin: Offset?, val size: IntSize)
+    private val iconPositions = mutableMapOf<Int,GlyphPosition>()
+    private val badgePositions = mutableMapOf<Int,GlyphPosition>()
+    private fun position(target: MutableMap<Int,GlyphPosition>,id:Int,c:LayoutCoordinates) {
+        val value = GlyphPosition(c,RawBackdropReader.unitWindowOrigin(c),c.size)
+        if(target.put(id,value)!=value) revision++
+    }
+    internal fun iconPosition(id:Int,c:LayoutCoordinates) = position(iconPositions,id,c)
+    internal fun badgePosition(id:Int,c:LayoutCoordinates) = position(badgePositions,id,c)
     private var revision by mutableIntStateOf(0)
     private var recordAttempts=0
     private var recordingCount=0
@@ -80,15 +98,23 @@ internal class HomeDockForegroundRecording(private val layer: GraphicsLayer):Hom
         coordinates = null
         coordinateKey=null
         desiredContent=null
+        iconPositions.clear(); badgePositions.clear()
+        originalIconIds=emptySet(); badgeIds=emptySet()
+        recordedStockFallbackIds=emptySet(); stockDrawnThisRecording.clear()
         gate.clear()
         revision++
     }
 
     @Composable
-    internal fun modifier(contentKey: Any): Modifier {
+    internal fun modifier(contentKey: Any, live: Boolean = false, originalIconIds: Set<Int> = emptySet(), badgeIds: Set<Int> = emptySet()): Modifier {
         // Publish the composed key, not only the last completed display list.
         // An old layer must never be sampled while a changed row is pending.
-        SideEffect { if(desiredContent!=contentKey) { desiredContent=contentKey;revision++ } }
+        SideEffect { if(desiredContent!=contentKey || this.originalIconIds!=originalIconIds || this.badgeIds!=badgeIds) {
+            desiredContent=contentKey
+            this.originalIconIds=originalIconIds
+            this.badgeIds=badgeIds
+            revision++
+        } }
         return Modifier.onGloballyPositioned {
             coordinates=it
             val origin=RawBackdropReader.unitWindowOrigin(it)
@@ -105,14 +131,19 @@ internal class HomeDockForegroundRecording(private val layer: GraphicsLayer):Hom
                 return@drawWithContent
             }
             val key = HomeDockMotionPolicy.GlyphKey(contentKey,extent.width,extent.height,layoutDirection.name)
-            if (gate.needsRecord(key)) {
+            if (live || gate.needsRecord(key)) {
                 recordAttempts++
+                val previous = gate.captured
+                stockDrawnThisRecording.clear()
                 val good = runCatching {
-                    layer.record(size=extent) { this@drawWithContent.drawContent() }
+                    recordingActualGlyphs=true
+                    try { layer.record(size=extent) { this@drawWithContent.drawContent() } }
+                    finally { recordingActualGlyphs=false }
                 }.isSuccess && layer.size == extent
+                recordedStockFallbackIds=if(good) stockDrawnThisRecording.toSet() else emptySet()
                 gate.recordResult(key,good)
                 if (good) recordingCount++
-                revision++
+                if (!live || previous != gate.captured) revision++
             }
             if (gate.captured == key && layer.size == extent) drawLayer(layer) else drawContent()
         }
@@ -147,6 +178,27 @@ internal class HomeDockForegroundRecording(private val layer: GraphicsLayer):Hom
         return Plan(offset.x,offset.y)
     }
 
+    /** Actual custom glyph rectangle, excluding the independently positioned badge.
+     * If any required layout source is not current, decline the optical pass rather
+     * than tint a custom icon or blanket-disable stock accent. */
+    private fun originalRegions(p: Plan): List<Rect>? {
+        val actualExclusions=homeDockConservativeOriginalIds(originalIconIds,recordedStockFallbackIds)
+        if(actualExclusions.isEmpty()) return emptyList()
+        val source=coordinates ?: return null
+        fun local(position: GlyphPosition?):Rect? {
+            val child=position?.coordinates?.takeIf { it.isAttached } ?: return null
+            if(RawBackdropReader.root(child)!==RawBackdropReader.root(source) ||
+                RawBackdropReader.unitWindowOrigin(child)==null) return null
+            return runCatching { source.localBoundingBoxOf(child,clipBounds=true).translate(Offset(-p.offsetX,-p.offsetY)) }
+                .getOrNull()?.takeIf { !it.isEmpty }
+        }
+        return actualExclusions.flatMap { id ->
+            val icon=local(iconPositions[id]) ?: return null
+            val badge=if(id in badgeIds) local(badgePositions[id]) ?: return null else null
+            subtractHomeDockRect(icon,badge)
+        }
+    }
+
     /** Composite page from the original route recording, then tint ONLY the
      * foreground alpha inside the lens. The temporary saveLayer is restricted
      * to this lens extent, never an additional retained foreground recording. */
@@ -154,6 +206,7 @@ internal class HomeDockForegroundRecording(private val layer: GraphicsLayer):Hom
                         page: RawBackdropReader, tint: Color, glyphTint: Paint): Boolean {
         sampleAttempts++
         val p = plan(consumer) ?: return false
+        val original = originalRegions(p) ?: return false
         with(page) { with(scope) { drawBackdrop(density,consumer,null) } }
         if (!page.sampledThisPass) return false
         with(scope) {
@@ -161,16 +214,42 @@ internal class HomeDockForegroundRecording(private val layer: GraphicsLayer):Hom
             val bounds=Rect(0f,0f,consumer.size.width.toFloat(),consumer.size.height.toFloat())
             clipRect(0f,0f,bounds.right,bounds.bottom) {
                 val canvas=drawContext.canvas
-                canvas.saveLayer(bounds,glyphTint)
+                // One bounded tinted pass, excluding only actual successful
+                // custom icon areas. Reuse that same recorded display list
+                // unfiltered inside those disjoint regions; no new bitmap/layer.
+                canvas.save()
                 try {
-                    translate(left=-p.offsetX,top=-p.offsetY) { drawLayer(layer) }
+                    original.forEach { canvas.clipRect(it,ClipOp.Difference) }
+                    canvas.saveLayer(bounds,glyphTint)
+                    try { translate(left=-p.offsetX,top=-p.offsetY) { drawLayer(layer) } }
+                    finally { canvas.restore() }
                 } finally { canvas.restore() }
+                original.forEach { region ->
+                    clipRect(region.left,region.top,region.right,region.bottom) {
+                        translate(left=-p.offsetX,top=-p.offsetY) { drawLayer(layer) }
+                    }
+                }
             }
         }
         sampleCount++
         peakSamplePixels=maxOf(peakSamplePixels,consumer.size.width.toLong()*consumer.size.height)
         return true
     }
+}
+
+/** Never trust a delayed success/error callback to classify pixels already
+ * drawn. Candidate mask persists until a terminal stock draw in THIS record. */
+internal fun homeDockConservativeOriginalIds(candidates:Set<Int>,sameRecordStock:Set<Int>):Set<Int> =
+    candidates - sameRecordStock
+
+/** Subtract the actual badge extent without touching labels or neighbour slots. */
+internal fun subtractHomeDockRect(icon: Rect, badge: Rect?): List<Rect> {
+    if(badge==null || !icon.overlaps(badge)) return listOf(icon)
+    val b=icon.intersect(badge)
+    return listOf(Rect(icon.left,icon.top,icon.right,b.top),
+        Rect(icon.left,b.bottom,icon.right,icon.bottom),
+        Rect(icon.left,b.top,b.left,b.bottom),
+        Rect(b.right,b.top,icon.right,b.bottom)).filter { !it.isEmpty }
 }
 
 @Composable

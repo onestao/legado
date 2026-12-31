@@ -1,15 +1,7 @@
 package io.legado.app.ui.main
 
-import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Rect
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffColorFilter
 import android.os.Build
-import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
-import android.widget.ImageView
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
@@ -45,10 +37,13 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Text
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
@@ -56,8 +51,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
@@ -72,9 +65,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.LayoutCoordinates
+import io.legado.app.ui.widget.compose.menuicon.menuIconMemoryKey
+import io.legado.app.ui.widget.compose.menuicon.menuIconTargetPixels
+import coil3.size.Scale
+import coil3.size.Precision
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
@@ -83,9 +80,12 @@ import io.legado.app.ui.widget.StableLiquidGlassView
 import io.legado.app.ui.widget.compose.rawNativeBackdrop
 import io.legado.app.ui.widget.compose.RawBackdropReader
 import io.legado.app.ui.widget.compose.LegadoBackdrop
+import androidx.compose.ui.res.dimensionResource
+import io.legado.app.R
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
+import io.legado.app.ui.widget.compose.menuicon.MenuIconResultState
+import io.legado.app.ui.widget.compose.menuicon.MenuIconResultPhase
 import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.rememberUiDesignSettings
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
@@ -104,6 +104,7 @@ internal data class MainChromeTab(
     val longPress: Boolean = false,
     val enabled: Boolean = true,
     val shortTitle: String = title,
+    val glyph: HomeMenuIconSpec? = null,
 )
 
 internal data class MainChromeSnapshot(
@@ -114,6 +115,7 @@ internal data class MainChromeSnapshot(
     val pagerProgress: MainChromePagerProgress? = null,
     val liquidLensReady: Boolean = false,
     val lensDepthDp: Float = 10f,
+    val eInk: Boolean = false,
 )
 
 /** Visual progress follows actual ViewPager content scroll; never selects a route. */
@@ -142,30 +144,7 @@ internal object MainChromeNavigationPolicy {
         standard || localFloatingIndicator
 }
 
-/** Snapshot the stateful icon without altering the Menu-owned drawable or its callback. */
-internal fun Drawable?.snapshotMainChromeIcon(context: Context, selected: Boolean): Drawable? {
-    val original = this ?: return null
-    val state = if (selected) intArrayOf(android.R.attr.state_checked, android.R.attr.state_selected) else intArrayOf()
-    original.constantState?.newDrawable(context.resources)?.mutate()?.let { copy ->
-        copy.state = state
-        return copy
-    }
-    // Some custom provider drawables have no ConstantState. Preserve them as an isolated bitmap.
-    val oldBounds = Rect(original.bounds)
-    val oldState = original.state.clone()
-    return try {
-        val width = original.intrinsicWidth.coerceIn(1, 128)
-        val height = original.intrinsicHeight.coerceIn(1, 128)
-        val image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        original.state = state
-        original.setBounds(0, 0, width, height)
-        original.draw(Canvas(image))
-        BitmapDrawable(context.resources, image)
-    } finally {
-        original.bounds = oldBounds
-        original.state = oldState
-    }
-}
+
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -181,8 +160,15 @@ internal fun MainNativeChrome(snapshot: MainChromeSnapshot, onClick: (Int) -> Un
     onDockForegroundRecording: ((HomeDockOpticsProbe?) -> Unit)? = null,
     routeLensTint: Float = .35f,
 ) {
+    CompositionLocalProvider(LocalHomeMenuIconActive provides rememberHomeMenuHostVisible(LocalView.current)) {
     LegadoComposeTheme {
         if (snapshot.tabs.isEmpty()) return@LegadoComposeTheme
+        if (snapshot.eInk) {
+            // The native EInk shell owns only the opaque background and insets.
+            // Never instantiate motion, material, capture or individual ripples.
+            EInkHomeArtwork(snapshot,onClick,onLongClick)
+            return@LegadoComposeTheme
+        }
         val miuix = rememberUiDesignSettings().engine == UiDesignEngine.MIUIX
         // The existing host owns the glass/opacity/wallpaper and the system navigation inset.
         // The Miuix native bar exposes a RowScope slot; arbitrary user icons/badges require that slot
@@ -276,13 +262,21 @@ internal fun MainNativeChrome(snapshot: MainChromeSnapshot, onClick: (Int) -> Un
                 } }
                 val focused=interactionStates.firstOrNull { it.second }?.first
                 val hovered=interactionStates.firstOrNull { it.third }?.first
+                var iconResults by remember(glyphRecording) { mutableStateOf<Map<Int,MenuIconResultState>>(emptyMap()) }
                 val foreground: @Composable () -> Unit = {
                     // Actual committed glyphs are immutable through motion.
                     // Only the real optical overlay filters spatial pixels;
                     // failure cannot suppress accent, filled icon or bold.
+                    val hostActive=LocalHomeMenuIconActive.current
+                    val admission=homeDockGlyphAdmission(hostActive,snapshot.tabs.filter { tab ->
+                        val selected=tab.menuId==snapshot.selectedMenuId
+                        (tab.glyph ?: homeMenuIconSpec(homeMenuIconKey(tab.menuId),emptyMap())).candidates(selected).isNotEmpty()
+                    }.map { it.menuId }.toSet())
+                    // Visibility can change stock-only recording to a warm
+                    // custom result without an async cold-success invalidation.
                     val glyphKey=listOf(snapshot.tabs,snapshot.selectedMenuId,
                         miuix,surface,active,ink,inactive,density.density,density.fontScale,
-                        LocalTextStyle.current,MaterialTheme.typography)
+                        LocalTextStyle.current,MaterialTheme.typography,admission,iconResults.filterValues { !it.warm })
                     val slots: @Composable RowScope.() -> Unit = {
                         snapshot.tabs.forEach { tab -> key(tab.menuId) {
                             MainChromeSlot(tab, snapshot.selectedMenuId, standard=false,
@@ -291,7 +285,13 @@ internal fun MainNativeChrome(snapshot: MainChromeSnapshot, onClick: (Int) -> Un
                                 onClick=onClick,onLongClick=longAction,
                                 routeFloatingStyle=routeOwnedMaterial,
                                 recordableGlyph=glyphRecording!=null,
-                                recordableInteractionSource=interactions[tab.menuId])
+                                recordableInteractionSource=interactions[tab.menuId],
+                                onIconPosition=if(glyphRecording==null) null else { glyphRecording.iconPosition(tab.menuId,it) },
+                                onBadgePosition=if(glyphRecording==null) null else { glyphRecording.badgePosition(tab.menuId,it) },
+                                onStockFallbackDrawn=if(glyphRecording==null) null else { glyphRecording.stockFallbackDrawn(tab.menuId) },
+                                onIconResultChanged=if(glyphRecording==null) null else { event ->
+                                    iconResults = updateHomeDockIconResult(iconResults,tab.menuId,event)
+                                })
                         } }
                     }
                     val row: @Composable () -> Unit = {
@@ -304,7 +304,19 @@ internal fun MainNativeChrome(snapshot: MainChromeSnapshot, onClick: (Int) -> Un
                     if(glyphRecording!=null) {
                         // This is the one actual semantic row. It is drawn
                         // through the bounded glyph layer, never duplicated.
-                        Box(Modifier.fillMaxWidth().fillMaxHeight().then(glyphRecording.modifier(glyphKey))) { row() }
+                        val actualCustom = (if(hostActive) snapshot.tabs else emptyList()).mapNotNull { tab ->
+                            val selected = tab.menuId == snapshot.selectedMenuId
+                            val spec = tab.glyph ?: homeMenuIconSpec(homeMenuIconKey(tab.menuId),emptyMap())
+                            val px = menuIconTargetPixels(if(selected)26.dp else 24.dp,if(selected)26.dp else 24.dp,density.density)
+                            val result = iconResults[tab.menuId] ?: return@mapNotNull null
+                            if(result.phase !in setOf(MenuIconResultPhase.StaticSuccess,MenuIconResultPhase.AnimatedSuccess) ||
+                                spec.candidates(selected).none { menuIconMemoryKey(it,px.width,px.height,Scale.FIT,Precision.INEXACT)==result.requestKey }) null
+                            else tab.menuId to result.phase
+                        }.toMap()
+                        Box(Modifier.fillMaxWidth().fillMaxHeight().then(glyphRecording.modifier(glyphKey,
+                            live=actualCustom.values.any { it==MenuIconResultPhase.AnimatedSuccess },
+                            originalIconIds=admission.second,
+                            badgeIds=snapshot.tabs.filter { it.badge > 0 }.map { it.menuId }.toSet()))) { row() }
                     } else row()
                 }
                 if(routeOwnedMaterial) this@BoxWithConstraints.MainChromeGlassLens(
@@ -364,6 +376,34 @@ internal fun MainNativeChrome(snapshot: MainChromeSnapshot, onClick: (Int) -> Un
         }
         } // BoxWithConstraints
     }
+    }
+}
+
+/** Dedicated artwork-only route. Actual pager still owns selected/reselected
+ * logical IDs, the existing native shell owns size/insets, and no glass/motion
+ * machinery is even composed in this path. */
+@Composable
+private fun EInkHomeArtwork(snapshot:MainChromeSnapshot,onClick:(Int)->Unit,onLongClick:(Int)->Unit) {
+    val size=dimensionResource(if(snapshot.standard)R.dimen.main_bottom_standard_icon_size else R.dimen.main_bottom_nav_icon_size)
+    Row(Modifier.fillMaxWidth().fillMaxHeight().selectableGroup()) {
+        snapshot.tabs.forEach { tab -> key(tab.menuId) {
+            val selected=tab.menuId==snapshot.selectedMenuId
+            Box(Modifier.weight(1f).fillMaxHeight()
+                .combinedClickable(interactionSource=remember { MutableInteractionSource() },indication=null,
+                    role=Role.Tab,enabled=tab.enabled,onClick={onClick(tab.menuId)},
+                    onLongClick=if(tab.longPress) ({onLongClick(tab.menuId)}) else null)
+                .semantics {
+                    this.selected=selected
+                    contentDescription=if(tab.badge>0) "${tab.title} · ${tab.badge}" else tab.title
+                },contentAlignment=Alignment.Center) {
+                BadgedBox(badge={if(tab.badge>0) Badge { Text(tab.badge.toString(),maxLines=1) }}) {
+                    val spec=tab.glyph ?: homeMenuIconSpec(homeMenuIconKey(tab.menuId),emptyMap())
+                    HomeMenuIconView(spec,size,selected,tab.enabled,
+                        tint=tab.tint?.let { Color(it) } ?: MaterialTheme.colorScheme.onSurface)
+                }
+            }
+        } }
+    }
 }
 
 /** Native Material3 item supports arbitrary composable icons and badges, but not long press. */
@@ -414,6 +454,10 @@ private fun MainChromeSlot(
     routeFloatingStyle: Boolean = false,
     recordableGlyph: Boolean = false,
     recordableInteractionSource: MutableInteractionSource? = null,
+    onIconResultChanged: ((MenuIconResultState)->Unit)? = null,
+    onIconPosition: ((LayoutCoordinates)->Unit)? = null,
+    onBadgePosition: ((LayoutCoordinates)->Unit)? = null,
+    onStockFallbackDrawn:(()->Unit)? = null,
 ) {
     val selected = MainChromeNavigationPolicy.isSelected(tab.menuId, selectedMenuId)
     // The committed selection is the only filled/colored/bold state.
@@ -436,7 +480,7 @@ private fun MainChromeSlot(
     val pill = if (miuix) MiuixTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.primaryContainer
     val activeIcon = if (!standard) active else if (miuix) ink else MaterialTheme.colorScheme.onPrimaryContainer
     val iconColor = if (visualSelected) activeIcon else inactive
-    val stockTint = if (tab.tint != null) iconColor.copy(alpha = iconColor.alpha * if (tab.enabled) 1f else .38f).toArgb() else null
+    val stockTint = if (tab.tint != null) iconColor.toArgb() else null
     val shape = RoundedCornerShape(20.dp)
     Column(
         modifier = modifier.fillMaxHeight().clip(shape)
@@ -466,7 +510,8 @@ private fun MainChromeSlot(
             }
             MainChromeIcon(tab, if (!standard && visualSelected) 26 else 24,
                 visualSelected,stockTint,forceVisualSelectionState=routeFloatingStyle,
-                recordableGlyph=recordableGlyph)
+                recordableGlyph=recordableGlyph,onResultChanged=onIconResultChanged,
+                onIconPosition=onIconPosition,onBadgePosition=onBadgePosition,onStockFallbackDrawn=onStockFallbackDrawn)
         }
         // Same label baseline; selected route uses a distinct weight.
         // The full localized title remains the accessibility description.
@@ -485,75 +530,18 @@ private fun MainChromeSlot(
 
 @Composable
 private fun MainChromeIcon(tab: MainChromeTab, iconDp: Int, selected: Boolean, themeTint: Int? = tab.tint,
-                           forceVisualSelectionState: Boolean = false, recordableGlyph: Boolean = false) {
+                           forceVisualSelectionState: Boolean = false, recordableGlyph: Boolean = false,
+                           onResultChanged: ((MenuIconResultState)->Unit)? = null,
+                           onIconPosition: ((LayoutCoordinates)->Unit)? = null,
+                           onBadgePosition: ((LayoutCoordinates)->Unit)? = null,
+                           onStockFallbackDrawn:(()->Unit)? = null) {
     BadgedBox(badge = {
-        if (tab.badge > 0) Badge { Text(tab.badge.toString(), maxLines = 1) }
+        if (tab.badge > 0) Badge(modifier=if(onBadgePosition==null) Modifier else Modifier.onGloballyPositioned(onBadgePosition)) { Text(tab.badge.toString(), maxLines = 1) }
     }) {
-        if(recordableGlyph) MainChromeDrawableGlyph(tab,iconDp,selected,themeTint)
-        else AndroidView(
-            factory = { context -> MainChromeIconView(context).apply {
-                scaleType = ImageView.ScaleType.CENTER_INSIDE
-                importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                isFocusable = false
-                isClickable = false
-            } },
-            update = { view ->
-                view.isSelected = selected
-                view.isEnabled = tab.enabled
-                val drawable = tab.icon?.constantState?.newDrawable(view.resources)?.mutate() ?: tab.icon
-                drawable?.state = if (forceVisualSelectionState) {
-                    if (selected) intArrayOf(android.R.attr.state_checked,android.R.attr.state_selected) else intArrayOf()
-                } else tab.icon?.state ?: intArrayOf()
-                view.setImageDrawable(drawable)
-                if (themeTint != null) view.setColorFilter(themeTint) else view.clearColorFilter()
-            },
-            onRelease = { it.setImageDrawable(null) },
-            modifier = Modifier.size(iconDp.dp),
-        )
-    }
-}
-
-/** Actual original route drawable, rendered into the bounded glyph layer
- * as native Canvas drawing. No ImageView interop surface or invented icon. */
-@Composable
-private fun MainChromeDrawableGlyph(tab: MainChromeTab, iconDp:Int, selected:Boolean, themeTint:Int?) {
-    val context=LocalContext.current
-    // Snapshot/clone only when actual icon or style changes, never per lens frame.
-    val drawable=remember(tab.icon,selected,themeTint,tab.enabled,context) {
-        tab.icon.snapshotMainChromeIcon(context,selected)?.apply {
-            state=buildList<Int> {
-                if(tab.enabled) add(android.R.attr.state_enabled)
-                if(selected) {
-                    add(android.R.attr.state_checked);add(android.R.attr.state_selected)
-                }
-            }.toIntArray()
-            if(themeTint!=null) colorFilter=PorterDuffColorFilter(themeTint,PorterDuff.Mode.SRC_IN)
-            else clearColorFilter()
-        }
-    }
-    Canvas(Modifier.size(iconDp.dp)) {
-        val glyph=drawable ?: return@Canvas
-        val intrinsicW=glyph.intrinsicWidth.takeIf { it>0 } ?: size.width.roundToInt().coerceAtLeast(1)
-        val intrinsicH=glyph.intrinsicHeight.takeIf { it>0 } ?: size.height.roundToInt().coerceAtLeast(1)
-        val factor=minOf(size.width/intrinsicW,size.height/intrinsicH)
-        val w=(intrinsicW*factor).roundToInt().coerceAtLeast(1)
-        val h=(intrinsicH*factor).roundToInt().coerceAtLeast(1)
-        val left=((size.width-w)/2f).roundToInt()
-        val top=((size.height-h)/2f).roundToInt()
-        val oldBounds=Rect(glyph.bounds)
-        try {
-            glyph.setBounds(left,top,left+w,top+h)
-            drawIntoCanvas { glyph.draw(it.nativeCanvas) }
-        } finally { glyph.bounds=oldBounds }
-    }
-}
-
-/** Stock menus use state_checked (not state_selected) for the filled glyph. Keep both
- * states for theme-supplied selectors, without replacing their drawables. */
-internal class MainChromeIconView(context: Context) : ImageView(context) {
-    override fun onCreateDrawableState(extraSpace: Int): IntArray {
-        val state = super.onCreateDrawableState(extraSpace + 1)
-        if (isSelected) mergeDrawableStates(state, intArrayOf(android.R.attr.state_checked))
-        return state
+        val spec=tab.glyph ?: homeMenuIconSpec(homeMenuIconKey(tab.menuId),emptyMap())
+        HomeMenuIconView(spec,iconDp.dp,selected,tab.enabled,
+            themeTint?.let { Color(it) } ?: MaterialTheme.colorScheme.onSurfaceVariant,onResultChanged,
+            modifier=if(onIconPosition==null) Modifier else Modifier.onGloballyPositioned(onIconPosition),
+            onStockFallbackDrawn=onStockFallbackDrawn)
     }
 }

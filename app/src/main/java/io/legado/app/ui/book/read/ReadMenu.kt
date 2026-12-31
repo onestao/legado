@@ -1094,6 +1094,8 @@ class ReadMenu @JvmOverloads constructor(
     private var showCloudIcon by mutableStateOf(false)
     private var autoPageActive by mutableStateOf(false)
     private var buttonLayout by mutableStateOf(ReadMenuButtonConfig.defaultLayout())
+    private var buttonIconGeneration by mutableStateOf(0L)
+    private val buttonIconReceipts = ReaderMenuIconReceiptOwner()
     private var directReader by mutableStateOf(false)
     private var replaceRulesSupported by mutableStateOf(false)
     private var customButtonMetadata by mutableStateOf(emptyMap<Long, ReadMenuCustomButton>())
@@ -1949,6 +1951,8 @@ class ReadMenu @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
+        buttonIconGeneration++
+        buttonIconReceipts.reset(buttonIconGeneration)
         routeChrome.detach()
         onMenuOutEnd = null
         topMenuVisibility.targetState = false
@@ -2756,6 +2760,8 @@ class ReadMenu @JvmOverloads constructor(
                         firstRow = layout.firstRow,
                         secondRow = layout.secondRow,
                         customButtonMetadata = customButtonMetadata,
+                        iconGeneration = buttonIconGeneration,
+                        receiptOwner = buttonIconReceipts,
                         autoPageActive = autoPageActive,
                         isNightTheme = AppConfig.isNightTheme,
                         style = style,
@@ -2804,6 +2810,10 @@ class ReadMenu @JvmOverloads constructor(
             emptyMap()
         }
         buttonLayout = layout
+        // A READ_MENU_BUTTON_CHANGED/reset event may replace a legacy icon
+        // at exactly the same path and metadata; redraw only a fresh receipt.
+        buttonIconGeneration++
+        buttonIconReceipts.reset(buttonIconGeneration)
     }
 
     private fun handleMenuButtonClick(ref: ReadMenuButtonConfig.ButtonRef) {

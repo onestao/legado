@@ -1,6 +1,5 @@
 package io.legado.app.ui.book.read
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -29,22 +28,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import io.legado.app.ui.widget.compose.menuicon.MenuIconScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -596,7 +591,7 @@ private fun ReadMenuControlButton(
 }
 
 @Composable
-fun ReadMenuButtonGrid(
+internal fun ReadMenuButtonGrid(
     firstRow: List<ReadMenuButtonConfig.ButtonRef>,
     secondRow: List<ReadMenuButtonConfig.ButtonRef>,
     customButtonMetadata: Map<Long, ReadMenuCustomButton>,
@@ -609,7 +604,9 @@ fun ReadMenuButtonGrid(
     inactivePrime:Boolean=false,
     onViewportObserved: (() -> Unit)? = null,
     knownViewportWidthPx:Int?=null,
-    onWidthMismatch:(()->Unit)?=null
+    onWidthMismatch:(()->Unit)?=null,
+    iconGeneration: Long = 0L,
+    receiptOwner: ReaderMenuIconReceiptOwner? = null,
 ) {
     val hasFirstRow = firstRow.isNotEmpty()
     val hasSecondRow = secondRow.isNotEmpty()
@@ -634,7 +631,9 @@ fun ReadMenuButtonGrid(
                     style = style,
                     onClick = onClick,
                     onLongClick = onLongClick,
-                    inactivePrime=inactivePrime
+                    inactivePrime=inactivePrime,
+                    iconGeneration=iconGeneration,
+                    receiptOwner=receiptOwner
                 )
             }
             if (hasSecondRow) {
@@ -647,7 +646,9 @@ fun ReadMenuButtonGrid(
                     style = style,
                     onClick = onClick,
                     onLongClick = onLongClick,
-                    inactivePrime=inactivePrime
+                    inactivePrime=inactivePrime,
+                    iconGeneration=iconGeneration,
+                    receiptOwner=receiptOwner
                 )
             }
         }
@@ -664,7 +665,9 @@ private fun ReadMenuButtonRow(
     style: AppDialogStyle,
     onClick: (ReadMenuButtonConfig.ButtonRef) -> Unit,
     onLongClick: (ReadMenuButtonConfig.ButtonRef) -> Boolean,
-    inactivePrime:Boolean=false
+    inactivePrime:Boolean=false,
+    iconGeneration: Long = 0L,
+    receiptOwner: ReaderMenuIconReceiptOwner? = null,
 ) {
     // ButtonRef and normalized row lists are value data from the config.
     val pages = remember(buttons, perPage) { buttons.chunked(perPage) }
@@ -672,7 +675,7 @@ private fun ReadMenuButtonRow(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             page.forEach { ref ->
                 ReadMenuButton(ref, customButtonMetadata, autoPageActive, isNightTheme, style,
-                    { onClick(ref) }, { onLongClick(ref) }, Modifier.weight(1f))
+                    { onClick(ref) }, { onLongClick(ref) }, Modifier.weight(1f), inactivePrime, iconGeneration, receiptOwner)
             }
             if(pad)repeat(perPage-page.size){Spacer(Modifier.weight(1f))}
         }
@@ -709,7 +712,10 @@ private fun ReadMenuButton(
     style: AppDialogStyle,
     onClick: () -> Unit,
     onLongClick: () -> Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    inactivePrime: Boolean = false,
+    iconGeneration: Long = 0L,
+    receiptOwner: ReaderMenuIconReceiptOwner? = null,
 ) {
     val title = readMenuButtonTitle(ref, customButtonMetadata)
     val iconRes = readMenuButtonIconRes(ref, autoPageActive, isNightTheme)
@@ -728,8 +734,9 @@ private fun ReadMenuButton(
             .padding(vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        ReaderMenuActionIcon(ref,iconRes,customButton?.iconPath,customButton?.updateTime?:0L,
-            isNightTheme,style.primaryText)
+        ReaderMenuIconContent(ref, iconRes, customButton?.iconPath, customButton?.updateTime ?: 0L,
+            iconGeneration, isNightTheme, style.primaryText, 22.dp, 22.dp, MenuIconScale.Inside,
+            active = !inactivePrime, receiptOwner = receiptOwner)
         Text(
             text = title,
             color = style.primaryText,
@@ -742,36 +749,6 @@ private fun ReadMenuButton(
                 .fillMaxWidth()
         )
     }
-}
-
-private data class ReaderMenuDecodedIcon(val request:ReaderMenuIconRequest,val bitmap:android.graphics.Bitmap)
-
-@Composable
-private fun ReaderMenuActionIcon(ref:ReadMenuButtonConfig.ButtonRef,iconRes:Int,customIconPath:String?,
-    revision:Long,isNightTheme:Boolean,tint:Color) {
-    val path=readerMenuIconPath(ref,customIconPath,isNightTheme)
-    val modifier=Modifier.size(22.dp)
-    val colorFilter=ColorFilter.tint(tint,BlendMode.SrcIn)
-    // Builtin vectors take the ordinary Compose draw path; no ImageView,
-    // native layout child, file read or effect per stock button.
-    if(path==null) {
-        Image(painterResource(readerMenuComposeFallbackRes(iconRes)),contentDescription=null,
-            modifier=modifier,contentScale=ContentScale.Inside,colorFilter=colorFilter)
-        return
-    }
-    val request=ReaderMenuIconRequest(path,revision)
-    val decoded by produceState<ReaderMenuDecodedIcon?>(initialValue=null,request) {
-        value=null
-        val bitmap=ReadMenuButtonIconHelper.composeBitmap(request.path,revision=request.revision)
-        value=bitmap?.let{ReaderMenuDecodedIcon(request,it)}
-    }
-    // A previous request cannot draw after a theme/icon path change, even
-    // before the new producer runs. Fixed size preserves the actual row geometry.
-    val current=decoded?.takeIf{it.request==request}?.bitmap
-    if(current!=null)Image(current.asImageBitmap(),contentDescription=null,
-        modifier=modifier,contentScale=ContentScale.Inside,colorFilter=colorFilter)
-    else Image(painterResource(readerMenuComposeFallbackRes(iconRes)),contentDescription=null,
-        modifier=modifier,contentScale=ContentScale.Inside,colorFilter=colorFilter)
 }
 
 @Composable

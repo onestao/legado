@@ -7,20 +7,28 @@ import android.graphics.drawable.ColorDrawable
 import android.text.TextUtils
 import android.util.AttributeSet
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.LinearLayout.LayoutParams
 import android.widget.Space
 import android.widget.TextView
-import androidx.appcompat.widget.AppCompatImageButton
-import androidx.appcompat.widget.AppCompatImageView
+import androidx.annotation.DrawableRes
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntSize
+import io.legado.app.ui.widget.compose.menuicon.MenuIcon
+import io.legado.app.ui.widget.compose.menuicon.MenuIconColors
+import io.legado.app.ui.widget.compose.menuicon.MenuIconScale
+import io.legado.app.ui.widget.compose.menuicon.MenuIconView
 import androidx.core.content.ContextCompat
 import androidx.core.view.isVisible
 import io.legado.app.R
@@ -49,10 +57,10 @@ class MainTopBarView @JvmOverloads constructor(
 
     val titleSelect = LinearLayout(context)
     val titleText = TextView(context)
-    val titleArrow = AppCompatImageView(context)
+    val titleArrow = MainTopBarGlyphHost(context, R.drawable.ic_arrow_drop_down, false)
     val searchEntry = LinearLayout(context)
     private val searchEntryText = TextView(context)
-    private val searchEntryIcon = AppCompatImageView(context)
+    private val searchEntryIcon = MainTopBarGlyphHost(context, R.drawable.ic_search, false)
     val moreButton = actionButton(R.drawable.ic_more_vert, R.string.menu)
     val searchButton = actionButton(R.drawable.ic_search, R.string.search)
     val filterButton = actionButton(R.drawable.ic_sort, R.string.sort)
@@ -398,6 +406,7 @@ class MainTopBarView @JvmOverloads constructor(
             }
             val padding = resources.getDimensionPixelSize(R.dimen.bookshelf_action_button_padding)
             it.setPadding(padding, padding, padding, padding)
+            it.syncArtworkExtent()
         }
         titleText.gravity = Gravity.CENTER_VERTICAL
         titleText.setTextColor(context.titleTextColor)
@@ -449,6 +458,7 @@ class MainTopBarView @JvmOverloads constructor(
             }
             val padding = 8.dp
             it.setPadding(padding, padding, padding, padding)
+            it.syncArtworkExtent()
         }
         titleText.gravity = Gravity.CENTER_VERTICAL
         titleText.setTextColor(context.titleTextColor)
@@ -479,8 +489,8 @@ class MainTopBarView @JvmOverloads constructor(
                 layoutParams = LayoutParams(0, height, 1f)
                 setPadding(14.dp, 0, 14.dp, 0)
                 addView(searchEntryIcon.apply {
-                    setImageResource(R.drawable.ic_search)
                     layoutParams = LayoutParams(17.dp, 17.dp)
+                    syncArtworkExtent()
                 })
                 addView(searchEntryText.apply {
                     includeFontPadding = false
@@ -509,11 +519,11 @@ class MainTopBarView @JvmOverloads constructor(
                     applyUiTitleTypeface(context)
                 })
                 addView(titleArrow.apply {
-                    setImageResource(R.drawable.ic_arrow_drop_down)
                     layoutParams = LayoutParams(
                         resources.getDimensionPixelSize(R.dimen.bookshelf_title_arrow_size),
                         resources.getDimensionPixelSize(R.dimen.bookshelf_title_arrow_size)
                     )
+                    syncArtworkExtent()
                 })
             })
             addView(titleSpacer, LayoutParams(0, 1, 1f))
@@ -537,18 +547,17 @@ class MainTopBarView @JvmOverloads constructor(
         })
     }
 
-    private fun actionButton(drawableRes: Int, contentDescRes: Int): AppCompatImageButton {
-        return AppCompatImageButton(context).apply {
-            setImageResource(drawableRes)
+    private fun actionButton(drawableRes: Int, contentDescRes: Int): MainTopBarGlyphHost {
+        return MainTopBarGlyphHost(context, drawableRes, true).apply {
             contentDescription = context.getString(contentDescRes)
             background = ContextCompat.getDrawable(context, R.drawable.bg_discover_embedded_action)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
             val padding = resources.getDimensionPixelSize(R.dimen.bookshelf_action_button_padding)
             setPadding(padding, padding, padding, padding)
             layoutParams = LayoutParams(
                 resources.getDimensionPixelSize(R.dimen.bookshelf_action_button_size),
                 resources.getDimensionPixelSize(R.dimen.bookshelf_action_button_size)
             )
+            syncArtworkExtent()
         }
     }
 
@@ -561,10 +570,10 @@ class MainTopBarView @JvmOverloads constructor(
 
     private fun updateIconColors() {
         val color = context.primaryTextColor
-        titleArrow.setColorFilter(color)
-        searchEntryIcon.setColorFilter(color)
+        titleArrow.setArtworkTint(color)
+        searchEntryIcon.setArtworkTint(color)
         listOf(moreButton, searchButton, filterButton, starButton, refreshButton, loginButton, filterToggleButton).forEach {
-            it.setColorFilter(color)
+            it.setArtworkTint(color)
         }
     }
 
@@ -643,7 +652,7 @@ class MainTopBarView @JvmOverloads constructor(
     }
 
     private fun animateFilterToggle(expanded: Boolean) {
-        filterToggleButton.setImageResource(R.drawable.ic_expand_more)
+        // The fixed glyph remains mounted; only the existing host rotates.
         val targetRotation = if (expanded) 180f else 0f
         filterToggleButton.animate().cancel()
         if (!isAttachedToWindow) {
@@ -777,3 +786,144 @@ class MainTopBarView @JvmOverloads constructor(
         }
     }
 }
+
+
+/** Passive Compose glyph in the original native anchor. The host is the only
+ * action/pressed/focus/description owner; externally applied alpha stays on it.
+ * No theme or filesystem/bitmap loader is installed for these stock vectors. */
+class MainTopBarGlyphHost internal constructor(
+    context: Context,
+    @DrawableRes drawableRes: Int,
+    private val actionOwner: Boolean,
+) : FrameLayout(context) {
+    private val resource = mainTopBarComposeGlyphRes(drawableRes)
+    private val tint = mutableIntStateOf(Color.TRANSPARENT)
+    private val extent = mutableStateOf(IntSize.Zero)
+    private var artwork: ComposeView? = null
+    private var glyphLifecycleReady = false
+    private var attachedToHierarchy = false
+    private var changingArtwork = false
+
+    init {
+        isClickable = actionOwner
+        isFocusable = actionOwner
+        descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        if (!actionOwner) importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        glyphLifecycleReady = true
+    }
+
+    private fun createArtwork() = ComposeView(context).apply {
+        id = View.generateViewId()
+        isClickable = false
+        isFocusable = false
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+        setContent {
+            val px = extent.value
+            if (px.width > 0 && px.height > 0) {
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                val color = ComposeColor(tint.intValue)
+                MenuIconView(
+                    icon = MenuIcon.Painted(painterResource(resource)),
+                    colors = MenuIconColors(color, color),
+                    widthDp = with(density) { px.width.toDp() },
+                    heightDp = with(density) { px.height.toDp() },
+                    scale = MenuIconScale.Inside
+                )
+            }
+        }
+    }
+
+    /** Android dispatches ancestor visibility down to descendants. Only attach
+     * passive artwork for a genuinely shown host, and remove its composition
+     * on disappearance. A mode change never keeps invisible glyphs composed. */
+    private fun syncArtworkVisibility() {
+        if (!glyphLifecycleReady || changingArtwork) return
+        changingArtwork = true
+        try {
+            if (attachedToHierarchy && isAttachedToWindow && isShown && windowVisibility == View.VISIBLE) {
+                if (artwork == null) {
+                    val child = createArtwork()
+                    artwork = child
+                    addView(child, FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER
+                    ))
+                }
+            } else {
+                releaseArtwork()
+            }
+        } finally {
+            changingArtwork = false
+        }
+    }
+
+    private fun releaseArtwork() {
+        val child = artwork ?: return
+        artwork = null
+        child.disposeComposition()
+        removeView(child)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        attachedToHierarchy = true
+        syncArtworkVisibility()
+    }
+
+    override fun onDetachedFromWindow() {
+        attachedToHierarchy = false
+        releaseArtwork()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        syncArtworkVisibility()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        syncArtworkVisibility()
+    }
+
+    // Artwork never owns pointer or keyboard input. Action hosts dispatch
+    // through the existing native View callbacks; passive title/search
+    // glyphs let their existing clickable parent handle the whole gesture.
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean = actionOwner
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean =
+        if (actionOwner) super.dispatchTouchEvent(ev) else false
+
+    override fun getAccessibilityClassName(): CharSequence =
+        if (actionOwner) "android.widget.ImageButton" else super.getAccessibilityClassName()
+
+    internal fun setArtworkTint(color: Int) {
+        tint.intValue = color
+    }
+
+    /** The native size/padding is known before attachment; seed the exact
+     * pixel extent now, then correct from real measured bounds if necessary.
+     * Avoid an additional zero-size first composition or per-icon constraints. */
+    internal fun syncArtworkExtent() {
+        val params = layoutParams ?: return
+        if (params.width > 0 && params.height > 0) updateExtent(params.width, params.height)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        updateExtent(w, h)
+    }
+
+    private fun updateExtent(width: Int, height: Int) {
+        extent.value = mainTopBarArtworkExtent(width, height, paddingLeft, paddingTop, paddingRight, paddingBottom)
+    }
+}
+
+internal fun mainTopBarComposeGlyphRes(@DrawableRes res: Int): Int =
+    // The former AppCompatImageButton is not Checkable, so its selector always
+    // chose the explicit unchecked person vector. Preserve that exact artwork.
+    if (res == R.drawable.ic_bottom_person) R.drawable.ic_bottom_person_e else res
+
+internal fun mainTopBarArtworkExtent(
+    width: Int, height: Int, left: Int, top: Int, right: Int, bottom: Int
+): IntSize = IntSize((width - left - right).coerceAtLeast(0), (height - top - bottom).coerceAtLeast(0))

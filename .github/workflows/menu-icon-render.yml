@@ -1,0 +1,225 @@
+name: Legado MenuIcon Coil 3 integration round 2 (NOT RELEASE)
+on:
+  push:
+    branches: [gate/legado-menu-icon-render-20261231]
+permissions:
+  contents: read
+concurrency:
+  group: legado-menu-icon-render
+  cancel-in-progress: false
+jobs:
+  compile-and-unit:
+    if: github.repository == 'onestao/legado' && github.ref_name == 'gate/legado-menu-icon-render-20261231'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 6
+          persist-credentials: false
+      - name: Verify immutable candidate scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = dc638b2e218e07e13db62d73eb85362647a7063a
+
+          mkdir -p menu-icon-render-results
+          git rev-parse HEAD HEAD^{tree} > menu-icon-render-results/identity.txt
+          git diff --name-status dc638b2e218e07e13db62d73eb85362647a7063a HEAD > menu-icon-render-results/scope.txt
+          git diff --check dc638b2e218e07e13db62d73eb85362647a7063a HEAD
+          # Before publishing candidate, root replaces this marker with exact reviewed
+          # path + blob identities. Fail closed until the scope is fully sealed.
+          test -f .github/scripts/menu-icon-render-expected.json
+          python3 - <<'PY'
+          import json, subprocess, pathlib
+          path = pathlib.Path('.github/scripts/menu-icon-render-expected.json')
+          expected = json.loads(path.read_text())
+          actual = subprocess.check_output(['git','diff','--name-only','dc638b2e218e07e13db62d73eb85362647a7063a','HEAD'],text=True).splitlines()
+          assert set(actual) == set(expected) | {str(path)}
+          for f, sha in expected.items():
+              if sha is None:
+                  assert subprocess.run(['git','cat-file','-e','HEAD:'+f],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode != 0, f
+              else:
+                  got = subprocess.check_output(['git','rev-parse','HEAD:'+f],text=True).strip()
+                  assert got == sha, f
+          PY
+      - uses: actions/setup-java@v4
+        id: native_qa_java
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Install exact build SDK; do not download emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
+          SM=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
+          test -x "$SM"
+          if [ ! -f "$SDK_ROOT/platforms/android-37.0/android.jar" ] || [ ! -x "$SDK_ROOT/build-tools/37.0.0/aapt" ]; then
+            "$SM" --sdk_root="$SDK_ROOT" "platforms;android-37.0" "build-tools;37.0.0"
+          fi
+          bash ./gradlew --version > menu-icon-render-results/gradle-version.txt
+          grep -Fxq "Gradle 9.3.1" menu-icon-render-results/gradle-version.txt
+      - name: Resolve complete actual application graph
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ./gradlew :app:dependencies --configuration appDebugRuntimeClasspath --console=plain > menu-icon-render-results/runtime-graph.txt
+          ! grep -q 'FAILED' menu-icon-render-results/runtime-graph.txt
+          python3 - <<'PY2'
+          from pathlib import Path
+          import re
+          s=Path('menu-icon-render-results/runtime-graph.txt').read_text()
+          for coordinate in ('coil-compose','coil-svg','coil-gif'):
+              matching=[l for l in s.splitlines() if re.search(r'io\.coil-kt\.coil3:'+coordinate+r':',l)]
+              assert matching, coordinate
+              for line in matching:
+                  m=re.search(r'io\.coil-kt\.coil3:'+coordinate+r':([^\s]+)(?:\s*->\s*([^\s]+))?',line)
+                  assert m and (m.group(2) or m.group(1)) == '3.6.3', line
+          assert not re.search(r'io\.coil-kt\.coil3:coil-network-',s), 'network Coil is prohibited'
+          assert 'com.github.bumptech.glide:glide:5.0.5' in s
+          print('Coil 3 local modules and retained Glide 5.0.5; no Coil network.')
+          PY2
+      - name: Compile and assemble app + AndroidTest pair, run sealed regression suite
+        shell: bash
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: |
+          set -euo pipefail
+          # Compile and assemble actual new UI and instrumentation, same build job.
+          IDENTITY=(-Pabi=x86_64 -PRELEASE_STORE_FILE=ci-debug.keystore -PRELEASE_STORE_PASSWORD=legado-ci-debug -PRELEASE_KEY_ALIAS=legado-ci-debug -PRELEASE_KEY_PASSWORD=legado-ci-debug)
+          NATIVE=(-PnativeQaResources=true "-Porg.gradle.java.installations.paths=$NATIVE_QA_JAVA_HOME")
+          # Prior exact source failed at JVM backend GC overhead limit in unchanged theme.
+          # One bounded retry: one worker, compiler in-process, budget total JVM heap from
+          # actual available host/cgroup memory. No source or compiler optimization changes.
+          free -m | tee menu-icon-render-results/runner-memory.txt
+          HEAP_MIB=$(python3 - <<'PY'
+          import pathlib
+          mem = dict((l.split(':', 1)[0], int(l.split()[1])) for l in pathlib.Path('/proc/meminfo').read_text().splitlines() if l.startswith(('MemTotal:', 'MemAvailable:')))
+          available = min(mem['MemAvailable'], mem['MemTotal']) // 1024
+          root=pathlib.Path('/sys/fs/cgroup')
+          limit=root/'memory.max'
+          used=root/'memory.current'
+          if limit.exists() and used.exists() and limit.read_text().strip().isdigit():
+              available=min(available, (int(limit.read_text())-int(used.read_text()))//1048576)
+          print(min(8192, ((available-2048)//512)*512))
+          PY
+          )
+          test "$HEAP_MIB" -ge 4096 || { printf '%s\n' "Insufficient available memory for bounded retry: $HEAP_MIB MiB" >&2; exit 1; }
+          printf '%s\n' "kotlin-in-process heapMiB=$HEAP_MIB workerCount=1" | tee -a menu-icon-render-results/runner-memory.txt
+          COMMON=(--continue --console=plain --no-daemon --max-workers=1 --build-cache --stacktrace -Pkotlin.compiler.execution.strategy=in-process)
+          COMPILE_JVM="-Dorg.gradle.jvmargs=-XX:+UseParallelGC -Xmx${HEAP_MIB}m -Xms256m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"
+          TEST_HEAP_MIB=$(( HEAP_MIB > 4096 ? HEAP_MIB-512 : HEAP_MIB ))
+          TEST_JVM="-Dorg.gradle.jvmargs=-XX:+UseParallelGC -Xmx${TEST_HEAP_MIB}m -Xms256m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"
+          set +e
+          bash ./gradlew :app:checkAppDebugAarMetadata :app:checkAppDebugDuplicateClasses :app:processAppDebugMainManifest :app:compileAppDebugKotlin :app:compileAppDebugJavaWithJavac :app:compileAppDebugAndroidTestKotlin :app:compileAppDebugAndroidTestJavaWithJavac :app:assembleAppDebug :app:assembleAppDebugAndroidTest "${IDENTITY[@]}" "${NATIVE[@]}" "${COMMON[@]}" "$COMPILE_JVM" 2>&1 | tee menu-icon-render-results/compile.log
+          status=${PIPESTATUS[0]}
+          set -e
+          if (( status != 0 )); then exit "$status"; fi
+          # Sequential focused unit phase after the large single-use compiler JVM exits;
+          # Gradle reuses up-to-date compiled outputs. Test fork has its own heap.
+          # Sealed exact suite names and required minimum method counts (positive).
+          # This JSON is a separately hashed path in the scope manifest.
+          test -s .github/scripts/menu-icon-render-suites.json
+          python3 - <<'PY3' > menu-icon-render-results/suite-filters.txt
+          import json,re,pathlib
+          expected=json.loads(pathlib.Path('.github/scripts/menu-icon-render-suites.json').read_text())
+          assert isinstance(expected,dict) and expected
+          for name,n in sorted(expected.items()):
+              assert re.fullmatch(r'(?:[A-Za-z_$][\w$]*\.)+[A-Za-z_$][\w$]*',name),name
+              assert type(n) is int and n>0,(name,n)
+              print(name)
+          PY3
+          mapfile -t suites < menu-icon-render-results/suite-filters.txt
+          test "${#suites[@]}" -gt 0
+          FILTERS=()
+          for suite in "${suites[@]}"; do
+            test -n "$suite"; FILTERS+=(--tests "$suite")
+          done
+          set +e
+          bash ./gradlew :app:testAppDebugUnitTest "${FILTERS[@]}" "${IDENTITY[@]}" "${NATIVE[@]}" "${COMMON[@]}" "$TEST_JVM" 2>&1 | tee menu-icon-render-results/unit.log
+          status=${PIPESTATUS[0]}
+          set -e
+          if (( status != 0 )); then exit "$status"; fi
+          python3 - <<'PY4' | tee menu-icon-render-results/suite-evidence.txt
+          import pathlib,json,xml.etree.ElementTree as ET
+          expected=json.loads(pathlib.Path('.github/scripts/menu-icon-render-suites.json').read_text())
+          actual={}
+          for f in pathlib.Path('app/build/test-results/testAppDebugUnitTest').glob('TEST-*.xml'):
+              r=ET.parse(f).getroot()
+              name=r.attrib['name']
+              assert name not in actual,name
+              a={k:int(r.attrib[k]) for k in ('tests','failures','errors','skipped')}
+              cases=r.findall('testcase')
+              assert a['tests']==len(cases) and all(c.attrib.get('classname')==name for c in cases),name
+              assert all(a[k]==0 for k in ('failures','errors','skipped')), (name,a)
+              assert not any(c.findall('failure') or c.findall('error') or c.findall('skipped') for c in cases),name
+              actual[name]=a['tests']
+          assert set(actual)==set(expected),(set(expected)-set(actual),set(actual)-set(expected))
+          for name,n in expected.items():
+              assert actual[name]>=n,(name,actual[name],n)
+              print(name,actual[name])
+          print('TOTAL',sum(actual.values()),'failures=0 errors=0 skipped=0')
+          PY4
+          printf '%s\n' 'MENU_ICON_COIL_ROUND2_COMPILE_AND_UNIT_PASS_AWAITING_PAIR_VERIFY' > menu-icon-render-results/compile-unit-pass.txt
+      - name: Retain signed test pair and exact identity
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p menu-icon-render-apks
+          mapfile -t app_apks < <(find app/build/outputs/apk/app/debug -maxdepth 1 -name '*.apk' -type f 2>/dev/null || true)
+          mapfile -t test_apks < <(find app/build/outputs/apk/androidTest/app/debug -maxdepth 1 -name '*.apk' -type f 2>/dev/null || true)
+          if (( ${#app_apks[@]} != 1 || ${#test_apks[@]} != 1 )); then
+            if test -f menu-icon-render-results/compile-unit-pass.txt; then
+              printf '%s\n' 'Required exact app/test APK pair missing after successful compile/unit' >&2
+              exit 1
+            fi
+            exit 0
+          fi
+          SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
+          "$SDK_ROOT/build-tools/37.0.0/apksigner" verify --print-certs "${app_apks[0]}" > menu-icon-render-results/app-signature.txt
+          "$SDK_ROOT/build-tools/37.0.0/apksigner" verify --print-certs "${test_apks[0]}" > menu-icon-render-results/test-signature.txt
+          app_cert=$(sed -n 's/^.*certificate SHA-256 digest: //p' menu-icon-render-results/app-signature.txt | tr '[:upper:]' '[:lower:]' | sort -u)
+          test_cert=$(sed -n 's/^.*certificate SHA-256 digest: //p' menu-icon-render-results/test-signature.txt | tr '[:upper:]' '[:lower:]' | sort -u)
+          [[ "$app_cert" =~ ^[0-9a-f]{64}$ ]] && [[ "$test_cert" =~ ^[0-9a-f]{64}$ ]] && test "$app_cert" = "$test_cert"
+          "$SDK_ROOT/build-tools/37.0.0/aapt" dump badging "${app_apks[0]}" > menu-icon-render-results/app-badging.txt
+          "$SDK_ROOT/build-tools/37.0.0/aapt" dump badging "${test_apks[0]}" > menu-icon-render-results/test-badging.txt
+          grep -q "package: name='io.legado.app.tts.test'" menu-icon-render-results/app-badging.txt
+          grep -F "package: name='io.legado.app.tts.test.test'" menu-icon-render-results/test-badging.txt
+          grep -Fx "native-code: 'x86_64'" menu-icon-render-results/app-badging.txt
+          "$SDK_ROOT/build-tools/37.0.0/aapt" dump xmltree "${test_apks[0]}" AndroidManifest.xml > menu-icon-render-results/test-manifest.txt
+          test "$(grep -cE '^[[:space:]]*E: instrumentation([[:space:]]|$)' menu-icon-render-results/test-manifest.txt)" = 1
+          I=$(awk '/^[[:space:]]*E: instrumentation([[:space:]]|$)/ {p=1;next} p && /^[[:space:]]*E: / {p=0} p {print}' menu-icon-render-results/test-manifest.txt)
+          grep -Eq 'android:name\([^)]*\)="androidx\.test\.runner\.AndroidJUnitRunner"' <<< "$I"
+          grep -Eq 'android:targetPackage\([^)]*\)="io\.legado\.app\.tts\.test"' <<< "$I"
+          cp "${app_apks[0]}" menu-icon-render-apks/app-debug.apk
+          cp "${test_apks[0]}" menu-icon-render-apks/app-debug-androidTest.apk
+          (cd menu-icon-render-apks && sha256sum *.apk > SHA256SUMS)
+          if test -f menu-icon-render-results/compile-unit-pass.txt; then
+            printf '%s\n' 'MENU_ICON_COIL_ROUND2_COMPILED_ASSEMBLED_AND_FOCUSED_TESTS_NOT_DEVICE_OR_RELEASE' > menu-icon-render-results/compile-status.txt
+          fi
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-menu-icon-coil-round2-debug-pair-NOT-RELEASE
+          path: menu-icon-render-apks/
+          if-no-files-found: ignore
+          retention-days: 7
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-menu-icon-coil-round2-results
+          path: |
+            menu-icon-render-results/
+            app/build/test-results/
+          if-no-files-found: error
+          retention-days: 7

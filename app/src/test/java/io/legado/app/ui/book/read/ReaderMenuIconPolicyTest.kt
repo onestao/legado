@@ -1,6 +1,9 @@
 package io.legado.app.ui.book.read
 
 import io.legado.app.R
+import androidx.compose.ui.unit.dp
+import io.legado.app.ui.widget.compose.menuicon.MenuIconScale
+import io.legado.app.ui.widget.compose.menuicon.menuIconTargetPixels
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -33,17 +36,22 @@ class ReaderMenuIconPolicyTest {
         assertEquals(R.drawable.ic_search,readerMenuComposeFallbackRes(R.drawable.ic_search))
     }
 
-    @Test fun longestAxisBoundIncludesTallWideAndExtremeInput() {
-        assertEquals(1,readerMenuIconSample(96,96,96))
-        assertEquals(1,readerMenuIconSample(191,17,96))
-        assertEquals(2,readerMenuIconSample(192,20,96))
-        for((w,h) in listOf(1024 to 16,16 to 1024,4000 to 3000,Int.MAX_VALUE to 1,1 to Int.MAX_VALUE)) {
-            val s=checkNotNull(readerMenuIconSample(w,h,96))
-            assertTrue(s>0&&(s and (s-1))==0)
-            assertTrue(maxOf(w,h).toLong()/s<192)
+    @Test fun actualSharedDecodePolicyAndExtentsReplaceTheRetiredSampler() {
+        // Wide/invalid raster decode bounds are exercised by ReaderMenuComposeIconDecodeTest.
+        for (density in listOf(1f, 3f, 4.5f)) {
+            val actionPx = menuIconTargetPixels(22.dp, 22.dp, density)
+            val previewPx = menuIconTargetPixels(74.dp, 102.dp, density)
+            assertEquals((22 * density).toInt(), actionPx.width)
+            assertEquals(actionPx.width, actionPx.height)
+            assertEquals((74 * density).toInt(), previewPx.width)
+            assertEquals((102 * density).toInt(), previewPx.height)
+            assertTrue(previewPx.height > actionPx.height)
         }
-        assertNull(readerMenuIconSample(0,100,96))
-        assertNull(readerMenuIconSample(100,100,0))
-        assertNull(readerMenuIconSample(100,100,513))
+        assertFalse(MenuIconScale.Inside.decodeFills)
+        assertFalse(MenuIconScale.Inside.decodeExact)
+        assertTrue(MenuIconScale.Crop.decodeFills)
+        assertTrue(MenuIconScale.Crop.decodeExact)
+        assertTrue(runCatching { menuIconTargetPixels(22.dp, 22.dp, 0f) }.isFailure)
+        assertTrue(runCatching { menuIconTargetPixels(74.dp, 102.dp, 100f) }.isFailure)
     }
 }

@@ -1,6 +1,5 @@
 package io.legado.app.ui.widget.compose
 
-import android.widget.ImageView
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -66,6 +65,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.disabled
@@ -86,9 +86,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.material3.Text
 import io.legado.app.R
+import io.legado.app.ui.widget.compose.menuicon.MenuIconView
+import io.legado.app.ui.widget.compose.menuicon.rememberPackagedMenuIcon
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.UiDesignEngine
 import io.legado.app.lib.theme.rememberUiDesignSettings
@@ -145,25 +146,17 @@ fun AppDialogStyle.toMiuixPalette(): LegadoMiuixPalette {
 fun LegadoResourceIcon(
     iconName: String,
     modifier: Modifier = Modifier,
-    resType: String = "mipmap"
+    resType: String = "mipmap",
+    size: Dp = 24.dp,
+    enabled: Boolean = true,
 ) {
     val context = LocalContext.current
-    val resId = remember(iconName, resType) {
+    val configuration = LocalConfiguration.current
+    val resId = remember(context, configuration, iconName, resType) {
         context.resources.getIdentifier(iconName, resType, context.packageName)
     }
-    if (resId == 0) return
-    AndroidView(
-        factory = { viewContext ->
-            ImageView(viewContext).apply {
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                adjustViewBounds = true
-            }
-        },
-        update = { imageView ->
-            imageView.setImageResource(resId)
-        },
-        modifier = modifier
-    )
+    val icon = rememberPackagedMenuIcon(resId, enabled = enabled) ?: return
+    MenuIconView(icon = icon, modifier = modifier, size = size, enabled = enabled)
 }
 
 @Composable
@@ -704,7 +697,8 @@ fun LegadoMiuixChoiceRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             leadingIconName?.let { iconName ->
-                LegadoResourceIcon(iconName = iconName, modifier = Modifier.size(if (compact) 24.dp else 32.dp))
+                LegadoResourceIcon(iconName = iconName, size = if (compact) 24.dp else 32.dp,
+                    enabled = enabled)
                 Spacer(modifier = Modifier.width(if (compact) 9.dp else 12.dp))
             }
             Column(
