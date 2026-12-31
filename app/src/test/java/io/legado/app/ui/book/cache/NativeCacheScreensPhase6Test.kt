@@ -22,6 +22,7 @@ import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.recyclerview.widget.RecyclerView
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.Lifecycle
 import io.legado.app.R
 import io.legado.app.constant.BookType
 import io.legado.app.constant.PreferKey
@@ -44,6 +45,8 @@ import io.legado.app.utils.defaultSharedPreferences
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Before
+import org.junit.After
+import org.junit.runners.model.MultipleFailureException
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -54,10 +57,15 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.android.controller.ActivityController
 import splitties.init.injectAsAppCtx
 import java.io.File
 import java.time.Duration
-import java.util.concurrent.FutureTask
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.util.Comparator
+import java.util.Collections
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /** Actual resource-backed cache screens, Room and private local cache files.
@@ -76,14 +84,43 @@ class NativeCacheScreensPhase6Test {
         originName = "QA source", name = "QA Beta", author = "QA Writer B", type = BookType.text,
         group = 2L, totalChapterNum = 2, order = 2, durChapterTime = 200L)
 
+    private val fixtureGroups = listOf(BookGroup(1L, "QA group A"), BookGroup(2L, "QA group B"))
+    private val ownedDirectories = mutableListOf<File>()
+    private var ownsRows = false
+    private var nativeStarted = false
+    private val prefKeys = setOf(PreferKey.themeMode, PreferKey.cloudStorageType,
+        PreferKey.webDavUrl, PreferKey.webDavDir, PreferKey.webDavAccount, PreferKey.webDavPassword,
+        PreferKey.bookshelfSort, PreferKey.exportType, PreferKey.enableCustomExport) + UiDesignPreferences.keys
+    private var previousPreferences: Map<String, *>? = null
+    private var previousTheme: Pair<String?, Boolean>? = null
+    private data class ExportPathSnapshot(val bytes: ByteArray?, val lastModified: Long)
+    private var previousExportPath: ExportPathSnapshot? = null
+    private var restoreNetwork: (() -> Unit)? = null
+    private var restoreSignature: (() -> Unit)? = null
+    // One private worker per test: timeout/partial setup and cleanup cannot race
+    // two independently created fixture threads against the shared Room singleton.
+    private val fixtureExecutor = Executors.newSingleThreadExecutor { work ->
+        Thread(work, "phase6-private-fixture").apply { isDaemon = true }
+    }
+
     @Before fun nativeOnly() {
         assumeTrue(System.getProperty("native.qa.resources.enabled") == "true")
+        nativeStarted = true
         app.injectAsAppCtx()
         @Suppress("DEPRECATION")
         val pkg = checkNotNull(shadowOf(app.packageManager).getInternalMutablePackageInfo(app.packageName))
         @Suppress("DEPRECATION")
-        if (pkg.signatures.isNullOrEmpty()) pkg.signatures = arrayOf(Signature(byteArrayOf(11, 12, 13)))
-        shadowOf(app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).setActiveNetworkInfo(null)
+        if (pkg.signatures.isNullOrEmpty()) {
+            val previous = pkg.signatures
+            restoreSignature = { pkg.signatures = previous }
+            pkg.signatures = arrayOf(Signature(byteArrayOf(11, 12, 13)))
+        }
+        val manager = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        @Suppress("DEPRECATION")
+        val priorNetwork = manager.activeNetworkInfo
+        val network = shadowOf(manager)
+        restoreNetwork = { network.setActiveNetworkInfo(priorNetwork) }
+        network.setActiveNetworkInfo(null)
         assertFalse("Fixture must be offline", NetworkUtils.isAvailable())
     }
 
@@ -100,12 +137,39 @@ class NativeCacheScreensPhase6Test {
     @Test fun sameIdentityAfterModeRoundtripAndChangedRouteCannotReuseConfirmation() = staleConfirmation()
 
     private fun <T> io(block: () -> T): T {
-        val task = FutureTask<T> { block() }
-        Thread(task).start()
+        val task = fixtureExecutor.submit<T> { block() }
+        // Do not abandon an active setup write and race it with teardown.
+        // The same serial worker runs teardown even if this wait times out.
         return task.get(20, TimeUnit.SECONDS)
     }
 
     private fun fixture(engine: UiDesignEngine, dark: Boolean, withFiles: Boolean) {
+        assertFalse("One fixture per test", ownsRows)
+        // appDb is a process-wide lazy Room singleton. Never reset or close it,
+        // truncate all tables, overwrite unknown groups, or delete its DB file.
+        io {
+            appDb.runInTransaction {
+                assertTrue("Private clean Room fixture required", appDb.bookDao.all.isEmpty())
+                fixtureGroups.forEach { group ->
+                    assertNull("Private clean group fixture required", appDb.bookGroupDao.getByID(group.groupId))
+                }
+                // AppDatabase.onOpen already owns/seeds the special All group.
+                assertNotNull(appDb.bookGroupDao.getByID(BookGroup.IdAll))
+                appDb.bookGroupDao.insert(*fixtureGroups.toTypedArray())
+                appDb.bookDao.insertRaw(alpha, beta)
+            }
+            ownsRows = true
+        }
+        previousPreferences = app.defaultSharedPreferences.all.filterKeys { it in prefKeys }
+        previousTheme = AppConfig.themeMode to AppConfig.isEInkMode
+        io {
+            val previous = ACache.get().peekFile("exportBookPath")
+            previousExportPath = if (previous != null && previous.exists()) {
+                assertTrue("Private export preference must be small", previous.length() <= 64 * 1024L)
+                ExportPathSnapshot(previous.readBytes(), previous.lastModified())
+            } else ExportPathSnapshot(null, 0L)
+            ACache.get().remove("exportBookPath")
+        }
         val mode = if (dark) "2" else "1"
         app.defaultSharedPreferences.edit().putString(PreferKey.themeMode, mode)
             .putString(PreferKey.cloudStorageType, "webdav").commit()
@@ -117,24 +181,156 @@ class NativeCacheScreensPhase6Test {
         AppConfig.bookshelfSort = 3
         AppConfig.exportType = 1
         AppConfig.enableCustomExport = true
-        ACache.get().remove("exportBookPath")
         UiDesignPreferences.write(app, UiDesignPreferences.read(app).copy(engine = engine,
             colorMode = UiDesignColorMode.SEED, seedArgb = 0xff983b42.toInt(), uiFontScale = 10, glass = false))
         io {
-            assertTrue("Private clean Room fixture required", appDb.bookDao.all.isEmpty())
-            appDb.bookGroupDao.insert(BookGroup(BookGroup.IdAll, "全部"),
-                BookGroup(1L, "QA group A"), BookGroup(2L, "QA group B"))
-            appDb.bookDao.insertRaw(alpha, beta)
-            if (withFiles) {
-                listOf(alpha, beta).forEach { book ->
-                    val dir = BookHelp.getCacheDir(book)
-                    assertFalse("Private unique cache fixture required", dir.exists())
-                    assertTrue(dir.mkdirs())
-                    File(dir, "00001.nb").writeText("Synthetic cache bytes for ${book.name}")
-                }
+            val books = listOf(alpha, beta)
+            val paths = books.map { BookHelp.getCacheDir(it) }
+            assertEquals("Distinct synthetic book cache paths", books.size, paths.map { it.canonicalFile }.toSet().size)
+            books.zip(paths).forEach { (book, dir) ->
+                assertFalse("Private unique cache fixture required", Files.exists(dir.toPath(), LinkOption.NOFOLLOW_LINKS))
+                if (withFiles) assertTrue(dir.mkdirs())
+                // Reserve even the empty-cache picker paths: the test owns
+                // these exact synthetic books and proved the paths absent
+                // before Activity setup, so any later created trees are ours.
+                ownedDirectories.add(dir.canonicalFile)
+                if (withFiles) File(dir, "00001.nb").writeText("Synthetic cache bytes for ${book.name}")
             }
         }
         assertFalse(NetworkUtils.isAvailable())
+    }
+
+    private fun cleanOwnedRows() {
+        if (!ownsRows) return
+        appDb.runInTransaction {
+            listOf(alpha, beta).forEach { expected ->
+                appDb.bookDao.getBook(expected.bookUrl)?.let { actual ->
+                    // Book.equals only compares bookUrl. Verify the full
+                    // synthetic identity, never delete an unexpected occupant.
+                    assertTrue("Only this fixture's synthetic book can be removed",
+                        actual.bookUrl == expected.bookUrl && actual.origin == expected.origin &&
+                            actual.originName == expected.originName && actual.name == expected.name &&
+                            actual.author == expected.author && actual.type == expected.type)
+                    appDb.bookDao.delete(actual)
+                }
+            }
+            fixtureGroups.forEach { expected ->
+                appDb.bookGroupDao.getByID(expected.groupId)?.let { actual ->
+                    assertEquals("Only this fixture's exact group can be removed", expected, actual)
+                    appDb.bookGroupDao.delete(actual)
+                }
+            }
+        }
+        // The following assertions do not authorize deletion of any other data.
+        assertTrue("Private clean Room fixture required after teardown", appDb.bookDao.all.isEmpty())
+        fixtureGroups.forEach { group ->
+            assertNull("Private clean group fixture required after teardown", appDb.bookGroupDao.getByID(group.groupId))
+        }
+        assertNotNull("Built-in All group must survive", appDb.bookGroupDao.getByID(BookGroup.IdAll))
+        ownsRows = false
+    }
+
+    private fun deleteOwnedDirectory(directory: File) {
+        val path = directory.toPath()
+        if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return
+        // The test created this exact absent path itself. Never follow a
+        // replacement symlink or descend into a foreign directory.
+        assertFalse(Files.isSymbolicLink(path))
+        assertEquals(directory, directory.canonicalFile)
+        Files.walk(path).use { entries ->
+            entries.sorted(Comparator.reverseOrder()).forEach { Files.delete(it) }
+        }
+        assertFalse("Owned fixture directory must be gone", Files.exists(path, LinkOption.NOFOLLOW_LINKS))
+    }
+
+    private fun restoreFixtureSettings() {
+        previousPreferences?.let { before ->
+            DefaultWebDavAuthority.withAccountWriteLock {
+                // Revoke all synthetic account leases even if a path is
+                // restored to exactly the same text. No network call.
+                DefaultWebDavAuthority.setDirectory("cache-phase6-restore-fence")
+                val editor = app.defaultSharedPreferences.edit()
+                prefKeys.forEach { key ->
+                    when (val value = before[key]) {
+                        null -> editor.remove(key)
+                        is String -> editor.putString(key, value)
+                        is Boolean -> editor.putBoolean(key, value)
+                        is Int -> editor.putInt(key, value)
+                        is Long -> editor.putLong(key, value)
+                        is Float -> editor.putFloat(key, value)
+                        else -> error("Unexpected private fixture preference type")
+                    }
+                }
+                assertTrue(editor.commit())
+            }
+            assertTrue("Exact private fixture preference restore",
+                before == app.defaultSharedPreferences.all.filterKeys { it in prefKeys })
+        }
+        previousTheme?.let { (mode, eInk) ->
+            AppConfig.themeMode = mode
+            AppConfig.isEInkMode = eInk
+        }
+    }
+
+    @After fun cleanupPrivateFixture() {
+        if (!nativeStarted) {
+            fixtureExecutor.shutdown()
+            return
+        }
+        val failures = Collections.synchronizedList(mutableListOf<Throwable>())
+        fun cleanup(block: () -> Unit) {
+            try { block() } catch (failure: Throwable) { failures.add(failure) }
+        }
+        // Screen controllers are retired in each test's finally before any
+        // fixture data is deleted. Drain only currently due main callbacks.
+        cleanup { shadowOf(Looper.getMainLooper()).idle() }
+        cleanup {
+            // Partial setup may still be completing after a timed-out wait;
+            // queue all owned IO cleanup on the same serial worker.
+            io {
+                cleanup { cleanOwnedRows() }
+                ownedDirectories.toList().forEach { directory ->
+                    cleanup { deleteOwnedDirectory(directory) }
+                }
+                cleanup {
+                    previousExportPath?.let { before ->
+                        val cache = ACache.get()
+                        cache.remove("exportBookPath")
+                        before.bytes?.let { bytes ->
+                            cache.put("exportBookPath", bytes)
+                            val restored = checkNotNull(cache.peekFile("exportBookPath"))
+                            assertTrue("Exact private export preference bytes restored",
+                                bytes.contentEquals(restored.readBytes()))
+                            assertTrue(restored.setLastModified(before.lastModified))
+                        } ?: assertFalse(cache.peekFile("exportBookPath")?.exists() == true)
+                    }
+                }
+            }
+        }
+        fixtureExecutor.shutdown()
+        cleanup {
+            if (!fixtureExecutor.awaitTermination(20, TimeUnit.SECONDS)) {
+                fixtureExecutor.shutdownNow()
+                assertTrue("No stale fixture worker", fixtureExecutor.awaitTermination(20, TimeUnit.SECONDS))
+            }
+        }
+        // Never race settings/network restoration with an unfinished fixture
+        // write. A timeout fails this test instead of claiming a clean reset.
+        if (fixtureExecutor.isTerminated) {
+            cleanup { restoreFixtureSettings() }
+            cleanup { restoreSignature?.invoke() }
+            cleanup { restoreNetwork?.invoke() }
+        }
+        MultipleFailureException.assertEmpty(failures.toList())
+    }
+
+    private fun <T : androidx.activity.ComponentActivity> destroy(owner: ActivityController<T>) {
+        // Setup may fail partway through onCreate/start/resume. Retire the
+        // exact controller that was created, not any other fixture Activity.
+        val activity = owner.get()
+        if (activity.lifecycle.currentState == Lifecycle.State.RESUMED) owner.pause()
+        if (activity.lifecycle.currentState == Lifecycle.State.STARTED) owner.stop()
+        if (!activity.isDestroyed) owner.destroy()
     }
 
     private fun roots(view: View): List<ViewRootForTest> = buildList {
@@ -159,6 +355,22 @@ class NativeCacheScreensPhase6Test {
                 it.config.getOrNull(SemanticsActions.OnClick)?.action != null
         }
         assertTrue(checkNotNull(action?.config?.getOrNull(SemanticsActions.OnClick)?.action)())
+    }
+
+    private fun headerAction(header: View, label: String) = nodes(header).singleOrNull {
+        it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains(label) &&
+            it.config.getOrNull(SemanticsProperties.Disabled) == null &&
+            it.config.getOrNull(SemanticsActions.OnClick)?.action != null
+    }
+
+    private fun clickHeaderAction(header: View, label: String) {
+        val action = checkNotNull(headerAction(header, label)) { "Missing actual visible header action: $label" }
+        assertTrue(checkNotNull(action.config.getOrNull(SemanticsActions.OnClick)?.action)())
+    }
+
+    private fun nativeSearches(view: View): List<SearchView> = buildList {
+        if (view is SearchView && view.isShown && view.isAttachedToWindow) add(view)
+        if (view is ViewGroup) for (i in 0 until view.childCount) addAll(nativeSearches(view.getChildAt(i)))
     }
 
     private fun settle(view: View, width: Int, height: Int) {
@@ -195,8 +407,9 @@ class NativeCacheScreensPhase6Test {
     private fun picker(engine: UiDesignEngine, dark: Boolean, width: Int, height: Int, recreate: Boolean) {
         fixture(engine, dark, false)
         val owner = Robolectric.buildActivity(CacheActivity::class.java,
-            Intent(app, CacheActivity::class.java).putExtra("groupId", 1L)).setup()
+            Intent(app, CacheActivity::class.java).putExtra("groupId", 1L))
         try {
+            owner.setup()
             fun activity() = owner.get()
             fun root() = activity().findViewById<ViewGroup>(android.R.id.content)
             fun recycler() = activity().findViewById<RecyclerView>(R.id.recycler_view)
@@ -220,7 +433,8 @@ class NativeCacheScreensPhase6Test {
             val launched = launchPicker()
             val token = launched.intent.getStringExtra("value")
             if (recreate) owner.recreate()
-            val destination = File(app.cacheDir, "private-export-destination").apply { mkdirs() }
+            val destination = Files.createTempDirectory(app.cacheDir.toPath(), "private-export-destination-")
+                .toFile().canonicalFile.also(ownedDirectories::add)
             assertTrue(activity().activityResultRegistry.dispatchResult(launched.requestCode, Activity.RESULT_OK,
                 Intent().setData(Uri.fromFile(destination)).putExtra("value", if (recreate) token else "wrong-token")))
             if (recreate) {
@@ -247,29 +461,34 @@ class NativeCacheScreensPhase6Test {
             assertTrue(destination.list().orEmpty().isEmpty())
             assertEquals(1L, io { checkNotNull(appDb.bookDao.getBook(alpha.bookUrl)).group })
             assertEquals(2L, io { checkNotNull(appDb.bookDao.getBook(beta.bookUrl)).group })
-        } finally { owner.pause().stop().destroy() }
+        } finally { destroy(owner) }
     }
 
     private fun manage(engine: UiDesignEngine, dark: Boolean, width: Int, height: Int, recreate: Boolean = false) {
         fixture(engine, dark, true)
         val owner = Robolectric.buildActivity(CacheManageActivity::class.java,
-            Intent(app, CacheManageActivity::class.java)).setup()
+            Intent(app, CacheManageActivity::class.java))
         try {
+            owner.setup()
             fun activity() = owner.get()
             fun root() = activity().findViewById<ViewGroup>(android.R.id.content)
             fun orderedRows() = (activity().findViewById<RecyclerView>(R.id.recycler_view).adapter as CacheManageAdapter)
                 .getItems().map { it.book.bookUrl }
             fun rows() = orderedRows().toSet()
-            fun search() = activity().findViewById<TitleBar>(R.id.title_bar).menu
-                .findItem(0x53ff).actionView as SearchView
+            fun header() = checkNotNull(activity().findViewById<View>(R.id.compose_header))
+            fun search() = nativeSearches(header()).single()
+            val searchLabel = app.getString(R.string.cache_manage_search_book)
+            val sortLabel = app.getString(R.string.cache_manage_sort_current,
+                app.getString(CacheManageSortMode.RECENT.titleRes))
             val expected = setOf(alpha.bookUrl, beta.bookUrl)
-            await(root(), width, height, "actual local cached rows") {
+            await(root(), width, height, "actual local cached rows and Compose header actions") {
                 rows() == expected && enabledAction(root(), "cache-delete-all") &&
-                    activity().findViewById<TitleBar>(R.id.title_bar).menu.findItem(0x53ff) != null
+                    headerAction(header(), searchLabel) != null && headerAction(header(), sortLabel) != null
             }
-            val toolbar = activity().findViewById<TitleBar>(R.id.title_bar).menu
-            assertTrue(toolbar.performIdentifierAction(0x5400, 0))
+            assertNull("No hidden native TitleBar action owner", activity().findViewById<TitleBar>(R.id.title_bar))
+            clickHeaderAction(header(), sortLabel)
             val sortDialog = checkNotNull(ShadowDialog.getLatestDialog() as? AlertDialog)
+            assertTrue(sortDialog.isShowing)
             val sortList = checkNotNull(sortDialog.listView)
             val sortIndex = CacheManageSortMode.LAST_READ.ordinal
             assertEquals(app.getString(R.string.cache_manage_sort_last_read), sortList.adapter.getItem(sortIndex).toString())
@@ -292,8 +511,30 @@ class NativeCacheScreensPhase6Test {
                     orderedRows() == listOf(beta.bookUrl, alpha.bookUrl) && enabledAction(root(), "cache-delete-all")
                 }
             }
+            await(root(), width, height, "actual search action after sort/mode change") {
+                headerAction(header(), searchLabel) != null
+            }
+            clickHeaderAction(header(), searchLabel)
+            await(root(), width, height, "one attached visible native SearchView in Compose title slot") {
+                nativeSearches(header()).singleOrNull()?.isIconified == false
+            }
             search().setQuery("QA Alpha", false)
-            await(root(), width, height, "filtered exact owner") { rows() == setOf(alpha.bookUrl) && enabledAction(root(), "cache-delete-all") }
+            await(root(), width, height, "filtered exact owner") {
+                rows() == setOf(alpha.bookUrl) && enabledAction(root(), "cache-delete-all") &&
+                    nativeSearches(header()).singleOrNull()?.query?.toString() == "QA Alpha"
+            }
+            if (recreate) {
+                val oldSearch = search()
+                owner.recreate()
+                await(root(), width, height, "actual expanded search retained across recreation") {
+                    rows() == setOf(alpha.bookUrl) && enabledAction(root(), "cache-delete-all") &&
+                        nativeSearches(header()).singleOrNull()?.let {
+                            !it.isIconified && it.query.toString() == "QA Alpha"
+                        } == true
+                }
+                assertNotSame(oldSearch, search())
+                assertFalse(oldSearch.isAttachedToWindow)
+            }
             screenshot(root(), "cache-manage-$engine-$width.png", width, height)
             click(root(), "cache-delete-all")
             val cancel = checkNotNull(ShadowDialog.getLatestDialog() as? AlertDialog)
@@ -311,18 +552,19 @@ class NativeCacheScreensPhase6Test {
             assertTrue(File(BookHelp.getCacheDir(beta), "00001.nb").exists())
             assertNotNull(io { appDb.bookDao.getBook(alpha.bookUrl) })
             assertNotNull(io { appDb.bookDao.getBook(beta.bookUrl) })
-        } finally { owner.pause().stop().destroy() }
+        } finally { destroy(owner) }
     }
 
     private fun staleConfirmation() {
         fixture(UiDesignEngine.MATERIAL_EXPRESSIVE, false, true)
-        val owner = Robolectric.buildActivity(CacheManageActivity::class.java).setup()
-        val activity = owner.get()
-        val root = activity.findViewById<ViewGroup>(android.R.id.content)
-        fun rows() = (activity.findViewById<RecyclerView>(R.id.recycler_view).adapter as CacheManageAdapter)
-            .getItems().map { it.book.bookUrl }.toSet()
-        val expected = setOf(alpha.bookUrl, beta.bookUrl)
+        val owner = Robolectric.buildActivity(CacheManageActivity::class.java)
         try {
+            owner.setup()
+            val activity = owner.get()
+            val root = activity.findViewById<ViewGroup>(android.R.id.content)
+            fun rows() = (activity.findViewById<RecyclerView>(R.id.recycler_view).adapter as CacheManageAdapter)
+                .getItems().map { it.book.bookUrl }.toSet()
+            val expected = setOf(alpha.bookUrl, beta.bookUrl)
             await(root, 390, 820, "two actual rows") { rows() == expected && enabledAction(root, "cache-delete-all") }
             click(root, "cache-delete-all")
             val stale = ShadowDialog.getLatestDialog() as AlertDialog
@@ -353,6 +595,6 @@ class NativeCacheScreensPhase6Test {
                 assertTrue(File(BookHelp.getCacheDir(beta), "00001.nb").exists())
             }
             assertFalse(NetworkUtils.isAvailable())
-        } finally { owner.pause().stop().destroy() }
+        } finally { destroy(owner) }
     }
 }

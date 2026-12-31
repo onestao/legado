@@ -300,6 +300,39 @@ object S3ContainerManager {
         }
     }
 
+    /** Read-only strict DEFAULT catalogue. No legacy migration or malformed
+     * selection repair: those representations stay on HOLD until explicitly configured. */
+    internal fun captureDefaultProgressContainer(): S3Container? = synchronized(lock) {
+        try {
+            val prefs = appCtx.defaultSharedPreferences
+            val raw = prefs.getString(PreferKey.s3Containers, null) ?: return@synchronized null
+            val ids = readAutomaticCatalogIdentities(raw)
+            val json = com.google.gson.JsonParser.parseString(raw).asJsonArray
+            require(json.size() == ids.size)
+            for (element in json) {
+                val row = element.asJsonObject
+                for (key in listOf("id", "endpoint", "bucket", "prefix", "region", "accessKey", "secretKey"))
+                    require(row.get(key)?.let { it.isJsonPrimitive && it.asJsonPrimitive.isString } == true)
+                for (key in listOf("enabled", "isFull"))
+                    require(row.get(key)?.let { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean } == true)
+                require(row.get("capacityMb")?.let { it.isJsonPrimitive && it.asJsonPrimitive.isNumber &&
+                    it.asString.matches(Regex("0|[1-9][0-9]*")) && it.asString.toLongOrNull() != null } == true)
+                require(row.get("pathStyle")?.let { it.isJsonNull || it.isJsonPrimitive && it.asJsonPrimitive.isBoolean } != false)
+                require(row.get("sessionToken")?.let { it.isJsonNull || it.isJsonPrimitive && it.asJsonPrimitive.isString } != false)
+            }
+            val items = GSON.fromJsonObject<List<S3Container>>(raw).getOrThrow()
+            require(items.map { it.id to it.enabled } == ids)
+            val enabled = items.map { it.normalized() }.filter { it.enabled }
+            val selectionRaw = prefs.getString(PreferKey.s3ContainerSelections, null)
+            val selections = selectionRaw?.let(::readAutomaticSelectors).orEmpty()
+            val selectedId = selections[SCOPE_DEFAULT]
+            // An explicit stale/disabled choice must not silently pick another account.
+            val selected = if (selectedId != null) enabled.singleOrNull { it.id == selectedId }
+                else enabled.firstOrNull { !it.isFull } ?: enabled.firstOrNull()
+            selected?.also { it.requireValid(); require(CloudTargetPolicy.target(it.toConfig()) != null) }
+        } catch (_: Exception) { null }
+    }
+
     /** Final local accounting and any existing auto-switch choice belong under
      * the same writer lock as explicit account/scope edits. Never hold it while
      * doing HTTP; re-check the caller's actual captured route before writing.
@@ -389,6 +422,9 @@ object S3ContainerManager {
     }
 
     private fun saveContainersLocked(containers: List<S3Container>) {
+        // Even usage/full-state changes can move the implicit DEFAULT selection.
+        // Do not invalidate scheduled backup tickets for their own accounting.
+        BackupConfigurationOwner.invalidateProgress()
         appCtx.putPrefString(PreferKey.s3Containers, GSON.toJson(containers))
     }
 
@@ -398,6 +434,8 @@ object S3ContainerManager {
     }
 
     private fun saveSelectionsLocked(selections: Map<String, String>) {
+        // Includes the private automatic upload switch, not only explicit edits.
+        BackupConfigurationOwner.invalidateProgress()
         appCtx.putPrefString(PreferKey.s3ContainerSelections, GSON.toJson(selections))
     }
 

@@ -265,7 +265,9 @@ class BackupConfigFragment : ComposeSettingFragment() {
                             checked = booleanSetting(PreferKey.syncBookProgressPlus, false),
                             enabled = syncBookProgress,
                             onCheckedChange = {
-                                updateBooleanSetting(PreferKey.syncBookProgressPlus, it)
+                                BackupConfigurationOwner.editSetting(PreferKey.syncBookProgressPlus) {
+                                    updateBooleanSetting(PreferKey.syncBookProgressPlus, it)
+                                }
                             }
                         )
                     )

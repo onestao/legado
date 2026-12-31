@@ -62,6 +62,24 @@ class WebDavCloudStorageBackend : CloudStorageBackend {
 
     private fun latestConfigOrNull():WebDavConfig?=DefaultWebDavAuthority.current()
 
+    /** Reading-progress-only session. Capture once; never use ensureConfigured,
+     * because it can select a different account and initialize unrelated roots. */
+    internal fun captureDefaultProgressTransport(authorityGuard: () -> Unit): DefaultProgressTransport {
+        authorityGuard()
+        val captured = latestConfigOrNull() ?: throw DefaultProgressRevokedException()
+        if (!captured.root.isHttps) return UnsupportedWebDavProgressTransport
+        val auth = Authorization.fromDefault(captured)
+        fun verify() {
+            authorityGuard()
+            if (!captured.isCurrent()) throw DefaultProgressRevokedException()
+        }
+        verify()
+        return WebDavDefaultProgressTransport(
+            captured.root, auth.data, ::verify, captured::requireRequest,
+            webDavDefaultProgressExecutor(),
+        )
+    }
+
     override suspend fun upConfig() {
         // Preference listeners must not trigger authentication, MKCOL or live
         // connection tests. Invalidate cached initialized authority only.

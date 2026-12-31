@@ -1,4 +1,4 @@
-name: Legado V3 ownership focused integration (NOT RELEASE)
+name: Legado V3 ownership + DEFAULT durable focused integration (NOT RELEASE)
 on:
   push:
     branches: [gate/legado-v3-ownership-20261231]
@@ -23,8 +23,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = a63da51bf6ec87fe03399ff62a3afbbcd0502187
-          test "$(git rev-parse "$(git rev-parse HEAD^)^{tree}")" = fc4425b51d8c447178d351899978786e9d37410c
+          test "$(git rev-parse HEAD^)" = 37fb3b2e74e7c0ec08340130405e82169fcc09c2
+          test "$(git rev-parse "$(git rev-parse HEAD^)^{tree}")" = 4eb53b80bffb36b79221cc3b89a3ff071da099d0
           mkdir -p v3-ownership-results
           git rev-parse HEAD HEAD^{tree} > v3-ownership-results/identity.txt
           git diff --name-status HEAD^ HEAD > v3-ownership-results/scope.txt
@@ -117,6 +117,19 @@ jobs:
           status=${PIPESTATUS[0]}
           set -e
           if (( status != 0 )); then exit "$status"; fi
+          # KSP-generated Room schema, never a handwritten or guessed export.
+          SCHEMA=app/schemas/io.legado.app.data.AppDatabase/121.json
+          test -s "$SCHEMA"
+          cp "$SCHEMA" v3-ownership-results/room-121.json
+          python3 - <<'PYSCHEMA'
+          import json,pathlib
+          schema=json.loads(pathlib.Path('v3-ownership-results/room-121.json').read_text())['database']
+          assert schema['version']==121
+          entities={e['tableName'] for e in schema['entities']}
+          assert 'books' in entities
+          assert 'book_progress_generation' in entities and 'book_progress_row_versions' in entities,entities
+          print('actual generated Room 121 verified')
+          PYSCHEMA
           # Sequential focused unit phase after the large single-use compiler JVM exits;
           # Gradle reuses up-to-date compiled outputs. Test fork has its own heap.
           # Sealed exact suite names and required minimum method counts (positive).

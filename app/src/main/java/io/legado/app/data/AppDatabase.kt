@@ -59,6 +59,8 @@ import io.legado.app.data.entities.AiMemoryItemFts
 import io.legado.app.data.entities.AiReadAloudRoleCache
 import io.legado.app.data.entities.AiReadAloudUsageRecord
 import io.legado.app.data.entities.Book
+import io.legado.app.data.entities.BookProgressGeneration
+import io.legado.app.data.entities.BookProgressRowVersion
 import io.legado.app.data.entities.BookAiChapterSummary
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookCharacter
@@ -117,7 +119,7 @@ val appDb by lazy {
 }
 
 @Database(
-    version = 120,
+    version = 121,
     exportSchema = true,
     entities = [Book::class, BookGroup::class, BookSource::class, BookChapter::class,
         ReplaceRule::class, SearchBook::class, SearchKeyword::class, Cookie::class,
@@ -138,7 +140,7 @@ val appDb by lazy {
         AutoTaskRule::class,
         TtsPluginTrust::class, TtsVoicePackEngine::class, TtsVoicePackSpeaker::class,
         TtsDynamicCatalogGeneration::class, TtsDynamicCatalogSource::class, TtsDynamicCatalogPresence::class,
-        KnowledgeRecord::class],
+        KnowledgeRecord::class, BookProgressGeneration::class, BookProgressRowVersion::class],
     views = [BookSourcePart::class],
     autoMigrations = [
         AutoMigration(from = 43, to = 44),
@@ -246,6 +248,7 @@ abstract class AppDatabase : RoomDatabase() {
 
             override fun onCreate(db: SupportSQLiteDatabase) {
                 DynamicCatalogSchema.installRuntimeFences(db)
+                BookProgressRevisionSchema.initializeFresh(db)
                 // 只在 API 级别 23 (Marshmallow) 及以上版本尝试设置区域设置
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     try {
@@ -265,6 +268,7 @@ abstract class AppDatabase : RoomDatabase() {
                 // The Room identity hash does not cover SQLite triggers. Install
                 // idempotently on migrated/fresh databases before any application access.
                 DynamicCatalogSchema.installRuntimeFences(db)
+                BookProgressRevisionSchema.verifyOnOpen(db)
                 @Language("sql")
                 val insertBookGroupAllSql = """
                     insert into book_groups(groupId, groupName, 'order', show) 
