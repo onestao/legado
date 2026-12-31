@@ -142,11 +142,11 @@ collect_reader_evidence() {
     for f in first-chapter-glass.png first-chapter-raw.png first-chapter-off.png \
              first-chapter-open-intermediate.png first-chapter-close-intermediate.png \
              second-chapter-glass.png second-chapter-raw.png second-chapter-off.png \
-             third-chapter-opacity100.png; do
+             third-chapter-opacity100.png lens-hold.png; do
       copy_fixture_file "$reader_output/$format/$f" "$OUT/reader-search/$format/$f" 16777216 || true
     done
     for f in first-chapter-open-motion.json first-chapter-close-motion.json raw-glass-solid.json \
-             route-receipts.json movement-hold.txt result.txt; do
+             route-receipts.json movement-hold.txt result.txt lens-hold.json; do
       copy_fixture_file "$reader_output/$format/$f" "$OUT/reader-search/$format/$f" 262144 || true
     done
   done

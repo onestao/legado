@@ -1,4 +1,4 @@
-name: M3D Reader API36 Explicit Offline Fixture (NOT RELEASE)
+name: M3D Reader Batch8 API36 Optical Fixture (NOT RELEASE)
 on:
   push:
     branches: [gate/m3d-home-device-20261231]
@@ -18,22 +18,22 @@ jobs:
       matrix:
         include:
           - fixture: reader-search
-            test_blob: '9d8dd0b359b20cb51165feecc41fb4b3e722ef52'
+            test_blob: '4d13f0b6eee41f163b7128c8751252d3f0809fa7'
     timeout-minutes: 45
     env:
-      EXPECTED_SOURCE_SHA: 'dfe77e551afe52a1547a81ceaea1e0dd655ad2af'
-      EXPECTED_SOURCE_TREE: 'aacfaeccabc700cc00272e50cc62cd55d964b9ae'
+      EXPECTED_SOURCE_SHA: '75a36f1eaae1a8ea4dae04006778bd3c7c1fef8b'
+      EXPECTED_SOURCE_TREE: '3095c5ac46d727f185011a349135f6677375d7e9'
       M3D_FIXTURE: ${{ matrix.fixture }}
       EXPECTED_TEST_SOURCE_BLOB: ${{ matrix.test_blob }}
-      EXPECTED_APP_SHA256: '9ccf368c5c99e2782b2535039a37736580d52bec9ace49e1933ddab836d07aba'
-      EXPECTED_TEST_SHA256: '0b6fb13cb6a9ee7f7920fd71a3ccff574ae0f07a6f56ef105007368ef36ba02a'
-      EXPECTED_APP_BYTES: '68576694'
-      EXPECTED_TEST_BYTES: '3440814'
+      EXPECTED_APP_SHA256: '89204d753aac6d8e7d3ae769574469db60bf7cf500402823cc0dadda4d944c64'
+      EXPECTED_TEST_SHA256: '96be098361cdca1792809a6bd40caa90dafb0115e5e895ccbea8ce86d3fe660a'
+      EXPECTED_APP_BYTES: '68627307'
+      EXPECTED_TEST_BYTES: '3506576'
       EXPECTED_CERT_SHA256: d6441f18d3413a81c0e82e51f550c558c5d79213e921b02dec30bd3473d4f2b6
-      INTEGRATION_RUN_ID: '52826695471'
-      EXPECTED_ARTIFACT_ID: '18273475473'
-      EXPECTED_ARTIFACT_BYTES: '65484271'
-      EXPECTED_ARTIFACT_DIGEST: 'sha256:44b2ccd1555d422dcfccf323229be00eaf48227f4c040554d66b9faca4117cf4'
+      INTEGRATION_RUN_ID: '52844467357'
+      EXPECTED_ARTIFACT_ID: '18278354920'
+      EXPECTED_ARTIFACT_BYTES: '65598750'
+      EXPECTED_ARTIFACT_DIGEST: 'sha256:8681ee58f2a8b96d8d6d3b8e8004650cec46bfd7c26aa12815a08236f949f865'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -50,14 +50,13 @@ jobs:
           O="$GITHUB_WORKSPACE/m3d-$M3D_FIXTURE-device-results"; mkdir "$O"
           test "$(git -C gate-source rev-parse HEAD)" = "$GITHUB_SHA"
           # Device branch history is independent of the new application branch.
-          test "$(git -C gate-source rev-parse HEAD^)" = 47b4ffeb103ac00463d231cd0e11a4baa6429555
-          test "$(git -C gate-source rev-parse 'HEAD^{tree}')" != eb1b0260dea2c83ef5d9df4f8b1705452ee6f8b6
-          test "$(git -C gate-source rev-parse 'HEAD^^{tree}')" = eb1b0260dea2c83ef5d9df4f8b1705452ee6f8b6
+          test "$(git -C gate-source rev-parse HEAD^)" = f165eecbc3f1e6d333b76eb7785808f402bc32db
+          test "$(git -C gate-source rev-parse 'HEAD^{tree}')" != "$(git -C gate-source rev-parse 'HEAD^^{tree}')"
           test "$(git -C gate-source diff --name-only HEAD^ HEAD | sort | paste -sd ',')" = ".github/scripts/run-m3d-reader-search-fixture.sh,.github/workflows/m3d-home-device-gate.yml"
           git -C gate-source diff --check HEAD^ HEAD
           test "$(git -C gate-source hash-object .github/scripts/run-m3d-home-device.sh)" = 6e35b4cdfa7081e9f884aa5fde2b61b90582ed02
           test "$(git -C gate-source hash-object .github/scripts/run-m3d-home-inner.sh)" = c4e0dd4a1513308607df3a1ac9382af996a59b16
-          test "$(git -C gate-source hash-object .github/scripts/run-m3d-reader-search-fixture.sh)" = b36de2d676976ffdfabacf3b4378d8720092d476
+          test "$(git -C gate-source hash-object .github/scripts/run-m3d-reader-search-fixture.sh)" = 70233e2f54e02a068be8da35d36c5bdfcb7ce7e6
           printf '%s\n' HOLD_ARTIFACT_NOT_VERIFIED > "$O/device-status.txt"
           [[ "$EXPECTED_SOURCE_SHA" =~ ^[a-f0-9]{40}$ && "$EXPECTED_TEST_SOURCE_BLOB" =~ ^[a-f0-9]{40}$ ]]
           [[ "$INTEGRATION_RUN_ID" =~ ^[0-9]+$ ]]
@@ -74,8 +73,8 @@ jobs:
           assert r['head_sha']==os.environ['EXPECTED_SOURCE_SHA']
           assert r['repository']['full_name']=='onestao/legado'
           assert r['head_repository']['full_name']=='onestao/legado'
-          assert r['head_branch']=='gate/m3d-app-integration-20261231'
-          assert r['path']=='.github/workflows/m3d-app-integration-candidate.yml'
+          assert r['head_branch']=='gate/m3d-native-device-integration-20261231'
+          assert r['path']=='.github/workflows/m3d-native-device-integration.yml'
           assert r['event']=='push' and r['status']=='completed' and r['conclusion']=='success'
           data=json.loads((p/'source-integration-artifacts.json').read_text())
           assert len(data['artifacts'])==data['total_count']
