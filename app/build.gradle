@@ -379,6 +379,11 @@ dependencies {
     //Glide svg plugin
     implementation(libs.glide.svg)
 
+    // Dedicated local menu icons only. Existing Glide image routes stay unchanged.
+    implementation(libs.coil.compose)
+    implementation(libs.coil.svg)
+    implementation(libs.coil.gif)
+
     //webServer
     implementation(libs.nanohttpd.nanohttpd)
     implementation(libs.nanohttpd.websocket)

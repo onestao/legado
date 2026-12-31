@@ -1,0 +1,138 @@
+name: Legado MenuIcon Coil 3 infrastructure round 1 (NOT RELEASE)
+on:
+  push:
+    branches: [gate/legado-menu-icon-infra-20261231]
+permissions:
+  contents: read
+concurrency:
+  group: legado-menu-icon-infra
+  cancel-in-progress: false
+jobs:
+  compile-and-unit:
+    if: github.repository == 'onestao/legado' && github.ref_name == 'gate/legado-menu-icon-infra-20261231'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify immutable candidate scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = d2b776011cc48d7d31c7a06fad1e0d65114f824e
+
+          mkdir -p menu-icon-infra-results
+          git rev-parse HEAD HEAD^{tree} > menu-icon-infra-results/identity.txt
+          git diff --name-status d2b776011cc48d7d31c7a06fad1e0d65114f824e HEAD > menu-icon-infra-results/scope.txt
+          git diff --check d2b776011cc48d7d31c7a06fad1e0d65114f824e HEAD
+          # Before publishing candidate, root replaces this marker with exact reviewed
+          # path + blob identities. Fail closed until the scope is fully sealed.
+          test -f .github/scripts/menu-icon-infra-expected.json
+          python3 - <<'PY'
+          import json, subprocess, pathlib
+          path = pathlib.Path('.github/scripts/menu-icon-infra-expected.json')
+          expected = json.loads(path.read_text())
+          actual = subprocess.check_output(['git','diff','--name-only','d2b776011cc48d7d31c7a06fad1e0d65114f824e','HEAD'],text=True).splitlines()
+          assert set(actual) == set(expected) | {str(path)}
+          for f, sha in expected.items():
+              got = subprocess.check_output(['git','rev-parse','HEAD:'+f],text=True).strip()
+              assert got == sha, f
+          PY
+      - uses: actions/setup-java@v4
+        id: native_qa_java
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Install exact build SDK; do not download emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
+          SM=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
+          test -x "$SM"
+          if [ ! -f "$SDK_ROOT/platforms/android-37.0/android.jar" ] || [ ! -x "$SDK_ROOT/build-tools/37.0.0/aapt" ]; then
+            "$SM" --sdk_root="$SDK_ROOT" "platforms;android-37.0" "build-tools;37.0.0"
+          fi
+          bash ./gradlew --version > menu-icon-infra-results/gradle-version.txt
+          grep -Fxq "Gradle 9.3.1" menu-icon-infra-results/gradle-version.txt
+      - name: Resolve complete actual application graph
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ./gradlew :app:dependencies --configuration appDebugRuntimeClasspath --console=plain > menu-icon-infra-results/runtime-graph.txt
+          ! grep -q 'FAILED' menu-icon-infra-results/runtime-graph.txt
+          python3 - <<'PY2'
+          from pathlib import Path
+          import re
+          s=Path('menu-icon-infra-results/runtime-graph.txt').read_text()
+          for coordinate in ('coil-compose','coil-svg','coil-gif'):
+              assert re.search(r'io\.coil-kt\.coil3:'+coordinate+r':3\.6\.3(?:\b|\s)',s), coordinate
+          assert not re.search(r'io\.coil-kt\.coil3:coil-network-',s), 'network Coil is prohibited'
+          assert 'com.github.bumptech.glide:glide:5.0.5' in s
+          print('Coil 3 local modules and retained Glide 5.0.5; no Coil network.')
+          PY2
+      - name: Compile exact MenuIcon infrastructure with verified bounded heap
+        shell: bash
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: |
+          set -euo pipefail
+          # Candidate pure compile and existing plugin API tests, no release/signing keys.
+          # Include actual migrated-path unit tests in the same Gradle invocation.
+          # Additional theme tests are added after peer source review.
+          IDENTITY=(-Pabi=x86_64 -PRELEASE_STORE_FILE=ci-debug.keystore -PRELEASE_STORE_PASSWORD=legado-ci-debug -PRELEASE_KEY_ALIAS=legado-ci-debug -PRELEASE_KEY_PASSWORD=legado-ci-debug)
+          NATIVE=(-PnativeQaResources=true "-Porg.gradle.java.installations.paths=$NATIVE_QA_JAVA_HOME")
+          # Prior exact source failed at JVM backend GC overhead limit in unchanged theme.
+          # One bounded retry: one worker, compiler in-process, budget total JVM heap from
+          # actual available host/cgroup memory. No source or compiler optimization changes.
+          free -m | tee menu-icon-infra-results/runner-memory.txt
+          HEAP_MIB=$(python3 - <<'PY'
+          import pathlib
+          mem = dict((l.split(':', 1)[0], int(l.split()[1])) for l in pathlib.Path('/proc/meminfo').read_text().splitlines() if l.startswith(('MemTotal:', 'MemAvailable:')))
+          available = min(mem['MemAvailable'], mem['MemTotal']) // 1024
+          root=pathlib.Path('/sys/fs/cgroup')
+          limit=root/'memory.max'
+          used=root/'memory.current'
+          if limit.exists() and used.exists() and limit.read_text().strip().isdigit():
+              available=min(available, (int(limit.read_text())-int(used.read_text()))//1048576)
+          print(min(8192, ((available-2048)//512)*512))
+          PY
+          )
+          test "$HEAP_MIB" -ge 4096 || { printf '%s\n' "Insufficient available memory for bounded retry: $HEAP_MIB MiB" >&2; exit 1; }
+          printf '%s\n' "kotlin-in-process heapMiB=$HEAP_MIB workerCount=1" | tee -a menu-icon-infra-results/runner-memory.txt
+          COMMON=(--continue --console=plain --no-daemon --max-workers=1 --build-cache --stacktrace -Pkotlin.compiler.execution.strategy=in-process)
+          COMPILE_JVM="-Dorg.gradle.jvmargs=-XX:+UseParallelGC -Xmx${HEAP_MIB}m -Xms256m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"
+          TEST_HEAP_MIB=$(( HEAP_MIB > 4096 ? HEAP_MIB-512 : HEAP_MIB ))
+          TEST_JVM="-Dorg.gradle.jvmargs=-XX:+UseParallelGC -Xmx${TEST_HEAP_MIB}m -Xms256m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"
+          set +e
+          bash ./gradlew :app:checkAppDebugAarMetadata :app:checkAppDebugDuplicateClasses :app:processAppDebugMainManifest :app:compileAppDebugKotlin :app:compileAppDebugJavaWithJavac :app:compileAppDebugAndroidTestKotlin :app:compileAppDebugAndroidTestJavaWithJavac "${IDENTITY[@]}" "${NATIVE[@]}" "${COMMON[@]}" "$COMPILE_JVM" 2>&1 | tee menu-icon-infra-results/compile.log
+          status=${PIPESTATUS[0]}
+          set -e
+          if (( status != 0 )); then exit "$status"; fi
+          # Sequential focused unit phase after the large single-use compiler JVM exits;
+          # Gradle reuses up-to-date compiled outputs. Test fork has its own heap.
+          set +e
+          bash ./gradlew :app:testAppDebugUnitTest --tests "io.legado.app.ui.widget.compose.menuicon.MenuIconLocalAssetTest" --tests "io.legado.app.ui.widget.compose.menuicon.MenuIconImagesTest" --tests "io.legado.app.ui.widget.compose.menuicon.MenuIconPolicyTest" --tests "io.legado.app.ui.widget.compose.menuicon.MenuIconViewNativeTest" --tests "io.legado.app.ui.widget.compose.menuicon.MenuIconAssetStoreTest" --tests "io.legado.app.ui.widget.compose.menuicon.MenuIconAssetCoilIntegrationTest" "${IDENTITY[@]}" "${NATIVE[@]}" "${COMMON[@]}" "$TEST_JVM" 2>&1 | tee menu-icon-infra-results/unit.log
+          status=${PIPESTATUS[0]}
+          set -e
+          if (( status != 0 )); then exit "$status"; fi
+          printf '%s\n' 'MENU_ICON_COIL_ROUND1_COMPILED_AND_FOCUSED_TESTS_NOT_RELEASE' > menu-icon-infra-results/compile-status.txt
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-menu-icon-coil-round1-results
+          path: |
+            menu-icon-infra-results/
+            app/build/test-results/
+          if-no-files-found: error
+          retention-days: 7

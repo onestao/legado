@@ -1,0 +1,16 @@
+{
+  "app/build.gradle": "881fc5f66622a0462a48aa4a58a5aea268553240",
+  "app/src/androidTest/java/io/legado/app/ui/widget/compose/menuicon/MenuIconValidationDeviceTest.kt": "8fc0eb73e1a8254855ba75d570f7b71b84f4a9f5",
+  "app/src/main/java/io/legado/app/ui/widget/compose/menuicon/MenuIconImages.kt": "d7753e4ce7f79e3b70e0e5a826b343e9164fdd38",
+  "app/src/test/java/io/legado/app/ui/widget/compose/menuicon/MenuIconImagesTest.kt": "47d75188e3920b3c63087df47ed8ff2cfd7924ce",
+  "app/src/test/java/io/legado/app/ui/widget/compose/menuicon/MenuIconLocalAssetTest.kt": "5208cdf69e837d1df8e1f8a2e53a0f0fa2da7def",
+  "gradle/libs.versions.toml": "0c6c15ce7654166692bcdca2200d0d7306021238",
+  "app/src/main/java/io/legado/app/ui/widget/compose/menuicon/MenuIcon.kt": "2a7098bcb1c205ad63485fd888c9b0c2ae6d107a",
+  "app/src/main/java/io/legado/app/ui/widget/compose/menuicon/MenuIconView.kt": "de81c12e0d46813750b479d60d9fe5589b4cacb6",
+  "app/src/test/java/io/legado/app/ui/widget/compose/menuicon/MenuIconPolicyTest.kt": "8422e58a30f2fe48947b18861d3727ded41698bf",
+  "app/src/test/java/io/legado/app/ui/widget/compose/menuicon/MenuIconViewNativeTest.kt": "48f22570ec7e90a65eda2a01af3c32a6a4f11aa4",
+  "app/src/main/java/io/legado/app/ui/widget/compose/menuicon/MenuIconAssetStore.kt": "13159b4e59517c22fd68cdb7cc91ddb94510b37a",
+  "app/src/test/java/io/legado/app/ui/widget/compose/menuicon/MenuIconAssetStoreTest.kt": "74cae8090544882e5004714b03eb4ac3189d7110",
+  "app/src/test/java/io/legado/app/ui/widget/compose/menuicon/MenuIconAssetCoilIntegrationTest.kt": "391703bf093d7b2d74f5d1af5da47e255808e912",
+  ".github/workflows/menu-icon-infra.yml": "67c90d6a2134457a477c080696f48161485330e3"
+}
