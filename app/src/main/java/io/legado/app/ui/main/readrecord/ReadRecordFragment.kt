@@ -59,6 +59,7 @@ import io.legado.app.ui.about.showReadRecordGoalDialog
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.image.ImageCropContract
 import io.legado.app.ui.main.MainFragmentInterface
+import io.legado.app.ui.main.MainPageHeaderLease
 import io.legado.app.ui.widget.MainTopBarView
 import io.legado.app.ui.widget.RoundedTagBarView
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
@@ -124,6 +125,9 @@ class ReadRecordFragment() : BaseFragment(R.layout.activity_read_record), MainFr
     private var currentTotalTime: Long = 0L
     private var currentReadBookCount: Int = 0
     private var currentDashboard: ReadRecordDashboard? = null
+    private var headerLease: MainPageHeaderLease? = null
+    private fun headerCanRender() = headerLease?.canRender() == true
+    private fun headerCanInteract() = headerLease?.canInteract() == true
     private val componentMenuTint = mutableStateOf(0)
     private val overviewUiState = mutableStateOf<ReadRecordOverviewUi?>(null)
     private val recentBooksUiState = mutableStateOf<List<ReadRecordRecentBookUi>>(emptyList())
@@ -161,6 +165,12 @@ class ReadRecordFragment() : BaseFragment(R.layout.activity_read_record), MainFr
     }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
+        val alternateArtwork = binding.ivComponentMenu
+        headerLease = MainPageHeaderLease(this, view, binding.topBar,
+            onEnter = { currentDashboard?.let(::renderDateTopBar) },
+            onReceipt = { receipt ->
+                alternateArtwork.setPageAdmission(receipt != null, receipt?.interactive == true)
+            })
         // This embedded route has its own top bar; the shared standalone header stays unmounted.
         binding.routeHeader.visibility = View.GONE
         binding.scrollView.applyMainBottomBarPadding(withInitialPadding = true)
@@ -172,15 +182,19 @@ class ReadRecordFragment() : BaseFragment(R.layout.activity_read_record), MainFr
             recordDaysExpanded = it
         }
         binding.topBar.titleSelect.setOnClickListener {
+            if (!headerCanInteract()) return@setOnClickListener
             showYearSelector()
         }
         binding.topBar.moreButton.setOnClickListener {
+            if (!headerCanInteract()) return@setOnClickListener
             showComponentConfigDialog()
         }
         binding.topBar.primaryBar.setOnTagClickListener { index ->
+            if (!headerCanInteract()) return@setOnTagClickListener
             selectMonth(index + 1)
         }
         binding.topBar.tagsBar.setOnTagClickListener { index ->
+            if (!headerCanInteract()) return@setOnTagClickListener
             val month = YearMonth.from(selectedDate)
             val date = month.atDay((index + 1).coerceIn(1, month.lengthOfMonth()))
             if (selectedDate != date) {
@@ -190,6 +204,7 @@ class ReadRecordFragment() : BaseFragment(R.layout.activity_read_record), MainFr
             }
         }
         binding.tvRecordDate.setOnClickListener {
+            if (!headerCanInteract()) return@setOnClickListener
             if (isRegularReadRecordTopBar()) {
                 showYearSelector()
             } else {
@@ -203,6 +218,7 @@ class ReadRecordFragment() : BaseFragment(R.layout.activity_read_record), MainFr
                 colors = MenuIconColors(tint, tint), size = 24.dp)
         }
         binding.ivComponentMenu.setOnClickListener {
+            if (!headerCanInteract()) return@setOnClickListener
             showComponentConfigDialog()
         }
         binding.panelOverview.setViewCompositionStrategy(
@@ -300,6 +316,13 @@ class ReadRecordFragment() : BaseFragment(R.layout.activity_read_record), MainFr
         }
         applyComponentLayout()
         preloadData()
+        headerLease?.connect()
+    }
+
+    override fun onDestroyView() {
+        headerLease?.close()
+        headerLease = null
+        super.onDestroyView()
     }
 
     override fun observeLiveBus() {
@@ -446,14 +469,6 @@ class ReadRecordFragment() : BaseFragment(R.layout.activity_read_record), MainFr
     private fun renderDashboard(dashboard: ReadRecordDashboard) {
         currentDashboard = dashboard
         currentHeatmapCells = dashboard.heatmapCells
-        binding.tvRecordDate.text = dashboard.today.format(headlineFormatter)
-        binding.tvRecordDateHint.text = getString(
-            if (dashboard.hasDailyStats) {
-                R.string.read_record_stats_ready
-            } else {
-                R.string.read_record_stats_waiting
-            }
-        )
         overviewUiState.value = dashboard.toOverviewUi()
 
         val startDate = dashboard.heatmapCells.firstOrNull()?.date ?: dashboard.today
@@ -498,6 +513,7 @@ class ReadRecordFragment() : BaseFragment(R.layout.activity_read_record), MainFr
     }
 
     private fun renderDateTopBar(dashboard: ReadRecordDashboard) {
+        if (!headerCanRender()) return
         val regular = isRegularReadRecordTopBar()
         binding.topBar.isVisible = regular
         binding.llRecordHeader.isVisible = !regular
@@ -542,11 +558,14 @@ class ReadRecordFragment() : BaseFragment(R.layout.activity_read_record), MainFr
     }
 
     private fun showYearSelector() {
+        val session = headerLease ?: return
+        val captured = session.receipt
         val years = ((selectedDate.year - 5)..(selectedDate.year + 1)).toList()
         requireContext().selector(
             getString(R.string.read_record_select_year),
             years.map { getString(R.string.read_record_year_value, it) }
         ) { _, index ->
+            if (headerLease !== session || !session.isRenderCurrent(captured)) return@selector
             val targetYear = years[index]
             val targetMonth = YearMonth.of(targetYear, selectedDate.monthValue)
             selectedDate = targetMonth.atDay(selectedDate.dayOfMonth.coerceAtMost(targetMonth.lengthOfMonth()))
@@ -560,7 +579,10 @@ class ReadRecordFragment() : BaseFragment(R.layout.activity_read_record), MainFr
     }
 
     private fun showComponentConfigDialog() {
+        val session = headerLease ?: return
+        val captured = session.receipt
         ReadRecordComponentConfigDialog.show(requireContext(), componentItems) { items ->
+            if (headerLease !== session || !session.isRenderCurrent(captured)) return@show
             componentItems = items.toMutableList()
             ReadRecordComponents.save(componentItems)
             applyComponentLayout()
@@ -604,12 +626,16 @@ class ReadRecordFragment() : BaseFragment(R.layout.activity_read_record), MainFr
     }
 
     private fun showDatePicker() {
+        val session = headerLease ?: return
+        val captured = session.receipt
         val date = selectedDate
         DatePickerDialog(
             requireContext(),
             { _, year, month, dayOfMonth ->
-                selectedDate = LocalDate.of(year, month + 1, dayOfMonth)
-                loadData(force = true)
+                if (headerLease === session && session.isRenderCurrent(captured)) {
+                    selectedDate = LocalDate.of(year, month + 1, dayOfMonth)
+                    loadData(force = true)
+                }
             },
             date.year,
             date.monthValue - 1,

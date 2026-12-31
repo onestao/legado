@@ -21,10 +21,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items as lazyColumnItems
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -60,7 +58,7 @@ import io.legado.app.ui.widget.compose.SearchBookPreviewState
 import io.legado.app.ui.widget.image.CoverImageView
 
 @Composable
-fun ExploreModernListScreen(
+internal fun ExploreModernListScreen(
     books: List<SearchBook>,
     layoutMode: Int,
     listItemStyle: Int,
@@ -74,6 +72,11 @@ fun ExploreModernListScreen(
     onCanScrollBackwardChanged: (Boolean) -> Unit,
     fragment: Fragment,
     lifecycle: Lifecycle,
+    presentation: ExplorePresentationMemory,
+    presentationKey: String,
+    interactive: Boolean,
+    interactionGeneration: Long,
+    canInteract: () -> Boolean,
     modifier: Modifier = Modifier,
     emptyMessage: String? = null,
     onRetry: (() -> Unit)? = null
@@ -90,43 +93,56 @@ fun ExploreModernListScreen(
             onCanScrollBackwardChanged = onCanScrollBackwardChanged,
             fragment = fragment,
             lifecycle = lifecycle,
+            presentation = presentation,
+            presentationKey = presentationKey,
+            interactive = interactive,
+            interactionGeneration = interactionGeneration,
+            canInteract = canInteract,
             modifier = modifier,
             emptyMessage = emptyMessage,
             onRetry = onRetry
         )
         return
     }
-    val listState = rememberLazyListState()
+    val scope = ExplorePresentationMemory.Scope("modern-list", listOf(presentationKey))
+    val positions = rememberExploreListPosition(presentation, scope,
+        remember(books) { books.map { "${it.origin}|${it.bookUrl}" } })
+    val listState = positions.state
+    fun allowed() = interactive && canInteract()
     val topPadding = with(LocalDensity.current) { topPaddingPx.toDp() }
-    val shouldLoadMore by remember(books, hasMore, isLoading) {
+    val shouldLoadMore by remember(books, hasMore, isLoading, listState) {
         derivedStateOf {
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-            books.isNotEmpty() && hasMore && !isLoading && lastVisible >= books.lastIndex - 3
+            lastVisible >= 0 && books.isNotEmpty() && hasMore && !isLoading && lastVisible >= books.lastIndex - 3
         }
     }
-    val canScrollBackward by remember {
+    val canScrollBackward by remember(listState) {
         derivedStateOf {
             listState.firstVisibleItemIndex > 0 ||
                     listState.firstVisibleItemScrollOffset > 0
         }
     }
     val renderConfig = rememberBookshelfListRenderConfig()
-    var previewState by remember { mutableStateOf<SearchBookPreviewState?>(null) }
+    var previewState by remember(scope, interactionGeneration) { mutableStateOf<SearchBookPreviewState?>(null) }
 
-    LaunchedEffect(shouldLoadMore) {
-        if (shouldLoadMore) onLoadMore()
+    LaunchedEffect(shouldLoadMore, interactive, interactionGeneration, positions.ready, scope) {
+        if (positions.ready && shouldLoadMore && allowed()) onLoadMore()
     }
-    LaunchedEffect(canScrollBackward) {
-        onCanScrollBackwardChanged(canScrollBackward)
+    LaunchedEffect(canScrollBackward, interactive, interactionGeneration, positions.ready, scope) {
+        if (positions.ready && allowed()) onCanScrollBackwardChanged(canScrollBackward)
     }
-    LaunchedEffect(scrollToTopSignal) {
-        if (scrollToTopSignal > 0) {
+    LaunchedEffect(scrollToTopSignal, interactive, interactionGeneration, positions.ready, scope) {
+        if (positions.ready && allowed() && presentation.shouldScrollToTop("modern", scrollToTopSignal)) {
             if (AppConfig.isEInkMode) {
                 listState.scrollToItem(0)
             } else {
                 listState.animateScrollToItem(0)
             }
+            if (allowed()) presentation.didScrollToTop("modern", scrollToTopSignal)
         }
+    }
+    LaunchedEffect(interactive, interactionGeneration, scope) {
+        if (!interactive) previewState = null
     }
 
     Box(
@@ -137,6 +153,7 @@ fun ExploreModernListScreen(
     ) {
         LazyColumn(
             state = listState,
+            userScrollEnabled = interactive,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 start = 8.dp,
@@ -158,9 +175,9 @@ fun ExploreModernListScreen(
                     renderConfig = renderConfig,
                     fragment = fragment,
                     lifecycle = lifecycle,
-                    onClick = onBookClick,
+                    onClick = { if (allowed()) onBookClick(it) },
                     onPreview = { bounds ->
-                        previewState = SearchBookPreviewState(book, bounds)
+                        if (allowed()) previewState = SearchBookPreviewState(book, bounds)
                     }
                 )
             }
@@ -178,21 +195,24 @@ fun ExploreModernListScreen(
             }
         }
         if (books.isEmpty() && (isLoading || emptyMessage != null)) {
-            DiscoverResultStatus(isLoading, emptyMessage, onRetry, renderConfig, Modifier.align(Alignment.Center))
+            DiscoverResultStatus(isLoading, emptyMessage, onRetry?.let { retry -> { if (allowed()) retry() } }, renderConfig, Modifier.align(Alignment.Center))
         }
         ComposeLazyListFastScroller(
             state = listState,
+            enabled = interactive,
             modifier = Modifier.align(Alignment.CenterEnd)
         )
         SearchBookPreviewOverlay(
-            state = previewState,
+            state = previewState.takeIf { interactive },
             renderConfig = renderConfig,
             fragment = fragment,
             lifecycle = lifecycle,
-            onDismissed = { previewState = null },
+            onDismissed = { if (allowed()) previewState = null },
             onOpen = { book ->
-                previewState = null
-                onBookClick(book)
+                if (allowed()) {
+                    previewState = null
+                    onBookClick(book)
+                }
             },
             modifier = Modifier.fillMaxSize()
         )
@@ -211,41 +231,54 @@ private fun ExploreModernGridScreen(
     onCanScrollBackwardChanged: (Boolean) -> Unit,
     fragment: Fragment,
     lifecycle: Lifecycle,
+    presentation: ExplorePresentationMemory,
+    presentationKey: String,
+    interactive: Boolean,
+    interactionGeneration: Long,
+    canInteract: () -> Boolean,
     modifier: Modifier = Modifier,
     emptyMessage: String? = null,
     onRetry: (() -> Unit)? = null
 ) {
-    val gridState = rememberLazyGridState()
+    val scope = ExplorePresentationMemory.Scope("modern-grid", listOf(presentationKey))
+    val positions = rememberExploreGridPosition(presentation, scope,
+        remember(books) { books.map { "${it.origin}|${it.bookUrl}" } })
+    val gridState = positions.state
+    fun allowed() = interactive && canInteract()
     val topPadding = with(LocalDensity.current) { topPaddingPx.toDp() }
-    val shouldLoadMore by remember(books, hasMore, isLoading) {
+    val shouldLoadMore by remember(books, hasMore, isLoading, gridState) {
         derivedStateOf {
             val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-            books.isNotEmpty() && hasMore && !isLoading && lastVisible >= books.lastIndex - 6
+            lastVisible >= 0 && books.isNotEmpty() && hasMore && !isLoading && lastVisible >= books.lastIndex - 6
         }
     }
-    val canScrollBackward by remember {
+    val canScrollBackward by remember(gridState) {
         derivedStateOf {
             gridState.firstVisibleItemIndex > 0 ||
                     gridState.firstVisibleItemScrollOffset > 0
         }
     }
     val renderConfig = rememberBookshelfListRenderConfig()
-    var previewState by remember { mutableStateOf<SearchBookPreviewState?>(null) }
+    var previewState by remember(scope, interactionGeneration) { mutableStateOf<SearchBookPreviewState?>(null) }
 
-    LaunchedEffect(shouldLoadMore) {
-        if (shouldLoadMore) onLoadMore()
+    LaunchedEffect(shouldLoadMore, interactive, interactionGeneration, positions.ready, scope) {
+        if (positions.ready && shouldLoadMore && allowed()) onLoadMore()
     }
-    LaunchedEffect(canScrollBackward) {
-        onCanScrollBackwardChanged(canScrollBackward)
+    LaunchedEffect(canScrollBackward, interactive, interactionGeneration, positions.ready, scope) {
+        if (positions.ready && allowed()) onCanScrollBackwardChanged(canScrollBackward)
     }
-    LaunchedEffect(scrollToTopSignal) {
-        if (scrollToTopSignal > 0) {
+    LaunchedEffect(scrollToTopSignal, interactive, interactionGeneration, positions.ready, scope) {
+        if (positions.ready && allowed() && presentation.shouldScrollToTop("modern", scrollToTopSignal)) {
             if (AppConfig.isEInkMode) {
                 gridState.scrollToItem(0)
             } else {
                 gridState.animateScrollToItem(0)
             }
+            if (allowed()) presentation.didScrollToTop("modern", scrollToTopSignal)
         }
+    }
+    LaunchedEffect(interactive, interactionGeneration, scope) {
+        if (!interactive) previewState = null
     }
 
     Box(
@@ -257,6 +290,7 @@ private fun ExploreModernGridScreen(
         LazyVerticalGrid(
             columns = GridCells.Fixed(3),
             state = gridState,
+            userScrollEnabled = interactive,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 start = 8.dp,
@@ -277,9 +311,9 @@ private fun ExploreModernGridScreen(
                     renderConfig = renderConfig,
                     fragment = fragment,
                     lifecycle = lifecycle,
-                    onClick = onBookClick,
+                    onClick = { if (allowed()) onBookClick(it) },
                     onPreview = { bounds ->
-                        previewState = SearchBookPreviewState(book, bounds)
+                        if (allowed()) previewState = SearchBookPreviewState(book, bounds)
                     }
                 )
             }
@@ -297,17 +331,19 @@ private fun ExploreModernGridScreen(
             }
         }
         if (books.isEmpty() && (isLoading || emptyMessage != null)) {
-            DiscoverResultStatus(isLoading, emptyMessage, onRetry, renderConfig, Modifier.align(Alignment.Center))
+            DiscoverResultStatus(isLoading, emptyMessage, onRetry?.let { retry -> { if (allowed()) retry() } }, renderConfig, Modifier.align(Alignment.Center))
         }
         SearchBookPreviewOverlay(
-            state = previewState,
+            state = previewState.takeIf { interactive },
             renderConfig = renderConfig,
             fragment = fragment,
             lifecycle = lifecycle,
-            onDismissed = { previewState = null },
+            onDismissed = { if (allowed()) previewState = null },
             onOpen = { book ->
-                previewState = null
-                onBookClick(book)
+                if (allowed()) {
+                    previewState = null
+                    onBookClick(book)
+                }
             },
             modifier = Modifier.fillMaxSize()
         )

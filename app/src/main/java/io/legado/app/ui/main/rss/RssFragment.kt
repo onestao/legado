@@ -36,6 +36,7 @@ import io.legado.app.lib.theme.primaryTextColor
 import io.legado.app.lib.theme.secondaryTextColor
 import io.legado.app.ui.login.SourceLoginActivity
 import io.legado.app.ui.main.MainFragmentInterface
+import io.legado.app.ui.main.MainPageHeaderLease
 import io.legado.app.ui.rss.article.ReadRecordDialog
 import io.legado.app.ui.rss.article.RssArticlesFragment
 import io.legado.app.ui.rss.article.RssSearchActivity
@@ -109,14 +110,26 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
     private var rssTopOverlaySpace = 0
     private var rssTopOverlayEnabled = false
     private var pendingRenderCurrentSort = false
+    private var headerLease: MainPageHeaderLease? = null
+    private var headerSortGeneration = 0L
+
+    private fun headerCanRender() = headerLease?.canRender() == true
+    private fun headerCanInteract() = headerLease?.canInteract() == true
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
+        headerLease = MainPageHeaderLease(this, view, binding.topBar,
+            onEnter = {
+                renderRssHeaderProjection()
+                updateRssSourceNameWidth()
+                updateModernRssTopBarOverlay()
+            })
         setSupportToolbar(binding.titleBar.toolbar)
         binding.titleBar.applyStatusBarPadding(withInitialPadding = true)
         applyWebContainerBottomPadding()
         initSearchView()
         initGroupData()
         applyRssMode()
+        headerLease?.connect()
     }
 
     override fun onResume() {
@@ -160,6 +173,9 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
     }
 
     override fun onDestroyView() {
+        headerSortGeneration++
+        headerLease?.close()
+        headerLease = null
         groupsFlowJob?.cancel()
         groupsFlowJob = null
         rssFlowJob?.cancel()
@@ -177,6 +193,8 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
     }
 
     private fun applyRssMode() {
+        headerSortGeneration++
+        pendingRenderCurrentSort = false
         usingModernRss = AppConfig.modernRssPage
         binding.titleBar.isGone = usingModernRss
         binding.topBar.isVisible = usingModernRss
@@ -276,9 +294,11 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
             refreshCurrentRssContent()
         }
         binding.topBar.titleSelect.setOnClickListener {
+            if (!headerCanInteract()) return@setOnClickListener
             showSourceSelector()
         }
         binding.topBar.primaryBar.setOnTagClickListener { index ->
+            if (!headerCanInteract()) return@setOnTagClickListener
             val source = rssSources.getOrNull(index) ?: return@setOnTagClickListener
             if (source.canRenderInModernPage()) {
                 selectSource(source, reload = true)
@@ -287,21 +307,27 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
             }
         }
         binding.topBar.searchEntry.setOnClickListener {
+            if (!headerCanInteract()) return@setOnClickListener
             openRssSearch()
         }
         binding.topBar.loginButton.setOnClickListener {
+            if (!headerCanInteract()) return@setOnClickListener
             selectedRssSource?.let(::openRssLogin)
         }
         binding.topBar.starButton.setOnClickListener {
+            if (!headerCanInteract()) return@setOnClickListener
             startActivity<RssFavoritesActivity>()
         }
         binding.topBar.refreshButton.setOnClickListener {
+            if (!headerCanInteract()) return@setOnClickListener
             refreshCurrentRssContent(forceWebRefresh = true)
         }
         binding.topBar.searchButton.setOnClickListener {
+            if (!headerCanInteract()) return@setOnClickListener
             openRssSearch()
         }
         binding.topBar.tagsBar.setOnTagClickListener { index ->
+            if (!headerCanInteract()) return@setOnTagClickListener
             val targetIndex = validRssSortIndex(index) ?: return@setOnTagClickListener
             if (targetIndex == selectedTagIndex) return@setOnTagClickListener
             selectedTagIndex = targetIndex
@@ -314,7 +340,7 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
     }
 
     private fun updateModernRssTopBarOverlay() {
-        if (!usingModernRss || view == null) return
+        if (!usingModernRss || view == null || !headerCanRender()) return
         val topSpace = binding.topBar.height
         val overlay = binding.topBar.isOverlayMode()
         rssTopOverlaySpace = topSpace
@@ -340,13 +366,16 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
     }
 
     private fun scheduleModernRssTopBarOverlayUpdate() {
-        if (!usingModernRss || view == null) return
+        if (!usingModernRss || view == null || !headerCanRender()) return
+        val session = headerLease ?: return
+        val captured = session.receipt
         binding.topBar.post {
-            updateModernRssTopBarOverlay()
+            if (headerLease === session && session.isRenderCurrent(captured)) updateModernRssTopBarOverlay()
         }
     }
 
     private fun updateRssSourceNameWidth() {
+        if (!headerCanRender()) return
         val rowWidth = binding.topBar.width
         if (rowWidth <= 0) return
         val actionsWidth = listOf(
@@ -439,7 +468,6 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
                 binding.swipeRefreshLayout.isRefreshing = false
                 rssSources.clear()
                 rssSources.addAll(sources)
-                renderRssSourceSelector()
                 val keep = selectedRssSource?.sourceUrl?.let { key ->
                     sources.firstOrNull { it.sourceUrl == key && it.canRenderInModernPage() }
                 }
@@ -465,21 +493,13 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
         val changed = selectedRssSource?.sourceUrl != source.sourceUrl
         selectedRssSource = source
         AppConfig.modernRssSourceUrl = source.sourceUrl
-        val hasSearch = !source.searchUrl.isNullOrBlank()
-        binding.topBar.setSearchEntryVisible(hasSearch)
-        binding.topBar.setTitle(if (binding.topBar.isRegularStyle() && hasSearch) getString(R.string.rss) else source.sourceName)
-        binding.topBar.setSearchHint(source.sourceName)
-        binding.topBar.loginButton.isVisible = !source.loginUrl.isNullOrBlank()
-        binding.topBar.searchButton.isVisible = hasSearch && !binding.topBar.isRegularStyle()
-        binding.topBar.searchEntry.isEnabled = hasSearch
-        binding.topBar.searchEntry.alpha = if (hasSearch) 1f else 0.58f
-        binding.topBar.refreshButton.isVisible = source.ruleArticles.isNullOrBlank()
-        renderRssSourceSelector()
-        binding.topBar.post(::updateRssSourceNameWidth)
-        scheduleModernRssTopBarOverlayUpdate()
         if (changed) {
+            headerSortGeneration++
+            pendingRenderCurrentSort = false
+            currentSorts.clear()
             selectedTagIndex = 0
         }
+        renderRssHeaderProjection()
         if (changed || reload) {
             viewLifecycleOwner.lifecycleScope.launch {
                 presentSource(source)
@@ -487,7 +507,42 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
         }
     }
 
+    private fun renderRssHeaderProjection() {
+        if (!usingModernRss || !headerCanRender()) return
+        val source = selectedRssSource
+        val hasSearch = !source?.searchUrl.isNullOrBlank()
+        binding.topBar.setSearchEntryVisible(hasSearch)
+        binding.topBar.setTitle(if (source == null || (binding.topBar.isRegularStyle() && hasSearch))
+            getString(R.string.rss) else source.sourceName)
+        binding.topBar.setSearchHint(source?.sourceName ?: getString(R.string.rss_search_hint))
+        binding.topBar.loginButton.isVisible = !source?.loginUrl.isNullOrBlank()
+        binding.topBar.searchButton.isVisible = hasSearch && !binding.topBar.isRegularStyle()
+        binding.topBar.searchEntry.isEnabled = hasSearch
+        binding.topBar.searchEntry.alpha = if (hasSearch) 1f else 0.58f
+        binding.topBar.refreshButton.isVisible = source != null && source.ruleArticles.isNullOrBlank()
+        renderRssSourceSelector()
+        renderRssHeaderTags()
+        updateRssSourceNameWidth()
+        scheduleModernRssTopBarOverlayUpdate()
+    }
+
+    private fun renderRssHeaderTags() {
+        if (!usingModernRss || !headerCanRender()) return
+        val visibleTags = currentSorts.filter { it.first.isNotBlank() }
+        if (visibleTags.size > 1 || (currentSorts.size == 1 && currentSorts.first().first.isNotBlank())) {
+            binding.topBar.showTags(true)
+            binding.topBar.tagsBar.submitItems(currentSorts.map {
+                RoundedTagBarView.Item(it.first, if (it.second.isBlank()) 0.55f else 1f)
+            }, selectedTagIndex.coerceIn(0, currentSorts.lastIndex))
+        } else {
+            binding.topBar.showTags(false)
+        }
+    }
+
     private suspend fun presentSource(source: RssSource) {
+        val root = view ?: return
+        if (!usingModernRss || selectedRssSource?.sourceUrl != source.sourceUrl) return
+        val generation = ++headerSortGeneration
         if (binding.swipeRefreshLayout.isRefreshing) {
             binding.pbRssLoading.gone()
         } else {
@@ -506,7 +561,7 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
 
         if (source.ruleArticles.isNullOrBlank()) {
             currentSorts.clear()
-            binding.topBar.showTags(false)
+            renderRssHeaderTags()
             scheduleModernRssTopBarOverlayUpdate()
             renderWebSource(source)
             return
@@ -514,31 +569,20 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
 
         val sorts = kotlin.runCatching { source.sortUrls() }
             .getOrElse {
+                if (it is kotlinx.coroutines.CancellationException) throw it
                 AppLog.put("订阅页面加载分类失败\n${it.localizedMessage}", it)
                 listOf(Pair("", source.sourceUrl))
             }.ifEmpty {
                 listOf(Pair("", source.sourceUrl))
             }
+        if (view !== root || !usingModernRss || generation != headerSortGeneration ||
+            selectedRssSource?.sourceUrl != source.sourceUrl) return
         currentSorts.clear()
         currentSorts.addAll(sorts.filter { it.first.isNotBlank() }.ifEmpty { sorts })
         selectedTagIndex = validRssSortIndex(selectedTagIndex) ?: currentSorts.indexOfFirst { it.second.isNotBlank() }
             .takeIf { it >= 0 }
             ?: 0
-        val visibleTags = currentSorts.filter { it.first.isNotBlank() }
-        if (visibleTags.size > 1 || (currentSorts.size == 1 && currentSorts.first().first.isNotBlank())) {
-            binding.topBar.showTags(true)
-            binding.topBar.tagsBar.submitItems(
-                currentSorts.map {
-                    io.legado.app.ui.widget.RoundedTagBarView.Item(
-                        it.first,
-                        if (it.second.isBlank()) 0.55f else 1f
-                    )
-                },
-                selectedTagIndex.coerceIn(0, currentSorts.lastIndex)
-            )
-        } else {
-            binding.topBar.showTags(false)
-        }
+        renderRssHeaderTags()
         scheduleModernRssTopBarOverlayUpdate()
         renderCurrentSort()
     }
@@ -558,7 +602,7 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
         binding.swipeRefreshLayout.isEnabled = true
         selectedTagIndex = selectedTagIndex.coerceIn(0, currentSorts.lastIndex)
         selectedTagIndex = validRssSortIndex(selectedTagIndex) ?: return
-        binding.topBar.tagsBar.setSelectedIndex(selectedTagIndex, smooth = false)
+        if (headerCanRender()) binding.topBar.tagsBar.setSelectedIndex(selectedTagIndex, smooth = false)
         val sort = currentSorts[selectedTagIndex]
         binding.recyclerView.gone()
         binding.rssWebContainer.gone()
@@ -684,17 +728,12 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
     }
 
     private fun renderEmptyState() {
+        headerSortGeneration++
+        pendingRenderCurrentSort = false
         selectedRssSource = null
         currentSorts.clear()
-        binding.topBar.setTitle(getString(R.string.rss))
-        binding.topBar.setSearchHint(getString(R.string.rss_search_hint))
-        binding.topBar.setSearchEntryVisible(false)
-        renderRssSourceSelector()
-        binding.topBar.loginButton.gone()
-        binding.topBar.searchButton.gone()
-        binding.topBar.refreshButton.gone()
+        renderRssHeaderProjection()
         binding.swipeRefreshLayout.isEnabled = true
-        binding.topBar.showTags(false)
         binding.recyclerView.gone()
         binding.rssFragmentContainer.gone()
         binding.rssWebContainer.gone()
@@ -720,7 +759,9 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
     }
 
     private fun showSourceSelector() {
-        if (rssSources.isEmpty()) return
+        if (rssSources.isEmpty() || !headerCanInteract()) return
+        val session = headerLease ?: return
+        val captured = session.receipt
         SourceSelectDialog.show(
             context = requireContext(),
             title = getString(R.string.rss),
@@ -732,6 +773,7 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
             },
             itemKey = { it.sourceUrl }
         ) {
+            if (headerLease !== session || !session.isRenderCurrent(captured)) return@show
             if (it.canRenderInModernPage()) {
                 selectSource(it, reload = true)
             } else {
@@ -763,6 +805,7 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
     }
 
     private fun renderRssSourceSelector() {
+        if (!headerCanRender()) return
         binding.topBar.setPrimaryItems(
             rssSources.map { RoundedTagBarView.Item(it.sourceName) },
             rssSources.indexOfFirst { it.sourceUrl == selectedRssSource?.sourceUrl }

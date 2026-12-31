@@ -48,6 +48,11 @@ internal class MainGlassContentLayout @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : FrameLayout(context, attrs, defStyleAttr), GlassContentRevisionSource {
     private var revision = 0L
+    private var pageDamageClassifier: ((View) -> Boolean)? = null
+
+    internal fun setPageDamageClassifier(classifier: ((View) -> Boolean)?) {
+        pageDamageClassifier = classifier
+    }
     // In the explicit common-route fixture the real producer is mounted in an
     // AndroidView instead of MainGlassRootLayout. Observe native damage here,
     // exactly once per frame; never infer a source revision from a glass draw.
@@ -73,7 +78,7 @@ internal class MainGlassContentLayout @JvmOverloads constructor(
 
     @RequiresApi(26)
     override fun onDescendantInvalidated(child: View, target: View) {
-        noteRouteSourceDamage()
+        if (pageDamageClassifier?.invoke(target) != true) noteRouteSourceDamage()
         super.onDescendantInvalidated(child, target)
     }
 
@@ -113,6 +118,9 @@ internal class MainGlassContentLayout @JvmOverloads constructor(
         private set
 
     internal fun noteContentDamage(target: View? = null) {
+        // Only the exact registered direct page's stable disjoint bounds may
+        // exclude damage. Null, unknown, visible, moving and layout remain.
+        if (target != null && pageDamageClassifier?.invoke(target) == true) return
         noteRouteSourceDamage()
         revision++
         if (BuildConfig.DEBUG) {
@@ -120,6 +128,8 @@ internal class MainGlassContentLayout @JvmOverloads constructor(
             eventTrace?.damage(this, target, proxyRecordDepth != 0)
         }
     }
+
+    internal fun notePageViewportChange() = noteLayoutChange("pageViewport")
 
     private fun noteLayoutChange(kind: String) {
         noteRouteSourceDamage()

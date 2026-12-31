@@ -13,6 +13,8 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.RssReadRecord
 import io.legado.app.data.entities.RssSource
 import io.legado.app.help.JsExtensions
+import io.legado.app.help.dispatchSourceUi
+import io.legado.app.help.requireSourceUiDispatch
 import io.legado.app.model.AudioPlay
 import io.legado.app.model.ReadBook
 import io.legado.app.model.VideoPlay
@@ -42,11 +44,14 @@ import java.net.URL
 open class RssJsExtensions(
     activity: AppCompatActivity?,
     source: BaseSource?,
-    val bookType: Int = 0
+    val bookType: Int = 0,
+    private val uiAdmission: (() -> Boolean)? = null,
 ) : JsExtensions {
 
     val activityRef: WeakReference<AppCompatActivity> = WeakReference(activity)
     val sourceRef: WeakReference<BaseSource?> = WeakReference(source)
+
+    override fun sourceUiAdmission(): (() -> Boolean)? = uiAdmission
 
     override fun getSource(): BaseSource? {
         return sourceRef.get()
@@ -70,64 +75,74 @@ open class RssJsExtensions(
     @JavascriptInterface
     @JvmOverloads
     fun searchBook(key: String, searchScope: String? = null) {
-        activityRef.get()?.let {
-            SearchActivity.start(it, key, searchScope)
+        dispatchSourceUi(uiAdmission) {
+            activityRef.get()?.let { SearchActivity.start(it, key, searchScope) }
         }
     }
 
     fun searchBook(key: String, source: BookSource) {
-        activityRef.get()?.let {
-            SearchActivity.start(it, source, key)
+        dispatchSourceUi(uiAdmission) {
+            activityRef.get()?.let { SearchActivity.start(it, source, key) }
         }
     }
 
     @JavascriptInterface
     fun addBook(bookUrl: String) {
-        activityRef.get()?.showDialogFragment(AddToBookshelfDialog(bookUrl))
+        dispatchSourceUi(uiAdmission) { activityRef.get()?.showDialogFragment(AddToBookshelfDialog(bookUrl)) }
     }
 
     @JavascriptInterface
     fun showPhoto(src: String) {
-        activityRef.get()?.showDialogFragment(PhotoDialog(src, getSource()?.getKey()))
+        dispatchSourceUi(uiAdmission) { activityRef.get()?.showDialogFragment(PhotoDialog(src, getSource()?.getKey())) }
     }
 
 
     @JavascriptInterface
     @JvmOverloads
     fun open(name: String, url: String? = null, title: String? = null, origin: String? = null) {
-        if (onOpen(name, url, title, origin)) return
+        // The script's synchronous callback must decide on Main before default routing.
+        // A revoked owner throws cancellation, never yields a synthetic "unhandled".
+        val handled = requireSourceUiDispatch(uiAdmission) { onOpen(name, url, title, origin) }
+        if (!handled) openUnconsumed(name, url, title, origin)
+    }
+
+    private fun openUnconsumed(name: String, url: String?, title: String?, origin: String?) {
         val activity = activityRef.get() ?: return
         activity.lifecycleScope.launch(IO) {
             val source = getSource() ?: return@launch
             when (name) {
                 "login" -> {
                     if (activity is SourceLoginActivity) {
-                        activity.toastOnUi("已在登录界面")
+                        dispatchSourceUi(uiAdmission) { activity.toastOnUi("已在登录界面") }
                         return@launch
                     }
                     val toSource = origin?.let { o ->
                         appDb.bookSourceDao.getBookSource(o)
                     } ?: source
                     if (toSource.loginUrl.isNullOrBlank()) {
-                        activity.toastOnUi("源未配置登录")
+                        dispatchSourceUi(uiAdmission) { activity.toastOnUi("源未配置登录") }
                         return@launch
                     }
                     when (toSource) {
                         is BookSource -> {
                             withContext(Main) {
-                                activity.startActivity<SourceLoginActivity> {
-                                    putExtra("bookType", bookType)
-                                    putExtra("type", "bookSource")
-                                    putExtra("key", toSource.bookSourceUrl)
+                                dispatchSourceUi(uiAdmission) {
+                                    activity.startActivity<SourceLoginActivity> {
+                                        putExtra("bookType", bookType)
+                                        putExtra("type", "bookSource")
+                                        putExtra("key", toSource.bookSourceUrl)
+                                    }
                                 }
                             }
                         }
 
                         is RssSource -> {
                             withContext(Main) {
-                                activity.startActivity<SourceLoginActivity> {
-                                    putExtra("type", "rssSource")
-                                    putExtra("key", toSource.sourceUrl)
+                                dispatchSourceUi(uiAdmission) {
+                                    activity.startActivity<SourceLoginActivity> {
+                                        putExtra("type", "rssSource")
+                                        putExtra("key", toSource.sourceUrl)
+                                    }
                                 }
                             }
                         }
@@ -146,7 +161,7 @@ open class RssJsExtensions(
                         } ?: url
                     }
                     val sourceUrl = toSource.sourceUrl
-                    RssSortActivity.start(activity, sortUrl, sourceUrl)
+                    dispatchSourceUi(uiAdmission) { RssSortActivity.start(activity, sortUrl, sourceUrl) }
                 }
 
                 "rss" -> {
@@ -159,14 +174,11 @@ open class RssJsExtensions(
                     if (url.isNullOrBlank()) {
                         if (toSource.singleUrl) {
                             if (sourceUrl.startsWith("http", true)) {
-                                ReadRssActivity.start(
-                                    activity,
-                                    singleTop,
-                                    sourceUrl,
-                                    title
-                                )
+                                dispatchSourceUi(uiAdmission) {
+                                    ReadRssActivity.start(activity, singleTop, sourceUrl, title)
+                                }
                             } else {
-                                activity.openUrl(sourceUrl)
+                                dispatchSourceUi(uiAdmission) { activity.openUrl(sourceUrl) }
                             }
                             return@launch
                         }
@@ -184,15 +196,11 @@ open class RssJsExtensions(
                             }
                         }
                         if (startHtml.isNullOrBlank()) {
-                            RssSortActivity.start(activity, null, sourceUrl)
+                            dispatchSourceUi(uiAdmission) { RssSortActivity.start(activity, null, sourceUrl) }
                         } else {
-                            ReadRssActivity.start(
-                                activity,
-                                singleTop,
-                                sourceUrl,
-                                title,
-                                startHtml = startHtml
-                            )
+                            dispatchSourceUi(uiAdmission) {
+                                ReadRssActivity.start(activity, singleTop, sourceUrl, title, startHtml = startHtml)
+                            }
                         }
                         return@launch
                     }
@@ -205,13 +213,9 @@ open class RssJsExtensions(
                     )
                     appDb.rssReadRecordDao.insertRecord(rssReadRecord) //留下历史记录
                     withContext(Main) {
-                        ReadRssActivity.start(
-                            activity,
-                            singleTop,
-                            sourceUrl,
-                            title,
-                            url
-                        )
+                        dispatchSourceUi(uiAdmission) {
+                            ReadRssActivity.start(activity, singleTop, sourceUrl, title, url)
+                        }
                     }
                 }
 
@@ -233,10 +237,12 @@ open class RssJsExtensions(
                     } ?: (source as? BookSource) ?: return@launch
                     val sourceUrl = toSource.bookSourceUrl
                     withContext(Main) {
-                        activity.startActivity<ExploreShowActivity> {
-                            putExtra("exploreName", title)
-                            putExtra("sourceUrl", sourceUrl)
-                            putExtra("exploreUrl", url)
+                        dispatchSourceUi(uiAdmission) {
+                            activity.startActivity<ExploreShowActivity> {
+                                putExtra("exploreName", title)
+                                putExtra("sourceUrl", sourceUrl)
+                                putExtra("exploreUrl", url)
+                            }
                         }
                     }
                 }

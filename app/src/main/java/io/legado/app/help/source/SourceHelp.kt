@@ -21,6 +21,7 @@ import io.legado.app.model.AudioPlay
 import io.legado.app.model.ReadBook
 import io.legado.app.model.ReadManga
 import io.legado.app.model.VideoPlay
+import io.legado.app.help.dispatchSourceUi
 import io.legado.app.service.VideoPlayService
 import io.legado.app.ui.video.VideoPlayerActivity
 import io.legado.app.utils.EncoderUtils
@@ -189,20 +190,23 @@ object SourceHelp {
         }
     }
 
-    fun openVideoPlayer(source: BaseSource?, url: String, title: String, isFloat: Boolean) {
+    fun openVideoPlayer(
+        source: BaseSource?, url: String, title: String, isFloat: Boolean,
+        uiAdmission: (() -> Boolean)? = null,
+    ): Unit = dispatchSourceUi(uiAdmission) {
         if (isFloat) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(appCtx)) {
                 PermissionsCompat.Builder()
                     .addPermissions(Permissions.SYSTEM_ALERT_WINDOW)
                     .rationale(R.string.float_permission_rationale)
                     .onGranted {
-                        openVideoPlayer(source, url, title, isFloat = true)
+                        openVideoPlayer(source, url, title, isFloat = true, uiAdmission = uiAdmission)
                     }
                     .onDenied {
-                        appCtx.toastOnUi("授权后重新打开悬浮播放")
+                        dispatchSourceUi(uiAdmission) { appCtx.toastOnUi("授权后重新打开悬浮播放") }
                     }
                     .request()
-                return
+                return@dispatchSourceUi
             }
             val intent = Intent(appCtx, VideoPlayService::class.java).apply {
                 putExtra("videoUrl", url)

@@ -74,6 +74,8 @@ import androidx.fragment.app.FragmentManager
 import androidx.fragment.app.FragmentStatePagerAdapter
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.viewpager.widget.ViewPager
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.navigation.NavigationBarView
@@ -534,6 +536,110 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     private val sidebarTouchSlop by lazy {
         ViewConfiguration.get(this).scaledTouchSlop
     }
+    private var mainPageRenderOwner: MainPageRenderOwner? = null
+    private val mainPageFragmentLifecycle = object : FragmentManager.FragmentLifecycleCallbacks() {
+        override fun onFragmentViewCreated(
+            fm: FragmentManager,
+            fragment: Fragment,
+            v: View,
+            savedInstanceState: Bundle?
+        ) {
+            if (fragment is MainFragmentInterface && fragment.parentFragment == null) {
+                mainPageRenderOwner?.register(v, fragment.viewLifecycleOwner)
+            }
+        }
+    }
+
+    // Fragment restoration can invoke a page's onViewCreated before the
+    // Activity's ordinary pager setup. Such subscribers receive null first;
+    // only the actual registered/attached root can later acquire a lease.
+    private var mainPageOwnerClosed = false
+    private val pendingMainPageObservers = linkedSetOf<PendingMainPageObserver>()
+
+    private inner class PendingMainPageObserver(
+        private val page: View,
+        private val owner: LifecycleOwner,
+        private val observer: (MainPageRenderLease?) -> Unit
+    ) : AutoCloseable, DefaultLifecycleObserver {
+        private var closed = false
+        private var actual: AutoCloseable? = null
+
+        fun awaitOwner() {
+            pendingMainPageObservers.add(this)
+            owner.lifecycle.addObserver(this)
+            observer(null)
+        }
+
+        fun promote(renderOwner: MainPageRenderOwner) {
+            if (closed) return
+            pendingMainPageObservers.remove(this)
+            owner.lifecycle.removeObserver(this)
+            if (owner.lifecycle.currentState == Lifecycle.State.DESTROYED) {
+                close()
+                return
+            }
+            val handle = renderOwner.observe(page, owner, observer)
+            // The initial current receipt may synchronously close the caller.
+            if (closed) handle.close() else actual = handle
+        }
+
+        override fun onDestroy(owner: LifecycleOwner) = close()
+
+        override fun close() {
+            check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
+            if (closed) return
+            closed = true
+            pendingMainPageObservers.remove(this)
+            owner.lifecycle.removeObserver(this)
+            actual?.close()
+            actual = null
+        }
+    }
+
+    internal fun observeMainPageRenderLease(
+        page: View,
+        owner: LifecycleOwner,
+        observer: (MainPageRenderLease?) -> Unit
+    ): AutoCloseable {
+        check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
+        mainPageRenderOwner?.let { return it.observe(page, owner, observer) }
+        if (mainPageOwnerClosed || owner.lifecycle.currentState == Lifecycle.State.DESTROYED) {
+            observer(null)
+            return AutoCloseable {}
+        }
+        return PendingMainPageObserver(page, owner, observer).also { it.awaitOwner() }
+    }
+
+    internal fun isMainPageRenderLeaseCurrent(
+        page: View,
+        lease: MainPageRenderLease,
+        requireInteraction: Boolean = false
+    ): Boolean {
+        check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
+        return mainPageRenderOwner?.isCurrent(page, lease, requireInteraction) == true
+    }
+
+    private fun installMainPageRenderOwner() {
+        check(mainPageRenderOwner == null)
+        val pager = binding.viewPagerMain
+        val owner = MainPageRenderOwner(
+            pager, binding.contentContainer, this,
+            selectedRoot = {
+                pager.currentItem.takeIf { it in 0 until bottomMenuCount }
+                    ?.let { fragmentMap[getFragmentId(it)]?.view }
+            },
+            canInteract = { hasWindowFocus() && homeChildNavigation?.isBlocking != true }
+        )
+        mainPageRenderOwner = owner
+        supportFragmentManager.registerFragmentLifecycleCallbacks(mainPageFragmentLifecycle, false)
+        supportFragmentManager.fragments.forEach { fragment ->
+            if (fragment is MainFragmentInterface && fragment.parentFragment == null) {
+                fragment.view?.let { owner.register(it, fragment.viewLifecycleOwner) }
+            }
+        }
+        pendingMainPageObservers.toList().forEach { it.promote(owner) }
+    }
+
     private val fragmentMap = hashMapOf<Int, Fragment>()
     private var bottomMenuCount = MainBottomNavConfig.visibleItems().size
     private val EXIT_INTERVAL = 2000L
@@ -642,6 +748,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         setupMainBackgroundLayer()
         installMainHomeMaterialCandidate()
         upBottomMenu()
+        installMainPageRenderOwner()
         initView()
         val callback = object : OnBackPressedCallback(false) {
             override fun handleOnBackStarted(backEvent: BackEventCompat) {
@@ -1357,6 +1464,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus) resetFloatingGlassLight()
+        mainPageRenderOwner?.refresh()
     }
 
     private fun handleSidebarSwipe(ev: MotionEvent): Boolean {
@@ -3071,6 +3179,11 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     override fun onDestroy() {
+        mainPageOwnerClosed = true
+        pendingMainPageObservers.toList().forEach { it.close() }
+        supportFragmentManager.unregisterFragmentLifecycleCallbacks(mainPageFragmentLifecycle)
+        mainPageRenderOwner?.close()
+        mainPageRenderOwner = null
         if (mainHomeMaterialCandidate) {
             binding.contentContainer.setRouteSourceDamageObserver(null)
             mainHomeMaterialHandlesForTest = emptyMap()

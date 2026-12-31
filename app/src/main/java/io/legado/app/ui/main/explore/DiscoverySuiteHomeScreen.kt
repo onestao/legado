@@ -46,15 +46,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -96,7 +95,7 @@ private const val BOOK_COVER_ASPECT_RATIO = 0.75f
 private val DiscoverySuiteEmphasizedEasing = CubicBezierEasing(0.20f, 0.00f, 0.00f, 1.00f)
 
 @Composable
-fun DiscoverySuiteHomeScreen(
+internal fun DiscoverySuiteHomeScreen(
     selectedSuite: DiscoverySuite?,
     suites: List<DiscoverySuite>,
     selectedSuiteId: String,
@@ -116,10 +115,34 @@ fun DiscoverySuiteHomeScreen(
     onCanScrollBackwardChanged: (Boolean) -> Unit,
     fragment: Fragment,
     lifecycle: Lifecycle,
+    presentation: ExplorePresentationMemory,
+    interactive: Boolean,
+    interactionGeneration: Long,
+    canInteract: () -> Boolean,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val listState = rememberLazyListState()
+    val suiteIdentity = remember(selectedSuite) {
+        listOf(selectedSuite?.id.orEmpty()) + selectedSuite?.widgets.orEmpty().flatMap { widget ->
+            listOf(widget.id, widget.order.toString(), widget.type, widget.displayLimit.toString(),
+                widget.targets.size.toString()) + widget.targets.flatMap { listOf(it.sourceUrl, it.tagUrl) }
+        }
+    }
+    val outerScope = ExplorePresentationMemory.Scope("suite-outer", suiteIdentity)
+    val positions = rememberExploreListPosition(presentation, outerScope,
+        remember(selectedSuite) { selectedSuite?.widgets.orEmpty().map { it.id } })
+    val listState = positions.state
+    fun allowed() = interactive && canInteract()
+    val guardedSearch: () -> Unit = { if (allowed()) onSearchClick() }
+    val guardedManage: () -> Unit = { if (allowed()) onSuiteClick() }
+    val guardedSuite: (DiscoverySuite) -> Unit = { if (allowed()) onSuiteSelect(it) }
+    val guardedBook: (SearchBook) -> Unit = { if (allowed()) onBookClick(it) }
+    val guardedTag: (DiscoverySuiteWidgetTarget) -> Unit = { if (allowed()) onTagClick(it) }
+    val guardedRefresh: (DiscoverySuiteWidget) -> Unit = { if (allowed()) onRefreshWidget(it) }
+    val guardedHorizontal: (DiscoverySuiteWidget) -> Unit = { if (allowed()) onHorizontalLoadMore(it) }
+    val guardedRanked: (DiscoverySuiteWidget, DiscoverySuiteWidgetTarget) -> Unit = { widget, target ->
+        if (allowed()) onRankedLoadMore(widget, target)
+    }
     val baseRenderConfig = rememberBookshelfListRenderConfig()
     val opacityMultiplier = selectedSuite?.opacityMultiplier ?: 1f
     val renderConfig = remember(context, baseRenderConfig, opacityMultiplier) {
@@ -129,26 +152,28 @@ fun DiscoverySuiteHomeScreen(
         context.resources.getDimensionPixelSize(R.dimen.main_content_bottom_bar_padding).toDp()
     }
     val palette = renderConfig.palette
-    val canScrollBackward by remember {
+    val canScrollBackward by remember(listState) {
         derivedStateOf {
             listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
         }
     }
-    LaunchedEffect(canScrollBackward) {
-        onCanScrollBackwardChanged(canScrollBackward)
+    LaunchedEffect(canScrollBackward, interactive, interactionGeneration, positions.ready, outerScope) {
+        if (positions.ready && allowed()) onCanScrollBackwardChanged(canScrollBackward)
     }
-    LaunchedEffect(scrollToTopSignal) {
-        if (scrollToTopSignal > 0) {
+    LaunchedEffect(scrollToTopSignal, interactive, interactionGeneration, positions.ready, outerScope) {
+        if (positions.ready && allowed() && presentation.shouldScrollToTop("suite", scrollToTopSignal)) {
             if (AppConfig.isEInkMode) {
                 listState.scrollToItem(0)
             } else {
                 listState.animateScrollToItem(0)
             }
+            if (allowed()) presentation.didScrollToTop("suite", scrollToTopSignal)
         }
     }
-    var previewState by remember { mutableStateOf<SearchBookPreviewState?>(null) }
+    var previewState by remember(outerScope, interactionGeneration) { mutableStateOf<SearchBookPreviewState?>(null) }
+    LaunchedEffect(interactive, interactionGeneration, outerScope) { if (!interactive) previewState = null }
     val onBookPreview: (SearchBook, Rect?) -> Unit = { book, bounds ->
-        previewState = SearchBookPreviewState(book, bounds)
+        if (allowed()) previewState = SearchBookPreviewState(book, bounds)
     }
 
     BoxWithConstraints(
@@ -165,12 +190,16 @@ fun DiscoverySuiteHomeScreen(
                 selectedSuiteId = selectedSuiteId,
                 suites = suites,
                 renderConfig = renderConfig,
-                onSearchClick = onSearchClick,
-                onSuiteClick = onSuiteClick,
-                onSuiteSelect = onSuiteSelect
+                onSearchClick = guardedSearch,
+                onSuiteClick = guardedManage,
+                onSuiteSelect = guardedSuite,
+                interactive = interactive,
+                interactionGeneration = interactionGeneration,
+                canInteract = canInteract
             )
             LazyColumn(
                 state = listState,
+                userScrollEnabled = interactive,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = bottomBarPadding + 12.dp),
                 content = {
@@ -181,7 +210,7 @@ fun DiscoverySuiteHomeScreen(
                                 summary = context.getString(R.string.discovery_suite_empty_summary),
                                 action = context.getString(R.string.discovery_suite_manage),
                                 renderConfig = renderConfig,
-                                onActionClick = onSuiteClick
+                                onActionClick = guardedManage
                             )
                         }
                     } else if (selectedSuite.widgets.isEmpty()) {
@@ -191,27 +220,32 @@ fun DiscoverySuiteHomeScreen(
                                 summary = context.getString(R.string.discovery_suite_no_widgets_summary),
                                 action = context.getString(R.string.discovery_suite_manage),
                                 renderConfig = renderConfig,
-                                onActionClick = onSuiteClick
+                                onActionClick = guardedManage
                             )
                         }
                     } else {
                         selectedSuite.widgets.forEach { widget ->
                             item(key = widget.id) {
-                                DiscoverySuiteAnimatedWidgetContainer(widgetKey = widget.id) {
+                                DiscoverySuiteAnimatedWidgetContainer(widgetKey = widget.id, interactive = interactive) {
                                     DiscoverySuiteWidgetSection(
                                         widget = widget,
                                         books = widgetBooks[widget.id].orEmpty(),
                                         rankedBooks = rankedWidgetBooks[widget.id].orEmpty(),
                                         isLoading = widget.id in loadingWidgetIds,
                                         renderConfig = renderConfig,
-                                        onBookClick = onBookClick,
+                                        onBookClick = guardedBook,
                                         onBookPreview = onBookPreview,
-                                        onTagClick = onTagClick,
-                                        onRefreshWidget = onRefreshWidget,
-                                        onHorizontalLoadMore = onHorizontalLoadMore,
-                                        onRankedLoadMore = onRankedLoadMore,
+                                        onTagClick = guardedTag,
+                                        onRefreshWidget = guardedRefresh,
+                                        onHorizontalLoadMore = guardedHorizontal,
+                                        onRankedLoadMore = guardedRanked,
                                         fragment = fragment,
-                                        lifecycle = lifecycle
+                                        lifecycle = lifecycle,
+                                        presentation = presentation,
+                                        suiteId = selectedSuite.id,
+                                        interactive = interactive,
+                                        interactionGeneration = interactionGeneration,
+                                        canInteract = canInteract
                                     )
                                 }
                             }
@@ -221,14 +255,16 @@ fun DiscoverySuiteHomeScreen(
             )
         }
         SearchBookPreviewOverlay(
-            state = previewState,
+            state = previewState.takeIf { interactive },
             renderConfig = baseRenderConfig,
             fragment = fragment,
             lifecycle = lifecycle,
-            onDismissed = { previewState = null },
+            onDismissed = { if (allowed()) previewState = null },
             onOpen = { book ->
-                previewState = null
-                onBookPreviewOpen(book)
+                if (allowed()) {
+                    previewState = null
+                    onBookPreviewOpen(book)
+                }
             }
         )
     }
@@ -238,14 +274,15 @@ fun DiscoverySuiteHomeScreen(
 @Composable
 private fun DiscoverySuiteAnimatedWidgetContainer(
     widgetKey: String,
+    interactive: Boolean,
     content: @Composable () -> Unit
 ) {
     val density = LocalDensity.current
-    val progress = remember(widgetKey) { Animatable(if (AppConfig.isEInkMode) 1f else 0f) }
+    val progress = remember(widgetKey) { Animatable(if (AppConfig.isEInkMode || !interactive) 1f else 0f) }
     val motion = if (rememberUiDesignSettings().engine == UiDesignEngine.MATERIAL_EXPRESSIVE)
         MaterialTheme.motionScheme.fastSpatialSpec<Float>() else folmeSpring(damping = 1f, response = 0.28f)
-    LaunchedEffect(widgetKey) {
-        if (AppConfig.isEInkMode) {
+    LaunchedEffect(widgetKey, interactive) {
+        if (AppConfig.isEInkMode || !interactive) {
             progress.snapTo(1f)
         } else {
             progress.animateTo(
@@ -271,7 +308,10 @@ private fun DiscoverySuiteSearchBar(
     renderConfig: BookshelfListRenderConfig,
     onSearchClick: () -> Unit,
     onSuiteClick: () -> Unit,
-    onSuiteSelect: (DiscoverySuite) -> Unit
+    onSuiteSelect: (DiscoverySuite) -> Unit,
+    interactive: Boolean,
+    interactionGeneration: Long,
+    canInteract: () -> Boolean
 ) {
     val context = LocalContext.current
     val palette = renderConfig.palette
@@ -291,9 +331,9 @@ private fun DiscoverySuiteSearchBar(
                 maxLines = 2, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            AppManagementMoreActionButton(
+            key(interactive, interactionGeneration) { AppManagementMoreActionButton(
                 actionsProvider = {
-                    buildList {
+                    if (!interactive || !canInteract()) emptyList() else buildList {
                         add(AppManagementMenuAction(
                             text = context.getString(R.string.discovery_suite_manage), onClick = onSuiteClick))
                         suites.forEach { suite ->
@@ -307,7 +347,7 @@ private fun DiscoverySuiteSearchBar(
                 contentDescription = context.getString(R.string.more_menu),
                 tint = palette.primaryText,
                 modifier = Modifier.size(48.dp)
-            )
+            ) }
         }
         LegadoMiuixActionButton(
             text = context.getString(R.string.search_book_key), palette = palette.nativeActions(),
@@ -367,7 +407,12 @@ private fun DiscoverySuiteWidgetSection(
     onHorizontalLoadMore: (DiscoverySuiteWidget) -> Unit,
     onRankedLoadMore: (DiscoverySuiteWidget, DiscoverySuiteWidgetTarget) -> Unit,
     fragment: Fragment,
-    lifecycle: Lifecycle
+    lifecycle: Lifecycle,
+    presentation: ExplorePresentationMemory,
+    suiteId: String,
+    interactive: Boolean,
+    interactionGeneration: Long,
+    canInteract: () -> Boolean
 ) {
     val context = LocalContext.current
     val palette = renderConfig.palette
@@ -438,7 +483,12 @@ private fun DiscoverySuiteWidgetSection(
                         onBookPreview = onBookPreview,
                         onLoadMore = { target -> onRankedLoadMore(widget, target) },
                         fragment = fragment,
-                        lifecycle = lifecycle
+                        lifecycle = lifecycle,
+                        presentation = presentation,
+                        suiteId = suiteId,
+                        interactive = interactive,
+                        interactionGeneration = interactionGeneration,
+                        canInteract = canInteract
                     )
                 }
             }
@@ -462,7 +512,12 @@ private fun DiscoverySuiteWidgetSection(
                 onBookPreview = onBookPreview,
                 onLoadMore = { onHorizontalLoadMore(widget) },
                 fragment = fragment,
-                lifecycle = lifecycle
+                lifecycle = lifecycle,
+                presentation = presentation,
+                suiteId = suiteId,
+                interactive = interactive,
+                interactionGeneration = interactionGeneration,
+                canInteract = canInteract
             )
             widget.type == DiscoverySuiteWidgetType.WaterfallBooks.value -> DiscoverySuiteWaterfallBooksWidget(
                 widget = widget,
@@ -615,25 +670,33 @@ private fun DiscoverySuiteHorizontalBooksWidget(
     onBookPreview: (SearchBook, Rect?) -> Unit,
     onLoadMore: () -> Unit,
     fragment: Fragment,
-    lifecycle: Lifecycle
+    lifecycle: Lifecycle,
+    presentation: ExplorePresentationMemory,
+    suiteId: String,
+    interactive: Boolean,
+    interactionGeneration: Long,
+    canInteract: () -> Boolean
 ) {
-    val rowState = rememberLazyListState()
     val displayBooks = remember(widget.id, books) {
         books.take(HORIZONTAL_WIDGET_MAX_RENDER_COUNT)
     }
-    val shouldLoadMore by remember {
+    val scope = ExplorePresentationMemory.Scope("suite-horizontal", listOf(suiteId, widget.id,
+        widget.type, widget.displayLimit.toString()) + widget.targets.flatMap { listOf(it.sourceUrl, it.tagUrl) })
+    val positions = rememberExploreListPosition(presentation, scope,
+        remember(widget.id, displayBooks) { displayBooks.map { "${widget.id}|${it.suiteStableKey()}" } })
+    val rowState = positions.state
+    val shouldLoadMore by remember(displayBooks, rowState) {
         derivedStateOf {
-            val lastVisibleIndex = rowState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            displayBooks.isNotEmpty() && lastVisibleIndex >= displayBooks.lastIndex - 4
+            val lastVisibleIndex = rowState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            lastVisibleIndex >= 0 && displayBooks.isNotEmpty() && lastVisibleIndex >= displayBooks.lastIndex - 4
         }
     }
-    LaunchedEffect(shouldLoadMore, displayBooks.size) {
-        if (shouldLoadMore) {
-            onLoadMore()
-        }
+    LaunchedEffect(shouldLoadMore, displayBooks.size, interactive, interactionGeneration, positions.ready, scope) {
+        if (positions.ready && shouldLoadMore && interactive && canInteract()) onLoadMore()
     }
     LazyRow(
         state = rowState,
+        userScrollEnabled = interactive,
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         contentPadding = PaddingValues(start = 0.dp, end = 8.dp)
@@ -783,7 +846,12 @@ private fun DiscoverySuiteRankedListWidget(
     onBookPreview: (SearchBook, Rect?) -> Unit,
     onLoadMore: (DiscoverySuiteWidgetTarget) -> Unit,
     fragment: Fragment,
-    lifecycle: Lifecycle
+    lifecycle: Lifecycle,
+    presentation: ExplorePresentationMemory,
+    suiteId: String,
+    interactive: Boolean,
+    interactionGeneration: Long,
+    canInteract: () -> Boolean
 ) {
     val palette = renderConfig.palette
     val targets = remember(widget.targets) {
@@ -792,32 +860,43 @@ private fun DiscoverySuiteRankedListWidget(
             .take(RANKED_LIST_MAX_TARGET_COUNT)
     }
     if (targets.isEmpty()) return
-    var selectedTargetIndex by rememberSaveable(widget.id, targets.map { it.deckKey() }) { mutableStateOf(0) }
+    val targetKeys = targets.map { it.deckKey() }
+    val rankScope = ExplorePresentationMemory.Scope("suite-rank", listOf(suiteId, widget.id,
+        widget.type, widget.displayLimit.toString()) + targetKeys)
+    fun pagerScope(targetKey: String) =
+        ExplorePresentationMemory.Scope("suite-rank-page", rankScope.identity + targetKey)
+    var selectedTargetIndex by rememberSaveable(suiteId, widget.id, targetKeys) {
+        mutableStateOf(presentation.selectedTarget(rankScope, targetKeys)?.let(targetKeys::indexOf)
+            ?.takeIf { it >= 0 } ?: 0)
+    }
     val selectedTarget = targets[selectedTargetIndex.coerceIn(0, targets.lastIndex)]
+    LaunchedEffect(rankScope, selectedTarget.deckKey(), interactive, interactionGeneration) {
+        if (interactive && canInteract()) presentation.selectTarget(rankScope, selectedTarget.deckKey())
+    }
     val selectedBooks = rankedBooks[selectedTarget.deckKey()].orEmpty()
     val pages = remember(selectedTarget.deckKey(), selectedBooks) {
         selectedBooks
             .chunked(RANKED_LIST_PAGE_BOOK_COUNT)
             .ifEmpty { listOf(emptyList()) }
     }
-    val pagerState = rememberPagerState(pageCount = { pages.size })
-    var previousTargetKey by rememberSaveable { mutableStateOf(selectedTarget.deckKey()) }
-    LaunchedEffect(selectedTarget.deckKey()) {
-        if (previousTargetKey != selectedTarget.deckKey()) {
-            pagerState.scrollToPage(0)
-            previousTargetKey = selectedTarget.deckKey()
-        }
+    val positions = rememberExplorePagerPosition(presentation, pagerScope(selectedTarget.deckKey()),
+        pages.size, selectedBooks.isNotEmpty())
+    val pagerState = positions.state
+    fun chooseTarget(index: Int) {
+        if (!interactive || !canInteract() || index !in targets.indices || index == selectedTargetIndex) return
+        val key = targets[index].deckKey()
+        presentation.reset(pagerScope(key))
+        presentation.selectTarget(rankScope, key)
+        selectedTargetIndex = index
     }
-    val shouldLoadMore by remember(selectedTarget.deckKey(), pages.size, selectedBooks.size) {
+    val shouldLoadMore by remember(selectedTarget.deckKey(), pages.size, selectedBooks.size, pagerState) {
         derivedStateOf {
-            selectedBooks.isNotEmpty() &&
+            selectedBooks.isNotEmpty() && pagerState.layoutInfo.visiblePagesInfo.isNotEmpty() &&
                 pagerState.currentPage >= pages.lastIndex - 2
         }
     }
-    LaunchedEffect(selectedTarget.deckKey(), shouldLoadMore, pages.size, selectedBooks.size) {
-        if (shouldLoadMore) {
-            onLoadMore(selectedTarget)
-        }
+    LaunchedEffect(selectedTarget.deckKey(), shouldLoadMore, pages.size, selectedBooks.size, interactive, interactionGeneration, positions.ready) {
+        if (positions.ready && shouldLoadMore && interactive && canInteract()) onLoadMore(selectedTarget)
     }
     Column(
         modifier = Modifier
@@ -838,7 +917,7 @@ private fun DiscoverySuiteRankedListWidget(
         val useMiuix = AppConfig.isEInkMode || rememberUiDesignSettings().engine == UiDesignEngine.MIUIX
         if (useMiuix) {
             MiuixTabRowWithContour(
-                tabs = labels, selectedTabIndex = selectedIndex, onTabSelected = { selectedTargetIndex = it },
+                tabs = labels, selectedTabIndex = selectedIndex, onTabSelected = ::chooseTarget,
                 modifier = Modifier.fillMaxWidth(),
                 height = (52f * fontScale.coerceAtLeast(1f)).dp,
                 minWidth = (76f * fontScale.coerceAtLeast(1f)).dp,
@@ -862,7 +941,7 @@ private fun DiscoverySuiteRankedListWidget(
             ) {
                 labels.forEachIndexed { index, label ->
                     Tab(
-                        selected = index == selectedIndex, onClick = { selectedTargetIndex = index },
+                        selected = index == selectedIndex, onClick = { chooseTarget(index) },
                         modifier = Modifier.heightIn(min = 48.dp),
                         selectedContentColor = palette.accent, unselectedContentColor = palette.secondaryText,
                         text = { Text(label, fontFamily = palette.bodyFontFamily, maxLines = 2) }
@@ -873,6 +952,7 @@ private fun DiscoverySuiteRankedListWidget(
         val rowHeight = DailyPageLayoutPolicy.rankingRowHeight(RANKED_LIST_ROW_HEIGHT.value, fontScale).dp
         HorizontalPager(
             state = pagerState,
+            userScrollEnabled = interactive,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(rowHeight * RANKED_LIST_PAGE_BOOK_COUNT + (2 * (RANKED_LIST_PAGE_BOOK_COUNT - 1)).dp)

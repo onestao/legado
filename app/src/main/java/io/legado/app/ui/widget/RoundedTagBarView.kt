@@ -57,6 +57,67 @@ class RoundedTagBarView @JvmOverloads constructor(
     private var selectedBackgroundVisible = true
     private var displayMode = DisplayMode.CHIP
     private var backgroundOverrideColor: Int? = null
+    private data class PendingAppearance(val mode: DisplayMode, val overrideColor: Int?, val selectedBackground: Boolean)
+    private var pendingAppearance: PendingAppearance? = null
+    private var pendingStyleRefresh = false
+    private var pendingItems: List<Item>? = null
+    private var pendingSelection: Int? = null
+    private var pageManaged = false
+    private var pageRenderActive = true
+    private var pageInteractionActive = true
+    private var pageScrollGeneration = 0L
+    private var pendingScrollRunnable: Runnable? = null
+    private var resumeSelectedScroll = false
+
+    /**
+     * Opt-in from the one containing MainTopBarView page lease. Native tag
+     * holders and current measured geometry remain; only their own queued
+     * scroll/adapter work is deferred while the page cannot be sampled.
+     */
+    internal fun setPageAdmission(render: Boolean, interactive: Boolean) {
+        val changed = pageRenderActive != render
+        pageManaged = true
+        pageInteractionActive = interactive
+        if (!changed) return
+        pageRenderActive = render
+        pageScrollGeneration++
+        if (!render) {
+            resumeSelectedScroll = pendingScrollRunnable != null ||
+                recyclerView.scrollState != RecyclerView.SCROLL_STATE_IDLE
+            pendingScrollRunnable?.let(recyclerView::removeCallbacks)
+            pendingScrollRunnable = null
+            if (recyclerView.scrollState != RecyclerView.SCROLL_STATE_IDLE) recyclerView.stopScroll()
+            recyclerView.cancelPendingInputEvents()
+            return
+        }
+        // Install the newest requested native model once. Never notify an
+        // adapter whose backing list was already changed while inactive.
+        val newItems = pendingItems ?: items
+        val newSelection = (pendingSelection ?: selectedIndex)
+            .takeIf { it in newItems.indices } ?: RecyclerView.NO_POSITION
+        val modelChanged = newItems != items || newSelection != selectedIndex
+        items = newItems
+        selectedIndex = newSelection
+        pendingItems = null
+        pendingSelection = null
+        pendingAppearance?.let {
+            displayMode = it.mode
+            backgroundOverrideColor = it.overrideColor
+            selectedBackgroundVisible = it.selectedBackground
+        }
+        val appearanceChanged = pendingAppearance != null || pendingStyleRefresh
+        pendingAppearance = null
+        pendingStyleRefresh = false
+        if (appearanceChanged) applyTopBarStyleInternal(force = true, notify = false)
+        if (appearanceChanged || modelChanged) adapter.notifyDataSetChanged()
+        if ((modelChanged || resumeSelectedScroll) && selectedIndex != RecyclerView.NO_POSITION) {
+            scrollToIndex(selectedIndex, smooth = false)
+        }
+        resumeSelectedScroll = false
+    }
+
+    private fun pendingAppearance() = pendingAppearance ?:
+        PendingAppearance(displayMode, backgroundOverrideColor, selectedBackgroundVisible)
 
     init {
         clipToOutline = true
@@ -76,6 +137,14 @@ class RoundedTagBarView @JvmOverloads constructor(
     }
 
     fun applyTopBarStyle(force: Boolean = false) {
+        if (!pageRenderActive) {
+            pendingStyleRefresh = true
+            return
+        }
+        applyTopBarStyleInternal(force, notify = true)
+    }
+
+    private fun applyTopBarStyleInternal(force: Boolean, notify: Boolean) {
         val signature = "${TopBarConfig.currentSignature(AppConfig.isNightTheme)}|$displayMode|$backgroundOverrideColor"
         if (!force && styleSignature == signature) return
         styleSignature = signature
@@ -107,7 +176,7 @@ class RoundedTagBarView @JvmOverloads constructor(
         adapter.selectedBackgroundColor = TopBarConfig.withOpacity(selectedColor, config.tagSelectedAlpha)
         adapter.selectedTextColor = readableTagTextColor(context.accentColor, adapter.selectedBackgroundColor)
         adapter.normalTextColor = context.primaryTextColor
-        adapter.notifyDataSetChanged()
+        if (notify) adapter.notifyDataSetChanged()
     }
 
     private fun readableTagTextColor(preferredColor: Int, backgroundColor: Int): Int {
@@ -124,6 +193,10 @@ class RoundedTagBarView @JvmOverloads constructor(
     }
 
     fun setDisplayMode(mode: DisplayMode) {
+        if (!pageRenderActive) {
+            if (pendingAppearance().mode != mode) pendingAppearance = pendingAppearance().copy(mode = mode)
+            return
+        }
         if (displayMode == mode) return
         displayMode = mode
         styleSignature = null
@@ -131,6 +204,10 @@ class RoundedTagBarView @JvmOverloads constructor(
     }
 
     fun setBackgroundOverrideColor(color: Int?) {
+        if (!pageRenderActive) {
+            if (pendingAppearance().overrideColor != color) pendingAppearance = pendingAppearance().copy(overrideColor = color)
+            return
+        }
         if (backgroundOverrideColor == color) return
         backgroundOverrideColor = color
         styleSignature = null
@@ -138,12 +215,21 @@ class RoundedTagBarView @JvmOverloads constructor(
     }
 
     fun setSelectedBackgroundVisible(visible: Boolean) {
+        if (!pageRenderActive) {
+            if (pendingAppearance().selectedBackground != visible) pendingAppearance = pendingAppearance().copy(selectedBackground = visible)
+            return
+        }
         if (selectedBackgroundVisible == visible) return
         selectedBackgroundVisible = visible
         adapter.notifyDataSetChanged()
     }
 
-    fun submitItems(items: List<Item>, selectedIndex: Int = this.selectedIndex) {
+    fun submitItems(items: List<Item>, selectedIndex: Int = getSelectedIndex()) {
+        if (!pageRenderActive) {
+            pendingItems = items.toList()
+            pendingSelection = selectedIndex.takeIf { it in items.indices } ?: RecyclerView.NO_POSITION
+            return
+        }
         val sameItems = this.items == items
         if (sameItems) {
             setSelectedIndex(selectedIndex, smooth = false)
@@ -158,6 +244,10 @@ class RoundedTagBarView @JvmOverloads constructor(
     }
 
     fun setSelectedIndex(index: Int, smooth: Boolean = true) {
+        if (!pageRenderActive) {
+            pendingSelection = index.takeIf { it in (pendingItems ?: items).indices } ?: RecyclerView.NO_POSITION
+            return
+        }
         val newIndex = normalizeIndex(index)
         if (selectedIndex == newIndex) {
             if (newIndex != RecyclerView.NO_POSITION) {
@@ -176,7 +266,7 @@ class RoundedTagBarView @JvmOverloads constructor(
         }
     }
 
-    fun getSelectedIndex(): Int = selectedIndex
+    fun getSelectedIndex(): Int = pendingSelection ?: selectedIndex
 
     fun setOnTagClickListener(listener: ((Int) -> Unit)?) {
         onTagClick = listener
@@ -191,6 +281,23 @@ class RoundedTagBarView @JvmOverloads constructor(
     }
 
     private fun scrollToIndex(index: Int, smooth: Boolean) {
+        if (pageManaged) {
+            if (!pageRenderActive) return
+            val generation = pageScrollGeneration
+            postOwnedScroll(generation) {
+                if (index != selectedIndex || index !in items.indices) return@postOwnedScroll
+                val child = layoutManager.findViewByPosition(index)
+                if (child == null) {
+                    if (smooth) recyclerView.smoothScrollToPosition(index) else recyclerView.scrollToPosition(index)
+                    postOwnedScroll(generation) {
+                        if (index == selectedIndex) centerVisibleChild(index, false)
+                    }
+                } else {
+                    centerChild(child.left, child.width, smooth)
+                }
+            }
+            return
+        }
         recyclerView.post {
             if (index !in items.indices) return@post
             val child = layoutManager.findViewByPosition(index)
@@ -205,6 +312,18 @@ class RoundedTagBarView @JvmOverloads constructor(
             }
             centerChild(child.left, child.width, smooth)
         }
+    }
+
+    private fun postOwnedScroll(generation: Long, action: () -> Unit) {
+        pendingScrollRunnable?.let(recyclerView::removeCallbacks)
+        lateinit var task: Runnable
+        task = Runnable {
+            if (pendingScrollRunnable !== task) return@Runnable
+            pendingScrollRunnable = null
+            if (pageRenderActive && generation == pageScrollGeneration) action()
+        }
+        pendingScrollRunnable = task
+        recyclerView.post(task)
     }
 
     private fun centerVisibleChild(index: Int, smooth: Boolean) {
@@ -271,13 +390,13 @@ class RoundedTagBarView @JvmOverloads constructor(
             holder.textView.isSelected = position == selectedIndex
             holder.textView.setOnClickListener {
                 val bindingPosition = holder.bindingAdapterPosition
-                if (bindingPosition != RecyclerView.NO_POSITION) {
+                if (pageInteractionActive && bindingPosition != RecyclerView.NO_POSITION) {
                     onTagClick?.invoke(bindingPosition)
                 }
             }
             holder.textView.setOnLongClickListener {
                 val bindingPosition = holder.bindingAdapterPosition
-                if (bindingPosition == RecyclerView.NO_POSITION) {
+                if (!pageInteractionActive || bindingPosition == RecyclerView.NO_POSITION) {
                     false
                 } else {
                     onTagLongClick?.invoke(bindingPosition) ?: false

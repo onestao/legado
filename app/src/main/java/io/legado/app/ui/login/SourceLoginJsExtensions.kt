@@ -5,6 +5,8 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
 import io.legado.app.constant.EventBus
+import io.legado.app.help.dispatchSourceUi
+import io.legado.app.help.requireSourceUiDispatch
 import io.legado.app.data.entities.BaseSource
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.model.ReadAloud
@@ -26,8 +28,9 @@ class SourceLoginJsExtensions(
     activity: AppCompatActivity?,
     source: BaseSource?,
     bookType: Int = 0,
-    callback: Callback? = null
-) : RssJsExtensions(activity, source, bookType) {
+    callback: Callback? = null,
+    uiAdmission: (() -> Boolean)? = null,
+) : RssJsExtensions(activity, source, bookType, uiAdmission) {
     private val callbackRef: WeakReference<Callback> = WeakReference(callback)
     interface Callback {
         fun upUiData(data: Map<String, Any?>?)
@@ -47,16 +50,16 @@ class SourceLoginJsExtensions(
     }
 
     fun upLoginData(data: Map<String, Any?>?) {
-        callbackRef.get()?.upUiData(data)
+        requireSourceUiDispatch(sourceUiAdmission()) { callbackRef.get()?.upUiData(data) }
     }
 
     @JvmOverloads
     fun reLoginView(deltaUp: Boolean = false) {
-        callbackRef.get()?.reUiView(deltaUp)
+        requireSourceUiDispatch(sourceUiAdmission()) { callbackRef.get()?.reUiView(deltaUp) }
     }
 
     fun refreshExplore() {
-        callbackRef.get()?.reUiView()
+        requireSourceUiDispatch(sourceUiAdmission()) { callbackRef.get()?.reUiView() }
     }
 
     override fun onOpen(
@@ -69,24 +72,24 @@ class SourceLoginJsExtensions(
     }
 
     fun refreshBookInfo() {
-        postEvent(EventBus.REFRESH_BOOK_INFO, true)
+        dispatchSourceUi(sourceUiAdmission()) { postEvent(EventBus.REFRESH_BOOK_INFO, true) }
     }
 
     fun refreshBookToc() {
-        postEvent(EventBus.REFRESH_BOOK_TOC, true)
+        dispatchSourceUi(sourceUiAdmission()) { postEvent(EventBus.REFRESH_BOOK_TOC, true) }
     }
 
     fun refreshContent() {
-        postEvent(EventBus.REFRESH_BOOK_CONTENT, true)
+        dispatchSourceUi(sourceUiAdmission()) { postEvent(EventBus.REFRESH_BOOK_CONTENT, true) }
     }
 
     @JavascriptInterface
     fun refreshParagraph(): Boolean {
-        return ReadBook.refreshCurrentParagraphRuleResult()
+        return requireSourceUiDispatch(sourceUiAdmission()) { ReadBook.refreshCurrentParagraphRuleResult() }
     }
 
     fun copyText(text: String) {
-        activityRef.get()?.sendToClip(text)
+        dispatchSourceUi(sourceUiAdmission()) { activityRef.get()?.sendToClip(text) }
     }
 
     fun clearTtsCache() {
@@ -98,17 +101,18 @@ class SourceLoginJsExtensions(
             FileUtils.listDirsAndFiles(ttsFolderPath)?.forEach {
                 FileUtils.delete(it.absolutePath)
             }
-            activity.toastOnUi(R.string.clear_cache_success)
+            dispatchSourceUi(sourceUiAdmission()) { activity.toastOnUi(R.string.clear_cache_success) }
         }
     }
 
     @JvmOverloads
-    fun showBrowser(url: String, html: String? = null, preloadJs: String? = null, config: String? = null) {
-        val source = getSource() ?: return
+    fun showBrowser(url: String, html: String? = null, preloadJs: String? = null, config: String? = null) =
+        requireSourceUiDispatch(sourceUiAdmission()) {
+        val source = getSource() ?: return@requireSourceUiDispatch
         if (callbackRef.get()?.showBrowser(url, html, preloadJs, config) == true) {
-            return
+            return@requireSourceUiDispatch
         }
-        val activity = activityRef.get() ?: return
+        val activity = activityRef.get() ?: return@requireSourceUiDispatch
         activity.runOnUiThread {
             if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
             // 从弹出菜单等瞬时上下文触发时活动可能不在 STARTED，提交 DialogFragment 事务会异常退出；

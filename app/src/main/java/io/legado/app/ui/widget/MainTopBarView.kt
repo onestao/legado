@@ -7,6 +7,7 @@ import android.graphics.drawable.ColorDrawable
 import android.text.TextUtils
 import android.util.AttributeSet
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -32,6 +33,7 @@ import io.legado.app.ui.widget.compose.menuicon.MenuIconView
 import androidx.core.content.ContextCompat
 import androidx.core.view.isVisible
 import io.legado.app.R
+import io.legado.app.ui.main.MainPageRenderLease
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.UiGlassPolicy
 import io.legado.app.help.config.TopBarConfig
@@ -95,6 +97,100 @@ class MainTopBarView @JvmOverloads constructor(
     }
     private var backdropGlassActive = false
     private var routeMaterialOwned = false
+    private var requestedBackdropSource: ViewGroup? = null
+    private var pageManaged = false
+    private var pageLease: MainPageRenderLease? = null
+    private var pendingStyleResetFilters = false
+    private var modeControlsDirty = false
+    private var pendingTitle: CharSequence? = null
+    private var pendingSearchHint: CharSequence? = null
+    private var pendingHeightNotification = false
+    private var pageAnimationGeneration = 0L
+    private val heightNotification = Runnable {
+        if (allowsMainPageRender()) {
+            pendingHeightNotification = false
+            onHeightChanged?.invoke()
+        }
+    }
+    private fun allowsMainPageRender() = !pageManaged || pageLease != null
+    internal fun allowsMainPageInteraction() = !pageManaged || pageLease?.interactive == true
+
+    private fun pageGlyphs() = listOf(titleArrow, searchEntryIcon, moreButton, searchButton,
+        filterButton, starButton, refreshButton, loginButton, filterToggleButton)
+
+    /**
+     * One actual direct page receipt from MainActivity. This opts the header
+     * into exact page ownership; null is a revocation, not standalone mode.
+     * The native controls retain geometry, descriptions, enabled and focusable
+     * state. Only passive Compose artwork/material and active presentation
+     * animations have a shorter lifetime.
+     */
+    internal fun setMainPageRenderLease(lease: MainPageRenderLease?) {
+        val firstManaged = !pageManaged
+        val previous = pageLease
+        if (!firstManaged && previous == lease) return
+        pageManaged = true
+        pageLease = lease
+        val renderChanged = firstManaged || previous?.generation != lease?.generation ||
+            previous?.authority !== lease?.authority
+        if (!renderChanged) {
+            syncPageChildren(lease)
+            return
+        }
+        pageAnimationGeneration++
+        if (lease == null) {
+            syncPageChildren(null)
+            removeCallbacks(heightNotification)
+            pendingHeightNotification = true
+            // Cancel transitions before restoring final native geometry.
+            // ViewGroup.setLayoutTransition(null) releases the old transition.
+            contentLayout.layoutTransition = null
+            filterToggleButton.animate().withEndAction(null).cancel()
+            selectsBar.animate().withEndAction(null).cancel()
+            tagsBar.animate().withEndAction(null).cancel()
+            filterToggleButton.rotation = if (filtersExpanded) 180f else 0f
+            listOf(selectsBar, tagsBar).forEach { bar ->
+                bar.isVisible = shouldFilterBarBeVisible(bar)
+                bar.alpha = 1f
+                bar.translationY = 0f
+                bar.scaleY = 1f
+            }
+            if (backgroundLayer.parent === surfaceLayout) {
+                backgroundLayer.disposeComposition()
+                surfaceLayout.removeView(backgroundLayer)
+            }
+            // Keep the requested source as configuration, but never an active
+            // native producer/capture on the clipped page.
+            releaseBackdropBlur()
+        } else {
+            pendingTitle?.let { titleText.text = it }
+            pendingSearchHint?.let { searchEntryText.text = it }
+            pendingTitle = null
+            pendingSearchHint = null
+            val resetFilters = pendingStyleResetFilters
+            pendingStyleResetFilters = false
+            if (modeControlsDirty) {
+                modeControlsDirty = false
+                applyModeControls()
+            }
+            applyRequestedBackdropBlur()
+            applyTopBarStyle(force = true, resetFilters = resetFilters)
+            syncPageChildren(lease)
+            if (pendingHeightNotification) notifyHeightChangedAfterLayout()
+        }
+    }
+
+    private fun syncPageChildren(lease: MainPageRenderLease?) {
+        pageGlyphs().forEach { it.setPageAdmission(lease != null, lease?.interactive == true) }
+        listOf(primaryBar, selectsBar, tagsBar).forEach { it.setPageAdmission(lease != null, lease?.interactive == true) }
+        if (lease?.interactive != true) cancelPendingInputEvents()
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean =
+        if (allowsMainPageInteraction()) super.dispatchTouchEvent(ev) else false
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        if (allowsMainPageInteraction()) super.dispatchKeyEvent(event) else false
     private var mode = Mode.BOOKSHELF
     private var styleSignature: String? = null
     private var primaryBarRequested = false
@@ -167,6 +263,7 @@ class MainTopBarView @JvmOverloads constructor(
         selectsBar.isVisible = false
         tagsBar.isVisible = false
         filterToggleButton.setOnClickListener {
+            if (!allowsMainPageInteraction()) return@setOnClickListener
             filtersExpanded = !filtersExpanded
             updateFilterBarsVisibility()
             onFilterExpandedChanged?.invoke(filtersExpanded)
@@ -179,8 +276,23 @@ class MainTopBarView @JvmOverloads constructor(
         applyTopBarStyle(force = true)
     }
 
+    override fun onDetachedFromWindow() {
+        removeCallbacks(heightNotification)
+        super.onDetachedFromWindow()
+    }
+
     fun setMode(mode: Mode) {
         this.mode = mode
+        if (!allowsMainPageRender()) {
+            modeControlsDirty = true
+            pendingStyleResetFilters = true
+            return
+        }
+        applyModeControls()
+        applyTopBarStyle(force = true)
+    }
+
+    private fun applyModeControls() {
         moreButton.isVisible = mode == Mode.BOOKSHELF || mode == Mode.READ_RECORD
         searchButton.isVisible = mode == Mode.DISCOVERY || mode == Mode.RSS
         filterButton.isVisible = mode == Mode.DISCOVERY
@@ -189,15 +301,22 @@ class MainTopBarView @JvmOverloads constructor(
         loginButton.isVisible = mode == Mode.DISCOVERY || mode == Mode.RSS
         titleText.textSize = if (mode == Mode.BOOKSHELF) 24f else 20f
         titleText.applyUiTitleTypeface(context)
-        applyTopBarStyle(force = true)
     }
 
     fun setTitle(text: CharSequence) {
-        titleText.text = text
+        if (!allowsMainPageRender()) {
+            pendingTitle = text
+            return
+        }
+        if (!TextUtils.equals(titleText.text, text)) titleText.text = text
     }
 
     fun setSearchHint(text: CharSequence) {
-        searchEntryText.text = text
+        if (!allowsMainPageRender()) {
+            pendingSearchHint = text
+            return
+        }
+        if (!TextUtils.equals(searchEntryText.text, text)) searchEntryText.text = text
     }
 
     fun setSearchEntryVisible(visible: Boolean) {
@@ -235,24 +354,41 @@ class MainTopBarView @JvmOverloads constructor(
      */
     fun setBackdropBlur(source: ViewGroup?) {
         check(!routeMaterialOwned || source == null) { "Route material cannot also bind a native glass producer" }
+        val same = requestedBackdropSource === source
+        requestedBackdropSource = source
+        if (!allowsMainPageRender()) return
         val active = source != null && supportsBackdropBlur()
-        backdropGlassActive = active
-        if (active) {
-            val config = TopBarConfig.currentConfig(context, AppConfig.isNightTheme)
-            val radius = if (isRegularStyle()) TopBarConfig.cornerRadius(context, config) else 0f
-            backdropGlass.visibility = View.VISIBLE
-            backdropGlass.setCornerRadius(radius)
-            backdropGlass.setBlurRadius(18.dp.toFloat())
-            backdropGlass.setTintAlpha(0.10f)
-            backdropGlass.setDispersion(0.10f)
-            backdropGlass.setRefractionHeight(14.dp.toFloat())
-            backdropGlass.setRefractionOffset(26.dp.toFloat())
-            backdropGlass.bind(source)
-        } else {
+        if (pageManaged && same && backdropGlassActive == active) return
+        applyRequestedBackdropBlur()
+        applyTopBarStyle(force = true, resetFilters = false)
+    }
+
+    private fun releaseBackdropBlur() {
+        if (backdropGlassActive || backdropGlass.visibility != View.GONE) {
+            backdropGlassActive = false
             backdropGlass.visibility = View.GONE
             backdropGlass.bind(null)
         }
-        applyTopBarStyle(force = true, resetFilters = false)
+    }
+
+    private fun applyRequestedBackdropBlur() {
+        val source = requestedBackdropSource
+        val active = source != null && !routeMaterialOwned && allowsMainPageRender() && supportsBackdropBlur()
+        if (!active) {
+            releaseBackdropBlur()
+            return
+        }
+        backdropGlassActive = true
+        val config = TopBarConfig.currentConfig(context, AppConfig.isNightTheme)
+        val radius = if (isRegularStyle()) TopBarConfig.cornerRadius(context, config) else 0f
+        backdropGlass.visibility = View.VISIBLE
+        backdropGlass.setCornerRadius(radius)
+        backdropGlass.setBlurRadius(18.dp.toFloat())
+        backdropGlass.setTintAlpha(0.10f)
+        backdropGlass.setDispersion(0.10f)
+        backdropGlass.setRefractionHeight(14.dp.toFloat())
+        backdropGlass.setRefractionOffset(26.dp.toFloat())
+        backdropGlass.bind(source)
     }
 
     /**
@@ -264,15 +400,19 @@ class MainTopBarView @JvmOverloads constructor(
     internal fun setRouteMaterialOwned(owned: Boolean) {
         if (routeMaterialOwned == owned) return
         if (owned) {
-            backdropGlassActive = false
-            backdropGlass.visibility = View.GONE
-            backdropGlass.bind(null)
+            requestedBackdropSource = null
+            releaseBackdropBlur()
         }
         routeMaterialOwned = owned
         applyTopBarStyle(force = true, resetFilters = false)
     }
 
     fun refreshStyle() {
+        if (!allowsMainPageRender()) {
+            pendingStyleResetFilters = true
+            listOf(primaryBar, selectsBar, tagsBar).forEach { it.applyTopBarStyle(force = true) }
+            return
+        }
         styleSignature = null
         listOf(primaryBar, selectsBar, tagsBar).forEach { it.applyTopBarStyle(force = true) }
         applyTopBarStyle(force = true)
@@ -329,6 +469,10 @@ class MainTopBarView @JvmOverloads constructor(
     }
 
     private fun applyTopBarStyle(force: Boolean = false, resetFilters: Boolean = force) {
+        if (!allowsMainPageRender()) {
+            pendingStyleResetFilters = pendingStyleResetFilters || resetFilters
+            return
+        }
         val signature = "${TopBarConfig.currentSignature(AppConfig.isNightTheme)}|$mode"
         if (!force && styleSignature == signature) return
         val signatureChanged = styleSignature != signature
@@ -362,7 +506,9 @@ class MainTopBarView @JvmOverloads constructor(
     }
 
     private fun notifyHeightChangedAfterLayout() {
-        post { onHeightChanged?.invoke() }
+        pendingHeightNotification = true
+        removeCallbacks(heightNotification)
+        if (allowsMainPageRender()) post(heightNotification)
     }
     private fun updateTitleRowControlHeight(height: Int) {
         searchEntry.layoutParams = (searchEntry.layoutParams as? LayoutParams ?: LayoutParams(0, height, 1f)).apply {
@@ -578,6 +724,11 @@ class MainTopBarView @JvmOverloads constructor(
     }
 
     private fun renderBackgroundLayer(config: TopBarConfig.Config?, radius: Float) {
+        if (!allowsMainPageRender()) return
+        if (backgroundLayer.parent == null) {
+            surfaceLayout.addView(backgroundLayer, 0, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        }
         val state = if (config == null) {
             ComposeThemeImageState(
                 file = null,
@@ -616,11 +767,13 @@ class MainTopBarView @JvmOverloads constructor(
     }
 
     private fun updatePrimaryBarVisibility() {
+        if (!allowsMainPageRender()) return
         primaryBar.isVisible = isRegularStyle() && primaryBarRequested
         primaryFilterRow.isVisible = primaryBar.isVisible || filterToggleButton.isVisible
     }
 
     private fun updateFilterBarsVisibility() {
+        if (!allowsMainPageRender()) return
         val hasFilters = selectsBarRequested || tagsBarRequested
         val oldRowVisible = primaryFilterRow.isVisible
         val oldToggleVisible = filterToggleButton.isVisible
@@ -655,7 +808,7 @@ class MainTopBarView @JvmOverloads constructor(
         // The fixed glyph remains mounted; only the existing host rotates.
         val targetRotation = if (expanded) 180f else 0f
         filterToggleButton.animate().cancel()
-        if (!isAttachedToWindow) {
+        if (!isAttachedToWindow || !allowsMainPageRender()) {
             filterToggleButton.rotation = targetRotation
             return
         }
@@ -672,7 +825,7 @@ class MainTopBarView @JvmOverloads constructor(
         wasVisible: Boolean
     ) {
         view.animate().cancel()
-        if (!isAttachedToWindow) {
+        if (!isAttachedToWindow || !allowsMainPageRender()) {
             view.isVisible = visible
             view.alpha = 1f
             view.translationY = 0f
@@ -694,13 +847,15 @@ class MainTopBarView @JvmOverloads constructor(
                 .setInterpolator(topBarEaseOut)
                 .start()
         } else if (wasVisible) {
+            val generation = pageAnimationGeneration
             view.animate()
                 .alpha(0f)
                 .translationY((-2).dp.toFloat())
                 .setDuration(150L)
                 .setInterpolator(topBarEaseInOut)
                 .withEndAction {
-                    if (!shouldFilterBarBeVisible(view)) {
+                    if (generation == pageAnimationGeneration && allowsMainPageRender() &&
+                        !shouldFilterBarBeVisible(view)) {
                         view.isVisible = false
                         view.alpha = 1f
                         view.translationY = 0f
@@ -803,6 +958,19 @@ class MainTopBarGlyphHost internal constructor(
     private var glyphLifecycleReady = false
     private var attachedToHierarchy = false
     private var changingArtwork = false
+    private var pageArtworkAllowed = true
+    private var pageInteractionAllowed = true
+
+    internal fun setPageAdmission(render: Boolean, interactive: Boolean) {
+        if (pageArtworkAllowed == render && pageInteractionAllowed == interactive) return
+        pageArtworkAllowed = render
+        pageInteractionAllowed = interactive
+        if (!interactive) {
+            isPressed = false
+            cancelPendingInputEvents()
+        }
+        syncArtworkVisibility()
+    }
 
     init {
         isClickable = actionOwner
@@ -841,7 +1009,7 @@ class MainTopBarGlyphHost internal constructor(
         if (!glyphLifecycleReady || changingArtwork) return
         changingArtwork = true
         try {
-            if (attachedToHierarchy && isAttachedToWindow && isShown && windowVisibility == View.VISIBLE) {
+            if (pageArtworkAllowed && attachedToHierarchy && isAttachedToWindow && isShown && windowVisibility == View.VISIBLE) {
                 if (artwork == null) {
                     val child = createArtwork()
                     artwork = child
@@ -892,7 +1060,14 @@ class MainTopBarGlyphHost internal constructor(
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean = actionOwner
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean =
-        if (actionOwner) super.dispatchTouchEvent(ev) else false
+        if (actionOwner && pageInteractionAllowed) super.dispatchTouchEvent(ev) else false
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        if (pageInteractionAllowed) super.dispatchKeyEvent(event) else false
+
+    override fun performClick(): Boolean = pageInteractionAllowed && super.performClick()
+    override fun performLongClick(): Boolean = pageInteractionAllowed && super.performLongClick()
+    override fun performLongClick(x: Float, y: Float): Boolean = pageInteractionAllowed && super.performLongClick(x, y)
 
     override fun getAccessibilityClassName(): CharSequence =
         if (actionOwner) "android.widget.ImageButton" else super.getAccessibilityClassName()

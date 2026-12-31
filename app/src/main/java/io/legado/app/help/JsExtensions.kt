@@ -97,6 +97,9 @@ interface JsExtensions : JsEncodeUtils {
     fun getSource(): BaseSource?
     fun getNetworkDnsScope(): DnsScope = if (getSource() is HttpTTS) DnsScope.MEDIA else DnsScope.READING
     fun getTag(): String?
+    // Only Explore injects a captured visual/interaction admission. All
+    // existing JS extension implementations keep their legacy behavior.
+    fun sourceUiAdmission(): (() -> Boolean)? = null
     fun isWebSocketAllowed(): Boolean = false
 
     private val context: CoroutineContext
@@ -419,7 +422,7 @@ interface JsExtensions : JsEncodeUtils {
      */
     @JavascriptInterface
     fun openVideoPlayer(url: String, title: String, isFloat: Boolean) {
-        SourceHelp.openVideoPlayer(getSource(), url, title, isFloat)
+        SourceHelp.openVideoPlayer(getSource(), url, title, isFloat, sourceUiAdmission())
     }
 
     /**
@@ -433,7 +436,7 @@ interface JsExtensions : JsEncodeUtils {
 
     fun startBrowser(url: String, title: String, html: String?) {
         rhinoContext.ensureActive()
-        SourceVerificationHelp.startBrowser(getSource(), url, title, html=html)
+        SourceVerificationHelp.startBrowser(getSource(), url, title, html=html, uiAdmission=sourceUiAdmission())
     }
 
     /**
@@ -450,7 +453,7 @@ interface JsExtensions : JsEncodeUtils {
     fun startBrowserAwait(url: String, title: String, refetchAfterSuccess: Boolean, html: String?): StrResponse {
         rhinoContext.ensureActive()
         val pair = SourceVerificationHelp.getVerificationResult(
-            getSource(), url, title, true, refetchAfterSuccess, html
+            getSource(), url, title, true, refetchAfterSuccess, html, sourceUiAdmission()
         )
         val (url2, body) = pair
         return StrResponse(url2.ifEmpty { url }, body)
@@ -461,7 +464,7 @@ interface JsExtensions : JsEncodeUtils {
      */
     fun getVerificationCode(imageUrl: String): String {
         rhinoContext.ensureActive()
-        return SourceVerificationHelp.getVerificationResult(getSource(), imageUrl, "", false).second
+        return SourceVerificationHelp.getVerificationResult(getSource(), imageUrl, "", false, uiAdmission=sourceUiAdmission()).second
     }
 
     /**
@@ -1227,7 +1230,8 @@ interface JsExtensions : JsEncodeUtils {
      */
     fun toast(msg: Any?) {
         rhinoContextOrNull?.ensureActive()
-        appCtx.toastOnUi("${getTag()}: ${msg.toString()}")
+        val message = "${getTag()}: ${msg.toString()}"
+        dispatchSourceUi(sourceUiAdmission()) { appCtx.toastOnUi(message) }
     }
 
     /**
@@ -1235,7 +1239,8 @@ interface JsExtensions : JsEncodeUtils {
      */
     fun longToast(msg: Any?) {
         rhinoContextOrNull?.ensureActive()
-        appCtx.longToastOnUi("${getTag()}: ${msg.toString()}")
+        val message = "${getTag()}: ${msg.toString()}"
+        dispatchSourceUi(sourceUiAdmission()) { appCtx.longToastOnUi(message) }
     }
 
     /**
@@ -1288,18 +1293,20 @@ interface JsExtensions : JsEncodeUtils {
         require(url.length < 64 * 1024) { "openUrl parameter url too long" }
         rhinoContextOrNull?.ensureActive()
         if (url.startsWith("legado://") || url.startsWith("yuedu://")) {
-            appCtx.startActivity<OnLineImportActivity> {
-                data = url.toUri()
+            dispatchSourceUi(sourceUiAdmission()) {
+                appCtx.startActivity<OnLineImportActivity> { data = url.toUri() }
             }
             return
         }
         val source = getSource() ?: throw NoStackTraceException("openUrl source cannot be null")
-        appCtx.startActivity<OpenUrlConfirmActivity> {
-            putExtra("uri", url)
-            putExtra("mimeType", mimeType)
-            putExtra("sourceOrigin", source.getKey())
-            putExtra("sourceName", source.getTag())
-            putExtra("sourceType", source.getSourceType())
+        dispatchSourceUi(sourceUiAdmission()) {
+            appCtx.startActivity<OpenUrlConfirmActivity> {
+                putExtra("uri", url)
+                putExtra("mimeType", mimeType)
+                putExtra("sourceOrigin", source.getKey())
+                putExtra("sourceName", source.getTag())
+                putExtra("sourceType", source.getSourceType())
+            }
         }
     }
 

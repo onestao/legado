@@ -31,6 +31,7 @@ import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.applyUiTitleTypeface
 import io.legado.app.lib.theme.primaryColor
 import io.legado.app.ui.book.search.SearchActivity
+import io.legado.app.ui.main.MainPageHeaderLease
 import io.legado.app.ui.main.bookshelf.BaseBookshelfFragment
 import io.legado.app.ui.main.bookshelf.style1.books.BooksFragment
 import io.legado.app.ui.widget.MainTopBarView
@@ -70,19 +71,37 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
     private var currentGroupIndex = 0
     private val nativeGroups = mutableStateOf<List<ShelfGroupTab>>(emptyList())
     private val nativeSelectedGroup = mutableStateOf<Long?>(null)
+    private var headerLease: MainPageHeaderLease? = null
+
+    private fun headerCanRender() = headerLease?.canRender() == true
+    private fun headerCanInteract() = headerLease?.canInteract() == true
+
+    private fun releaseNativeGroupRail() {
+        val slot = binding.bookshelfGroupRail
+        if (slot.childCount != 0) {
+            // Preserve real measured rail geometry while the passive visual
+            // subtree leaves the sampled viewport. No guessed first height.
+            slot.minimumHeight = slot.height
+            (slot.getChildAt(0) as? ComposeView)?.disposeComposition()
+            slot.removeAllViews()
+        }
+    }
 
     private fun syncNativeGroupRail(): Boolean {
         val slot = binding.bookshelfGroupRail
         val show = binding.topBar.isRegularStyle() && nativeGroups.value.size > 1 && !AppConfig.isEInkMode
+        if (!headerCanRender()) return show
         val wasMounted = slot.childCount != 0
         if (show) {
             if (!wasMounted) {
+                slot.minimumHeight = 0
                 slot.isVisible = true
                 slot.addView(ComposeView(requireContext()).apply {
                     setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
                     setContent {
                         LegadoComposeTheme {
                             BookshelfGroupRail(nativeGroups.value, nativeSelectedGroup.value, onSelect = { id ->
+                                if (!headerCanInteract()) return@BookshelfGroupRail
                                 val index = bookGroups.indexOfFirst { it.groupId == id }
                                 if (index >= 0) switchToGroup(index, animate = true)
                             })
@@ -93,6 +112,7 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
         } else {
             (slot.getChildAt(0) as? ComposeView)?.disposeComposition()
             slot.removeAllViews()
+            slot.minimumHeight = 0
             slot.isVisible = false
         }
         if (show != wasMounted) {
@@ -105,6 +125,8 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
     }
 
     override fun onDestroyView() {
+        headerLease?.close()
+        headerLease = null
         val slot = binding.bookshelfGroupRail
         (slot.getChildAt(0) as? ComposeView)?.disposeComposition()
         slot.removeAllViews()
@@ -124,8 +146,21 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
     override var onlyUpdateRead = false
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
+        headerLease = MainPageHeaderLease(this, view, binding.topBar,
+            onEnter = {
+                updateHeaderTitle()
+                commitBookTagHeader()
+                updateTopBarOverlay()
+            },
+            onLeave = {
+                releaseNativeGroupRail()
+                dismissBookshelfTransientUi()
+                groupMenuPopup?.dismiss()
+                groupMenuPopup = null
+            })
         initView()
         initBookGroupData()
+        headerLease?.connect()
     }
 
     private val selectedGroup: BookGroup?
@@ -138,27 +173,33 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
         binding.viewPagerBookshelf.setEdgeEffectColor(primaryColor)
         binding.topBar.setMode(MainTopBarView.Mode.BOOKSHELF)
         binding.topBar.moreButton.setOnClickListener {
+            if (!headerCanInteract()) return@setOnClickListener
             showModernBookshelfMenu(it)
         }
         binding.topBar.searchButton.setOnClickListener {
+            if (!headerCanInteract()) return@setOnClickListener
             startActivity(android.content.Intent(requireContext(), SearchActivity::class.java))
         }
         binding.topBar.setSearchHint(getString(R.string.search_book_key))
         binding.topBar.searchEntry.setOnClickListener {
+            if (!headerCanInteract()) return@setOnClickListener
             startActivity(android.content.Intent(requireContext(), SearchActivity::class.java))
         }
         binding.topBar.setOnHeightChangedListener {
             updateTopBarOverlay()
         }
         binding.topBar.titleSelect.setOnClickListener {
+            if (!headerCanInteract()) return@setOnClickListener
             showGroupSwitchMenu(it)
         }
         binding.topBar.primaryBar.setOnTagClickListener { index ->
+            if (!headerCanInteract()) return@setOnTagClickListener
             selectedBookTag = ""
             switchToGroup(index, animate = true)
         }
         binding.topBar.showTags(true)
         binding.topBar.tagsBar.setOnTagClickListener { index ->
+            if (!headerCanInteract()) return@setOnTagClickListener
             val tag = bookTags.getOrNull(index).orEmpty()
             if (tag == selectedBookTag) {
                 selectedGroup?.let { group ->
@@ -174,6 +215,7 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
             }
         }
         binding.topBar.tagsBar.setOnTagLongClickListener { index ->
+            if (!headerCanInteract()) return@setOnTagLongClickListener false
             selectedBookTag = bookTags.getOrNull(index).orEmpty()
             fragmentMap[groupId]?.setBookTagFilter(selectedBookTag)
             true
@@ -222,7 +264,7 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
     }
 
     private fun updateTopBarOverlay() {
-        if (!isAdded || view == null) return
+        if (!isAdded || view == null || !headerCanRender()) return
         // 仅 API>=33 走覆盖式(顶栏背景毛玻璃);低版本降级为非覆盖布局,避免透明顶栏透出滚动列表。
         // Native rail is in ordinary layout flow. Compact/e-ink retain original controls.
         val nativeRailVisible = syncNativeGroupRail()
@@ -263,9 +305,11 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
     }
 
     private fun scheduleTopBarOverlayUpdate() {
-        if (!isAdded) return
+        if (!isAdded || !headerCanRender()) return
+        val session = headerLease ?: return
+        val captured = session.receipt
         binding.topBar.post {
-            updateTopBarOverlay()
+            if (headerLease === session && session.isRenderCurrent(captured)) updateTopBarOverlay()
         }
     }
 
@@ -320,6 +364,7 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
     private fun renderGroupSelector() {
         nativeGroups.value = bookGroups.map { ShelfGroupTab(it.groupId, it.groupName) }
         nativeSelectedGroup.value = bookGroups.getOrNull(currentGroupIndex)?.groupId
+        if (!headerCanRender()) return
         val showNative = syncNativeGroupRail()
         binding.topBar.setPrimaryItems(
             if (showNative || bookGroups.size <= 1) emptyList() else bookGroups.map { RoundedTagBarView.Item(it.groupName) },
@@ -340,7 +385,6 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
 
     private fun renderBookTags(books: List<BookShelfDisplay>) {
         if (!isAdded) return
-        val allText = getString(R.string.bookshelf_tag_all)
         val storedTags = AppConfig.bookshelfGroupTags[groupId].orEmpty()
         val tags = storedTags.ifEmpty {
             val migratedTags = books.asSequence()
@@ -361,8 +405,14 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
             selectedBookTag = ""
             fragmentMap[groupId]?.setBookTagFilter("")
         }
+        commitBookTagHeader()
+    }
+
+    private fun commitBookTagHeader() {
+        if (!headerCanRender()) return
+        val allText = getString(R.string.bookshelf_tag_all)
         // No filter exists when All is the only possible tag. Keep its state, not an empty visual rail.
-        binding.topBar.showTags(tags.isNotEmpty())
+        binding.topBar.showTags(bookTags.size > 1)
         binding.topBar.tagsBar.submitItems(
             bookTags.map { RoundedTagBarView.Item(it.ifBlank { allText }) },
             bookTags.indexOf(selectedBookTag).takeIf { it >= 0 } ?: 0
@@ -371,12 +421,17 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
     }
 
     private fun showGroupSwitchMenu(anchor: View) {
-        if (bookGroups.isEmpty()) return
+        if (bookGroups.isEmpty() || !headerCanInteract()) return
+        val session = headerLease ?: return
+        val captured = session.receipt
         groupMenuPopup?.dismiss()
         val selectedId = selectedGroup?.groupId
         val actions = bookGroups.mapIndexed { index, group ->
             val prefix = if (group.groupId == selectedId) "✓ " else ""
             ModernActionPopup.Action(prefix + group.groupName) {
+                // The popup owns its focus; the original real render receipt
+                // must still be current, but don't require Activity focus.
+                if (headerLease !== session || !session.isRenderCurrent(captured)) return@Action
                 selectedBookTag = ""
                 switchToGroup(index, animate = true)
             }

@@ -69,8 +69,8 @@ object SourceSelectDialog {
         itemKey: (T) -> String,
         showTitle: Boolean = true,
         onSelect: (T) -> Unit
-    ) {
-        if (items.isEmpty()) return
+    ): ComponentDialog? {
+        if (items.isEmpty()) return null
         val dialog = ComponentDialog(context).apply {
             requestWindowFeature(Window.FEATURE_NO_TITLE)
             window?.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
@@ -120,6 +120,7 @@ object SourceSelectDialog {
             dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
         dialog.show()
+        return dialog
     }
 }
 

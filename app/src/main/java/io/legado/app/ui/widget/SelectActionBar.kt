@@ -219,6 +219,20 @@ class NativeMenuArtworkHost @JvmOverloads constructor(
     private var artworkContent: (@Composable () -> Unit)? = null
     private var attachedToHierarchy = false
     private var changingArtwork = false
+    private var pageArtworkAllowed = true
+    private var pageInteractionAllowed = true
+
+    /** Optional containing page lease. Existing standalone anchors stay unmanaged. */
+    internal fun setPageAdmission(render: Boolean, interactive: Boolean) {
+        if (pageArtworkAllowed == render && pageInteractionAllowed == interactive) return
+        pageArtworkAllowed = render
+        pageInteractionAllowed = interactive
+        if (!interactive) {
+            isPressed = false
+            cancelPendingInputEvents()
+        }
+        syncArtworkVisibility()
+    }
 
     init {
         descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
@@ -244,7 +258,7 @@ class NativeMenuArtworkHost @JvmOverloads constructor(
         if (changingArtwork) return
         changingArtwork = true
         try {
-            if (attachedToHierarchy && isAttachedToWindow && isShown && windowVisibility == View.VISIBLE) {
+            if (pageArtworkAllowed && attachedToHierarchy && isAttachedToWindow && isShown && windowVisibility == View.VISIBLE) {
                 if (artwork.parent == null) {
                     // Only mount/setContent under the actual visible native owner.
                     artwork.setContent(checkNotNull(artworkContent))
@@ -290,6 +304,16 @@ class NativeMenuArtworkHost @JvmOverloads constructor(
 
     // A passive child must never acquire the native menu anchor's pointer stream.
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean = true
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean =
+        pageInteractionAllowed && super.dispatchTouchEvent(ev)
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean =
+        pageInteractionAllowed && super.dispatchKeyEvent(event)
+
+    override fun performClick(): Boolean = pageInteractionAllowed && super.performClick()
+    override fun performLongClick(): Boolean = pageInteractionAllowed && super.performLongClick()
+    override fun performLongClick(x: Float, y: Float): Boolean = pageInteractionAllowed && super.performLongClick(x, y)
 
     override fun getAccessibilityClassName(): CharSequence = "android.widget.ImageButton"
 }
