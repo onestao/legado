@@ -1,0 +1,13 @@
+{
+  "io.legado.app.help.ai.FrozenNextRoleProviderTest": 3,
+  "io.legado.app.help.ai.NextRoleProjectionRoomTest": 6,
+  "io.legado.app.help.ai.RoleCacheAtomicCommitRoomTest": 3,
+  "io.legado.app.help.readaloud.NextRoleHandoffLeaseTest": 5,
+  "io.legado.app.help.storage.NativeRoleCachePendingRestoreTest": 1,
+  "io.legado.app.help.storage.RestoreReadAloudProjectionTest": 9,
+  "io.legado.app.help.storage.RoleCacheLegacyPolicyRoomTest": 1,
+  "io.legado.app.lib.cloud.NativeCacheCloudSafetyTest": 3,
+  "io.legado.app.ui.book.cache.CacheShelfUiPolicyTest": 6,
+  "io.legado.app.ui.book.cache.NativeCacheScreensPhase6Test": 5,
+  "io.legado.app.ui.book.cache.WebDavTaskQueueTest": 14
+}

@@ -1217,7 +1217,8 @@ object AiReadAloudRoleService {
         book: Book, chapter: TextChapter, paragraphs: List<String>,
         onDispatch: () -> Unit = {}, forceGuardedOkHttp: Boolean = false, owner: () -> Boolean
     ): NextRoleCandidate? {
-        if (!AppConfig.aiReadAloudNextPreanalysis || !AppConfig.aiReadAloudRoleEnabled || !owner()) return null
+        if (!AppConfig.aiReadAloudNextPreanalysis || !AppConfig.aiReadAloudRoleEnabled || !owner() ||
+            !chapter.isCompleted || chapter.chapter.bookUrl != book.bookUrl) return null
         val clean = paragraphs.map { it.trimEnd() }.filter { it.isNotBlank() }
         if (clean.isEmpty() || io.legado.app.help.readaloud.isReadAloudContentFailure(clean.first()) || clean.sumOf { it.length.toLong() } > 80_000L || clean.size > 2000) return null
         val key = buildRoleCacheKey(book, chapter, clean) ?: return null
@@ -1235,7 +1236,21 @@ object AiReadAloudRoleService {
         val expected = (listOf(key.cacheKey) + listOfNotNull(selected?.cacheKey))
             .distinct().associateWith { appDb.aiReadAloudRoleCacheDao.get(it) }
         if (selected != null && expected[selected.cacheKey] != selected) return null
-        if (expected[key.cacheKey]?.status == AiReadAloudRoleCache.STATUS_RUNNING) return null
+        val exact = expected[key.cacheKey]
+        if (exact?.status == AiReadAloudRoleCache.STATUS_RUNNING ||
+            selected == null && (exact?.status == AiReadAloudRoleCache.STATUS_PENDING ||
+                (exact?.retryCount ?: 0) >= 3 ||
+                exact?.let { it.status == AiReadAloudRoleCache.STATUS_SUCCESS && it.segmentsJson.isNotBlank() } == true)) return null
+
+        // A staged restoration is not a speculative recognition input. Only
+        // ordinary CURRENT admission can validate its real content/identity/
+        // consent receipt and activate it. Defer the exact key without reading
+        // or decrypting the candidate, even if the eventual CURRENT check
+        // rejects it. No paid NEXT should replace pending user data.
+        fun recognitionStillNeeded(): Boolean = selected != null ||
+            (appDb.aiReadAloudRoleCacheDao.get(key.cacheKey) == exact &&
+                !hasPendingNextRestore(key, chapter.chapter.index))
+        if (!recognitionStillNeeded()) return null
         val versions = snapshotManualVersions(expected.keys)
         val originals = appDb.bookCharacterDao.characters(key.bookKey)
         val relations = appDb.bookCharacterDao.relations(key.bookKey)
@@ -1249,11 +1264,12 @@ object AiReadAloudRoleService {
         // No background enumeration of SDK voices, providers or group members.
         val castingLease = if (selected == null && AppConfig.aiReadAloudAutoCreateCharacters)
             captureCastingLease(key.bookKey) else null
-        fun allowed() = job?.isActive != false && owner() && AppConfig.aiReadAloudNextPreanalysis && AppConfig.aiReadAloudRoleEnabled &&
+        fun allowed() = job?.isActive != false && owner() && chapter.isCompleted &&
+            AppConfig.aiReadAloudNextPreanalysis && AppConfig.aiReadAloudRoleEnabled &&
             AppConfig.aiReadAloudRoleModelConfig == primary && AppConfig.aiProviderForModel(primary) == primaryProvider &&
             AppConfig.aiReadAloudRoleBackupModelConfig == backup && AppConfig.aiProviderForModel(backup) == backupProvider &&
             config == nextConfigFingerprint() && manualVersionsMatch(versions) &&
-            android.os.SystemClock.elapsedRealtime() < deadline
+            android.os.SystemClock.elapsedRealtime() < deadline && recognitionStillNeeded()
         if (!allowed()) return null
         val usage = RoleUsageTracker()
         val result = if (selected != null) {
@@ -1296,9 +1312,12 @@ object AiReadAloudRoleService {
         return candidate.takeIf { allowed() && nextAnalysisStillValid(it) }
     }
 
+    private fun hasPendingNextRestore(key: RoleCacheKey, chapterIndex: Int): Boolean =
+        RestoreRoleCacheReferences.hasPending(roleRestoreRoot(), key.bookKey, chapterIndex, key.cacheKey)
+
     private fun nextContextMatches(candidate: NextRoleCandidate): Boolean =
         AppConfig.aiReadAloudRoleEnabled && AppConfig.aiReadAloudNextPreanalysis &&
-            ReadBook.book?.bookUrl == candidate.bookUrl &&
+            candidate.chapter.isCompleted && ReadBook.book?.bookUrl == candidate.bookUrl &&
             ReadBook.book?.characterBookKey() == candidate.key.bookKey &&
             nextConfigFingerprint() == candidate.configFingerprint &&
             identityMetadataFingerprint(candidate.key.bookKey) == candidate.identityMetadataFingerprint &&
@@ -1307,6 +1326,10 @@ object AiReadAloudRoleService {
 
     private fun nextAnalysisStillValid(candidate: NextRoleCandidate): Boolean =
         nextContextMatches(candidate) &&
+            // Also checked under the Room promotion transaction. Restore
+            // staging may have arrived after a paid request already started.
+            (candidate.priorSuccess != null ||
+                !hasPendingNextRestore(candidate.key, candidate.chapter.chapter.index)) &&
             chapterCacheFingerprint(candidate.key.bookKey, candidate.chapter.chapter.index) == candidate.chapterCacheFingerprint &&
             candidate.expected.all { (key, row) -> appDb.aiReadAloudRoleCacheDao.get(key) == row } &&
             appDb.bookCharacterDao.characters(candidate.key.bookKey) == candidate.originals &&

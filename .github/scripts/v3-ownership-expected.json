@@ -1,0 +1,9 @@
+{
+  ".github/scripts/v3-ownership-suites.json": "70441528b4bbf2b84154f9616ae8871943df7218",
+  ".github/workflows/v3-ownership-integration.yml": "5e3f582d747c37cbf1a855a582f0e7e9854797f7",
+  "app/src/main/java/io/legado/app/help/ai/AiReadAloudRoleService.kt": "7c278c051a03519b2d1399e30093f9add0db9a6f",
+  "app/src/main/java/io/legado/app/ui/book/cache/WebDavTaskManager.kt": "9dcfcdf8685b050ae36ef25e76724b7db9611eb3",
+  "app/src/main/java/io/legado/app/ui/book/cache/WebDavTaskQueue.kt": "ddef13fc47b5ac21c10d26ad85ea8a5b7199a002",
+  "app/src/test/java/io/legado/app/help/storage/NativeRoleCachePendingRestoreTest.kt": "af949d1c4b4a1c5bda613dff59696b171ebcb6a9",
+  "app/src/test/java/io/legado/app/ui/book/cache/WebDavTaskQueueTest.kt": "342054bb1f15135016d22931b397d58e6eb24620"
+}

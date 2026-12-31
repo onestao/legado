@@ -4,21 +4,11 @@ import android.content.Intent
 import io.legado.app.R
 import io.legado.app.service.WebDavTaskService
 import io.legado.app.utils.startForegroundServiceCompat
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import splitties.init.appCtx
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 object WebDavTaskManager {
@@ -29,10 +19,13 @@ object WebDavTaskManager {
         }
     }.asCoroutineDispatcher()
     private val taskScope = CoroutineScope(SupervisorJob() + dispatcher)
-    private val taskMutex = Mutex()
-    private val jobs = ConcurrentHashMap<String, Job>()
-    private val _states = MutableStateFlow<Map<String, WebDavTaskState>>(emptyMap())
-    val states: StateFlow<Map<String, WebDavTaskState>> = _states.asStateFlow()
+    private val queue = WebDavTaskQueue(
+        taskScope,
+        cancelledMessage = { appCtx.getString(R.string.cache_manage_webdav_task_cancelled) },
+        errorMessage = { appCtx.getString(R.string.error) },
+        startService = ::startService
+    )
+    val states: StateFlow<Map<String, WebDavTaskState>> = queue.states
 
     fun enqueueCacheUpload(
         item: CacheBookItem,
@@ -86,26 +79,10 @@ object WebDavTaskManager {
         )
     }
 
-    fun snapshot(cacheKey: String): WebDavTaskState? = _states.value[cacheKey]
+    fun snapshot(cacheKey: String): WebDavTaskState? = states.value[cacheKey]
 
     fun cancelAll() {
-        jobs.values.forEach {
-            it.cancel(CancellationException(appCtx.getString(R.string.cache_manage_webdav_task_cancelled)))
-        }
-        jobs.clear()
-        _states.update { states ->
-            states.mapValues { (_, state) ->
-                if (state.active) {
-                    state.copy(
-                        status = WebDavTaskStatus.CANCELLED,
-                        active = false,
-                        message = appCtx.getString(R.string.cache_manage_webdav_task_cancelled)
-                    )
-                } else {
-                    state
-                }
-            }
-        }
+        queue.cancelAll()
     }
 
     private fun enqueue(
@@ -117,78 +94,18 @@ object WebDavTaskManager {
         successMessage: String,
         block: suspend () -> Unit
     ): Boolean {
-        val existing = _states.value[key]
-        if (existing?.active == true) return false
-        updateState(
-            key,
+        return queue.enqueue(
             WebDavTaskState(
                 key = key,
                 bookName = bookName,
                 type = type,
                 status = WebDavTaskStatus.PENDING,
                 message = pendingMessage
-            )
+            ),
+            runningMessage,
+            successMessage,
+            block
         )
-        startService()
-        val job = taskScope.launch(start = CoroutineStart.LAZY) {
-            try {
-                taskMutex.withLock {
-                    updateState(key) {
-                        it.copy(
-                            status = WebDavTaskStatus.RUNNING,
-                            message = runningMessage,
-                            active = true
-                        )
-                    }
-                    block()
-                    updateState(key) {
-                        it.copy(
-                            status = WebDavTaskStatus.COMPLETED,
-                            message = successMessage,
-                            active = false
-                        )
-                    }
-                }
-            } catch (e: CancellationException) {
-                updateState(key) {
-                    it.copy(
-                        status = WebDavTaskStatus.CANCELLED,
-                        message = appCtx.getString(R.string.cache_manage_webdav_task_cancelled),
-                        active = false
-                    )
-                }
-            } catch (e: Throwable) {
-                updateState(key) {
-                    it.copy(
-                        status = WebDavTaskStatus.FAILED,
-                        message = e.localizedMessage ?: appCtx.getString(R.string.error),
-                        active = false
-                    )
-                }
-            } finally {
-                jobs.remove(key)
-            }
-        }
-        jobs[key] = job
-        job.start()
-        return true
-    }
-
-    private fun updateState(key: String, transform: (WebDavTaskState) -> WebDavTaskState) {
-        _states.update { states ->
-            val current = states[key] ?: return@update states
-            states.toMutableMap().apply {
-                put(key, transform(current))
-            }
-        }
-    }
-
-    private fun updateState(key: String, state: WebDavTaskState) {
-        _states.update { states ->
-            states.toMutableMap().apply {
-                put(key, state)
-            }
-        }
     }
 
     private fun startService() {
@@ -196,29 +113,3 @@ object WebDavTaskManager {
         appCtx.startForegroundServiceCompat(intent)
     }
 }
-
-enum class WebDavTaskType {
-    CACHE_UPLOAD,
-    CACHE_DOWNLOAD,
-    THEME_PACKAGE_UPLOAD,
-    NAVIGATION_BAR_PACKAGE_UPLOAD,
-    TOP_BAR_PACKAGE_UPLOAD,
-    BUBBLE_PACKAGE_UPLOAD
-}
-
-enum class WebDavTaskStatus {
-    PENDING,
-    RUNNING,
-    COMPLETED,
-    CANCELLED,
-    FAILED
-}
-
-data class WebDavTaskState(
-    val key: String,
-    val bookName: String,
-    val type: WebDavTaskType,
-    val status: WebDavTaskStatus,
-    val message: String,
-    val active: Boolean = true
-)

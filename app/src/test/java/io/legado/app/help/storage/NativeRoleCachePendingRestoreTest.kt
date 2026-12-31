@@ -6,6 +6,7 @@ import android.os.Looper
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
+import io.legado.app.data.entities.AiReadAloudRoleCache
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookCharacter
 import io.legado.app.data.entities.BookSource
@@ -19,7 +20,9 @@ import io.legado.app.ui.book.read.page.entities.TextChapter
 import io.legado.app.ui.main.ai.AiModelConfig
 import io.legado.app.ui.main.ai.AiProviderConfig
 import io.legado.app.utils.defaultSharedPreferences
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
 import org.junit.Test
@@ -56,6 +59,9 @@ class NativeRoleCachePendingRestoreTest {
             entityUuid=BookCharacter.newEntityUuid(),roleLevel=BookCharacter.ROLE_MAIN,
             roleLevelSource=BookCharacter.ROLE_LEVEL_SOURCE_MANUAL).withManualVoiceRoute("")
         val text=listOf("张甲说话")
+        // The second restored chapter genuinely requires model recognition
+        // without its archive. This makes the pre-send control non-trivial.
+        val nextText=listOf("张甲说：“这是专门用于下一章角色识别验证的长对话。”")
         fun chapter(i:Int)=TextChapter(BookChapter(url="https://fixture.invalid/chapter/$i",bookUrl=book.bookUrl,
             title="Chapter $i",index=i),i,"Chapter $i",2,false,false,false,null).apply{isCompleted=true}
         val first=chapter(0);val second=chapter(1)
@@ -84,10 +90,10 @@ class NativeRoleCachePendingRestoreTest {
                 role.id=appDb.bookCharacterDao.insertCharacter(role)
             }
             var syntheticRoleCalls=0
-            AiReadAloudRoleService.batchAssignmentExecutorOverride={_,_,_,_->
+            AiReadAloudRoleService.batchAssignmentExecutorOverride={_,_,paragraphs,_->
                 syntheticRoleCalls++
                 AiReadAloudRoleService.RequestResult(segments=listOf(
-                    AiReadAloudRoleService.Segment(0,0,4,"character",role.name,characterId=role.id,confidence=1.0)),
+                    AiReadAloudRoleService.Segment(0,0,paragraphs.single().length,"character",role.name,characterId=role.id,confidence=1.0)),
                     aiRequired=true,aiSatisfied=true)
             }
             ioChapter(first)
@@ -113,7 +119,7 @@ class NativeRoleCachePendingRestoreTest {
             assertEquals(0,server.requestCount)
             ioChapter(second)
             val old1=io("real source CURRENT second"){
-                val result=AiReadAloudRoleService.reidentifyChapter(book,second,text)
+                val result=AiReadAloudRoleService.reidentifyChapter(book,second,nextText)
                 checkNotNull(appDb.aiReadAloudRoleCacheDao.get(result.cacheKey))
             }
             assertEquals(2,syntheticRoleCalls)
@@ -152,6 +158,80 @@ class NativeRoleCachePendingRestoreTest {
             io("queued but not active"){assertNull(appDb.aiReadAloudRoleCacheDao.get(old0.cacheKey));assertNull(appDb.aiReadAloudRoleCacheDao.get(old1.cacheKey))}
             val q=File(app.filesDir,"restore-quarantine")
             val local=BackupAES()
+            // Direct service test, no actual provider call. An unqueued
+            // adjacent chapter must reach the production onDispatch boundary;
+            // abort there before newCall. The staged exact next chapter must
+            // instead return normally without dispatch, row or queued mutation.
+            AppConfig.aiReadAloudNextPreanalysis=true
+            assertTrue(AppConfig.aiReadAloudNextPreanalysis)
+            assertTrue(AppConfig.aiReadAloudRoleEnabled)
+            assertEquals("fixture-model",AppConfig.aiReadAloudRoleModelConfig?.id)
+            assertEquals(server.url("/v1/").toString(),AppConfig.aiProviderForModel(
+                checkNotNull(AppConfig.aiReadAloudRoleModelConfig))?.baseUrl)
+            assertTrue(ReadAloudRolePreprocessor.process(nextText).units.any{it.needsAi})
+            fun probeNext(target:TextChapter,expectedDispatch:Int,ownerAllowed:Boolean=true){
+                var dispatches=0
+                var completed=false
+                var speculative:AiReadAloudRoleService.NextRoleCandidate?=null
+                ReadBook.nextTextChapter=target
+                try{
+                    io("next pre-send control or pending admission"){
+                        try{
+                            speculative=withTimeout(15_000L){
+                                AiReadAloudRoleService.prepareNextCandidate(book,target,nextText,onDispatch={
+                                    dispatches++
+                                    throw CancellationException("Fixture forbids provider dispatch before newCall")
+                                },owner={ownerAllowed&&ReadBook.book===book&&ReadBook.nextTextChapter===target})
+                            }
+                            completed=true
+                        }catch(e:CancellationException){
+                            if(dispatches==0)throw e
+                        }
+                    }
+                    assertEquals(expectedDispatch,dispatches)
+                    assertEquals(expectedDispatch==0,completed)
+                    assertNull(speculative)
+                    assertEquals(0,server.requestCount)
+                }finally{ReadBook.nextTextChapter=null}
+            }
+            ioChapter(second)
+            val unqueued=chapter(2)
+            probeNext(unqueued,1)
+            // Actual direct service admission also preserves the disabled,
+            // incomplete and caller-revoked paths. No paid endpoint is used.
+            probeNext(unqueued,0,ownerAllowed=false)
+            unqueued.isCompleted=false
+            probeNext(unqueued,0)
+            unqueued.isCompleted=true
+            AppConfig.aiReadAloudNextPreanalysis=false
+            try{probeNext(unqueued,0)}finally{AppConfig.aiReadAloudNextPreanalysis=true}
+            val unqueuedKey=io("unrelated exact live key"){
+                checkNotNull(AiReadAloudRoleService.cacheKeyFor(book,unqueued,nextText))
+            }
+            for((status,retries) in listOf(AiReadAloudRoleCache.STATUS_PENDING to 0,
+                AiReadAloudRoleCache.STATUS_RUNNING to 0,AiReadAloudRoleCache.STATUS_FAILED to 3)){
+                val row=old1.copy(cacheKey=unqueuedKey,chapterIndex=2,chapterKey=unqueued.chapter.url.orEmpty(),
+                    chapterTitle=unqueued.chapter.title,status=status,retryCount=retries,
+                    segmentsJson="",createdCharacterIdsJson="")
+                io("seed unrelated guarded live row"){appDb.aiReadAloudRoleCacheDao.upsert(row)}
+                try{
+                    probeNext(unqueued,0)
+                    io("guarded live row unchanged"){
+                        assertEquals(row,appDb.aiReadAloudRoleCacheDao.get(unqueuedKey))
+                    }
+                }finally{io("remove unrelated guarded live row"){appDb.aiReadAloudRoleCacheDao.deleteByKey(unqueuedKey)}}
+            }
+            ioChapter(first)
+            io("exact second pending before NEXT"){
+                assertTrue(RestoreRoleCacheReferences.hasPending(q,scope,1,old1.cacheKey))
+            }
+            probeNext(second,0)
+            io("NEXT preserves exact pending and no live mutation"){
+                assertTrue(RestoreRoleCacheReferences.hasPending(q,scope,1,old1.cacheKey))
+                assertTrue(appDb.aiReadAloudRoleCacheDao.all().isEmpty())
+                assertEquals(target.id,appDb.bookCharacterDao.getCharacterByUuid(role.entityUuid)?.id)
+            }
+
             val pendingContext=RestoreReadAloudCacheProjection.Current("fixture-current-owner",scope,first.chapter.url,0,first.chapter.title,
                 old0.mode,ReadAloudRolePreprocessor.VERSION,old0.characterHash,old0.voiceHash,true)
             // Actual queued data cannot yield a cache when current content or
@@ -171,6 +251,21 @@ class NativeRoleCachePendingRestoreTest {
             assertEquals(target.id,segments.getJSONObject(0).getLong("characterId"))
             assertEquals("[]",activated.createdCharacterIdsJson)
             assertEquals(0,server.requestCount)
+            // A completed real live success is still eligible for the
+            // preexisting read-only cache candidate path; a retained pending
+            // file must not hide already activated local results.
+            ReadBook.nextTextChapter=first
+            try{
+                val reused=io("NEXT live success remains usable"){
+                    AiReadAloudRoleService.prepareNextCandidate(book,first,text,onDispatch={
+                        fail("Live success must not recognize again")
+                    },owner={ReadBook.book===book&&ReadBook.nextTextChapter===first})
+                }
+                assertNotNull(reused)
+                assertEquals(activated,reused?.priorSuccess)
+                assertEquals(0,server.requestCount)
+                io("live reuse is read-only"){assertEquals(activated,appDb.aiReadAloudRoleCacheDao.get(old0.cacheKey))}
+            }finally{ReadBook.nextTextChapter=null}
             val replay=io("actual repeated CURRENT"){AiReadAloudRoleService.ensureCache(book,first,text)}
             assertTrue(replay.segmentCount>0)
             assertEquals(target.id,io("local UUID stable"){appDb.bookCharacterDao.getCharacterByUuid(role.entityUuid)?.id})
@@ -188,14 +283,14 @@ class NativeRoleCachePendingRestoreTest {
             io("live remains, pending no resurrection"){
                 assertEquals(activated,appDb.aiReadAloudRoleCacheDao.get(old0.cacheKey))
                 val context2=pendingContext.copy(chapterUrl=second.chapter.url,chapterIndex=1,chapterTitle=second.chapter.title)
-                assertNull(RestoreRoleCacheReferences.activate(appDb,q,old1.cacheKey,book,text,
+                assertNull(RestoreRoleCacheReferences.activate(appDb,q,old1.cacheKey,book,nextText,
                     {context2},{true},{emptyMap()},{prefs.all},{false},local::encryptBase64,local::decryptStr))
                 assertNull(appDb.aiReadAloudRoleCacheDao.get(old1.cacheKey))
             }
             assertEquals(0,server.requestCount)
         }}finally{
             AiReadAloudRoleService.batchAssignmentExecutorOverride=null
-            ReadBook.curTextChapter=null;ReadBook.book=null
+            ReadBook.nextTextChapter=null;ReadBook.curTextChapter=null;ReadBook.book=null
             out.deleteRecursively()
         }
     }
