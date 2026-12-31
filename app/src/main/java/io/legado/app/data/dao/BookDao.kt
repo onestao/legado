@@ -729,6 +729,133 @@ interface BookDao {
             newSyncTime = newSyncTime,
         )
 
+    /** True only if the local revision allocator itself cannot admit a durable write.
+     * Not a proof that this book still exists or that a legacy queued save is safe. */
+    @Query(
+        """
+        SELECT NOT EXISTS (
+            SELECT 1 FROM book_progress_generation g
+            WHERE g.id=0 AND g.enabled=1 AND length(g.databaseNonce)=32
+              AND g.databaseNonce NOT GLOB '*[^0-9a-f]*'
+              AND typeof(g.revision)='integer' AND g.revision>=0
+              AND g.revision<9223372036854775806
+        )
+        """
+    )
+    fun isOrdinaryProgressAllocatorUnavailable(): Boolean
+
+    /** Local reader intent only: exact book incarnation + prior position, preserve syncTime
+     * and all unrelated columns. No remote receipt/title/edition invented. */
+    @Query(
+        """
+        UPDATE books SET durChapterTitle = :newDurChapterTitle,
+            durChapterIndex = :newDurChapterIndex, durChapterPos = :newDurChapterPos,
+            durChapterTime = :newDurChapterTime, lastCheckCount = :newLastCheckCount
+        WHERE rowid = :expectedRowId
+          AND bookUrl = :expectedBookUrl
+          AND origin = :expectedOrigin
+          AND originName = :expectedOriginName
+          AND name = :expectedName
+          AND author = :expectedAuthor
+          AND tocUrl = :expectedTocUrl
+          AND latestChapterTitle IS :expectedLatestChapterTitle
+          AND latestChapterTime = :expectedLatestChapterTime
+          AND totalChapterNum = :expectedTotalChapterNum
+          AND durChapterTitle IS :expectedDurChapterTitle
+          AND durChapterIndex = :expectedDurChapterIndex
+          AND durChapterPos = :expectedDurChapterPos
+          AND durChapterTime = :expectedDurChapterTime
+          AND durVolumeIndex = :expectedDurVolumeIndex
+          AND chapterInVolumeIndex = :expectedChapterInVolumeIndex
+          AND syncTime = :expectedSyncTime
+          AND rowid > 0 AND trim(bookUrl) != '' AND trim(origin) != ''
+          AND :newDurChapterIndex>=0 AND :newDurChapterPos>=0 AND :newDurChapterTime>=0
+          AND :newLastCheckCount>=0
+          AND EXISTS (
+            SELECT 1 FROM book_progress_row_versions v
+            JOIN book_progress_generation g ON g.id=0
+            WHERE v.bookUrl=books.bookUrl AND v.revision=:expectedRevision
+              AND g.databaseNonce=:expectedDatabaseNonce AND g.enabled=1
+              AND length(g.databaseNonce)=32 AND g.databaseNonce NOT GLOB '*[^0-9a-f]*'
+              AND typeof(g.revision)='integer' AND g.revision>=0 AND g.revision<9223372036854775806
+              AND typeof(v.revision)='integer' AND v.revision>=0 AND v.revision<=g.revision
+          )
+        """
+    )
+    fun updateOrdinaryProgressIfCurrent(
+        expectedRowId: Long,
+        expectedBookUrl: String,
+        expectedOrigin: String,
+        expectedOriginName: String,
+        expectedName: String,
+        expectedAuthor: String,
+        expectedTocUrl: String,
+        expectedLatestChapterTitle: String?,
+        expectedLatestChapterTime: Long,
+        expectedTotalChapterNum: Int,
+        expectedDurChapterTitle: String?,
+        expectedDurChapterIndex: Int,
+        expectedDurChapterPos: Int,
+        expectedDurChapterTime: Long,
+        expectedDurVolumeIndex: Int,
+        expectedChapterInVolumeIndex: Int,
+        expectedSyncTime: Long,
+        expectedDatabaseNonce: String,
+        expectedRevision: Long,
+        newDurChapterTitle: String?,
+        newDurChapterIndex: Int,
+        newDurChapterPos: Int,
+        newDurChapterTime: Long,
+        newLastCheckCount: Int,
+    ): Int
+
+    /** Same Room transaction: compare and write exactly one row, then capture real postimage.
+     * Missing/ambiguous postimage throws to roll back, never returns false local success.
+     * Caller invokes on IO outside a preexisting transaction or external owner lock. */
+    @Transaction
+    fun commitOrdinaryLocalProgress(
+        expected: BookProgressDurableSnapshot,
+        position: BookProgressLocalPosition,
+        lastCheckCount: Int = 0,
+    ): BookProgressOrdinaryReceipt? {
+        if (!isOrdinaryProgressIdentityUsable(expected) ||
+            !isOrdinaryProgressPositionUsable(position, lastCheckCount)) return null
+        val affected = updateOrdinaryProgressIfCurrent(
+            expectedRowId = expected.rowId,
+            expectedBookUrl = expected.bookUrl,
+            expectedOrigin = expected.origin,
+            expectedOriginName = expected.originName,
+            expectedName = expected.name,
+            expectedAuthor = expected.author,
+            expectedTocUrl = expected.tocUrl,
+            expectedLatestChapterTitle = expected.latestChapterTitle,
+            expectedLatestChapterTime = expected.latestChapterTime,
+            expectedTotalChapterNum = expected.totalChapterNum,
+            expectedDurChapterTitle = expected.durChapterTitle,
+            expectedDurChapterIndex = expected.durChapterIndex,
+            expectedDurChapterPos = expected.durChapterPos,
+            expectedDurChapterTime = expected.durChapterTime,
+            expectedDurVolumeIndex = expected.durVolumeIndex,
+            expectedChapterInVolumeIndex = expected.chapterInVolumeIndex,
+            expectedSyncTime = expected.syncTime,
+            expectedDatabaseNonce = expected.databaseNonce,
+            expectedRevision = expected.revision,
+            newDurChapterTitle = position.title,
+            newDurChapterIndex = position.chapterIndex,
+            newDurChapterPos = position.chapterPos,
+            newDurChapterTime = position.chapterTime,
+            newLastCheckCount = lastCheckCount,
+        )
+        if (affected == 0) return null
+        check(affected == 1) { "Unexpected ordinary progress affected count" }
+        val after = checkNotNull(getBookProgressSnapshot(expected.bookUrl)) {
+            "Ordinary progress durable postimage unavailable"
+        }
+        return BookProgressOrdinaryReceipt(expected, position, lastCheckCount, after).also {
+            check(it.hasExactPostimage()) { "Ordinary progress postimage mismatch" }
+        }
+    }
+
     // Only replace readConfig; never write a stale full Book when changing its voice.
     @TypeConverters(Book.Converters::class)
     @Query("UPDATE books SET readConfig = :config WHERE bookUrl = :bookUrl")

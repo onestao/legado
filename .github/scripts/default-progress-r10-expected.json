@@ -1,0 +1,18 @@
+{
+  ".github/scripts/default-progress-r10-suites.json": "d120baf7ef8eb5aed5039fab7a8be39dc5c4ae6a",
+  "app/schemas/io.legado.app.data.AppDatabase/121.json": "9d4f43865e224de48caa790ed82333e722f739b6",
+  "app/src/main/java/io/legado/app/data/dao/BookDao.kt": "eb2374b054d850fbf1d26ae62737ed9cfeef5005",
+  "app/src/main/java/io/legado/app/data/dao/BookProgressLocalCas.kt": "840772ef91c5fcae549aa2f80c82cf020ff1934a",
+  "app/src/main/java/io/legado/app/data/dao/BookProgressLocalWriter.kt": "a881fc77777d7846012fc51ca457b0c397dc6b71",
+  "app/src/main/java/io/legado/app/help/progress/DefaultProgressConsumerCoordinator.kt": "554534c3b6fa987661b7635e65308a0d77d4b7ba",
+  "app/src/main/java/io/legado/app/help/progress/DefaultProgressLocalPublicationFence.kt": "d1afc97abdab08c86a732531bf21669f4561f291",
+  "app/src/main/java/io/legado/app/help/progress/DefaultProgressWebCoordinator.kt": "9acb1beb32f1a7dd151ad9e396c6b540923eda87",
+  "app/src/main/java/io/legado/app/lib/cloud/DefaultProgressSession.kt": "d52da9b2d04e9406f513f6871c76b779ada8e438",
+  "app/src/test/java/io/legado/app/data/dao/BookProgressLocalWriterTest.kt": "09a5fefa58932cdbdbf9d25bd74630d67eaf5b84",
+  "app/src/test/java/io/legado/app/data/dao/BookProgressOrdinaryRoomTest.kt": "21afb3c4b7af85dd108e6ebbdb96eca407174f7a",
+  "app/src/test/java/io/legado/app/help/progress/DefaultProgressConsumerCoordinatorTest.kt": "d3ab9d20a71c7b22c67e79a1ef870f9f5a7ec982",
+  "app/src/test/java/io/legado/app/help/progress/DefaultProgressConsumerWireTest.kt": "d668491686d3504843d36e25cc95ec9210ed631f",
+  "app/src/test/java/io/legado/app/help/progress/DefaultProgressLocalPublicationFenceTest.kt": "08d50d3c29fb4091c73d2ddbd960b728a1b26bf1",
+  "app/src/test/java/io/legado/app/help/progress/DefaultProgressWebCoordinatorTest.kt": "5cd574945ada954e2935374a4a88e0d09b5b0d70",
+  "app/src/test/java/io/legado/app/lib/cloud/DefaultProgressPublicationTest.kt": "d5f5449f8e4d341414ef57b9630f76869f87aa21"
+}

@@ -206,6 +206,41 @@ internal class BookProgressLocalOwner {
         }
     }
 
+    /**
+     * Publication-only final guard seam. Caller must already hold the exact
+     * captured configuration authority fence and run off the UI thread.
+     * The synchronous guard is invoked under this original owner monitor,
+     * BEFORE lease consumption and DAO CAS. It must not suspend or perform
+     * network I/O. This does not establish that the Android configuration
+     * lock/Room/UI lock order is safe; no ordinary caller is activated.
+     */
+    fun commitLocalProgressForPublication(
+        lease: Lease,
+        mutation: BookProgressLocalMutation,
+        dao: BookDao,
+        requireCurrent: () -> Unit,
+    ): BookProgressPublicationAdmission = synchronized(monitor) {
+        if (lease.owner !== this || activeScope !== lease.scope || activeLease !== lease) {
+            return@synchronized BookProgressPublicationAdmission.STALE_OR_REPLAYED
+        }
+        if (!permitsLocalProgressMutation(lease.expected, mutation)) {
+            activeLease = null
+            return@synchronized BookProgressPublicationAdmission.INVALID_POSITION_OR_CLOCK
+        }
+        try {
+            requireCurrent()
+        } catch (failure: Throwable) {
+            // The guard can throw cancellation/revocation or even reenter
+            // the owner. Retire only the exact original grant; never B.
+            if (activeScope === lease.scope && activeLease === lease) activeLease = null
+            throw failure
+        }
+        // The shared existing commit repeats exact lease/mutation admission
+        // under this same reentrant monitor and only then consumes the lease.
+        // Reentrant replacement during the guard cannot spend the new owner.
+        commitLocalProgress(lease, mutation, dao)
+    }
+
     /** Private one-shot admission; exactly one affected row is local receipt,
      * never an inferred transport success. */
     private fun commitWith(

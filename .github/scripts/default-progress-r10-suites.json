@@ -1,0 +1,17 @@
+{
+  "io.legado.app.data.dao.BookProgressDurableRoomTest": 8,
+  "io.legado.app.data.dao.BookProgressLocalCasTest": 8,
+  "io.legado.app.data.dao.BookProgressLocalWriterTest": 10,
+  "io.legado.app.data.dao.BookProgressOrdinaryRoomTest": 5,
+  "io.legado.app.help.progress.DefaultProgressConsumerCoordinatorTest": 22,
+  "io.legado.app.help.progress.DefaultProgressConsumerWireTest": 6,
+  "io.legado.app.help.progress.DefaultProgressLocalPublicationFenceTest": 12,
+  "io.legado.app.help.progress.DefaultProgressWebCoordinatorTest": 4,
+  "io.legado.app.help.storage.DefaultProgressConfigurationGenerationTest": 5,
+  "io.legado.app.lib.cloud.DefaultProgressPublicationTest": 17,
+  "io.legado.app.lib.cloud.DefaultProgressSessionTest": 12,
+  "io.legado.app.lib.cloud.S3DefaultProgressTransportTest": 7,
+  "io.legado.app.lib.cloud.S3SignerStreamingTest": 3,
+  "io.legado.app.lib.cloud.WebDavDefaultProgressTransportTest": 8,
+  "io.legado.app.lib.cloud.WebDavDefaultProgressWireTest": 7
+}
