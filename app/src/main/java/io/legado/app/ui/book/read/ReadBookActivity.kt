@@ -2552,6 +2552,16 @@ class ReadBookActivity : BaseReadBookActivity(),
         }
         loadStates = true
         if (coldProbeFresh) maybeScheduleColdProbe()
+        // The actual current-chapter completion is independent of any one
+        // openChapter success callback. During rapid cross-chapter search,
+        // an already queued load may own that callback instead of the latest
+        // navigation. Do not reload or poll the chapter; recheck the latest
+        // unstarted ticket on the UI thread after the pending content update.
+        handler.post {
+            if (!isFinishing && !isDestroyed && !isEpubCoreMode()) {
+                searchNavigation.pendingRequest()?.let(::jumpToPosition)
+            }
+        }
     }
 
     private fun consumeOpenReadAloudPanelIntent(intent: Intent = this.intent): Boolean {
@@ -6307,7 +6317,14 @@ class ReadBookActivity : BaseReadBookActivity(),
         val searchResult=request.target.result
         val curTextChapter = ReadBook.curTextChapter ?: return
         if (ReadBook.durChapterIndex != searchResult.chapterIndex ||
-            curTextChapter.chapter.index != searchResult.chapterIndex) return
+            curTextChapter.chapter.index != searchResult.chapterIndex ||
+            curTextChapter.chapter.bookUrl != request.target.book.bookUrl ||
+            !curTextChapter.isCompleted || curTextChapter.pages.isEmpty() ||
+            !ReadBook.msg.isNullOrBlank()) return
+        // Both explicit load success and actual content completion may reach
+        // this point. Claim exactly once for the current request, even when a
+        // preceding request targeted the same result.
+        if (!searchNavigation.claimJump(request)) return
         binding.searchMenu.updateSearchInfo()
         val searchResultPositions =
             viewModel.searchResultPositions(curTextChapter, searchResult)
