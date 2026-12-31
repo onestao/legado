@@ -20,6 +20,9 @@ import io.legado.app.data.entities.TtsVoicePackEngine
 import io.legado.app.data.entities.TtsVoicePackSpeaker
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.readaloud.ReadAloudConfigChangeNotifier
+import io.legado.app.help.readaloud.plugin.file.FileTtsCacheIdentity
+import io.legado.app.help.readaloud.plugin.file.FileTtsEngineProvider
+import io.legado.app.help.readaloud.plugin.file.FileTtsSynthesisResult
 import io.legado.app.help.readaloud.speech.KnownPluginEngine
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
@@ -59,6 +62,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -168,6 +172,11 @@ object TtsPluginManager {
             initialized = true
         }
         registerPackageReceiver()
+        pluginIoScope.launch {
+            // Open the single IMPORTED gateway on IO; no Android Activity owns it.
+            runCatching { FileTtsHostAdapter.ensureReady() }
+                .onFailure { AppLog.put("文件 TTS 插件初始化失败") }
+        }
         runCatching { refreshPlugins() }
             .onFailure { AppLog.put("TTS 插件初始化失败: ${it.localizedMessage}", it) }
     }
@@ -199,7 +208,7 @@ object TtsPluginManager {
     }
 
     fun bumpCatalogVersion() {
-        _catalogVersion.value = _catalogVersion.value + 1L
+        _catalogVersion.update { it + 1L }
     }
 
     /** Read-only installed identity evidence for restore; never loads plugin code. */
@@ -419,13 +428,35 @@ object TtsPluginManager {
     }
 
     fun applyCustomConfigResult(engineCode: String, resultJson: String): Boolean {
+        if (isFileEngineCode(engineCode)) return false
         val merged = mergeCustomConfigJson(getEngineConfig(engineCode), resultJson) ?: return false
         saveEngineConfig(engineCode, merged)
         return true
     }
 
+    // File IDs are never represented as APK package identities.
+    fun isFileEngineCode(engineCode: String): Boolean = FileTtsHostIdentity.reserved(engineCode)
+
+    internal fun fileCacheIdentity(engineCode: String): FileTtsCacheIdentity? =
+        FileTtsHostAdapter.cacheIdentity(engineCode)
+
+    internal fun filePublicationEpoch(engineCode: String): Long? =
+        FileTtsHostAdapter.publicationEpoch(engineCode)
+
+    /** Atomic pair capture for a new playback/preload request; never compose separate generations. */
+    internal fun fileAdmissionIdentity(engineCode: String): Pair<FileTtsCacheIdentity, Long>? =
+        FileTtsHostAdapter.entry(engineCode)?.takeIf { it.ready }?.let { it.record.cacheIdentity to it.epoch }
+
+    internal fun isFileCacheIdentityCurrent(
+        engineCode: String, identity: FileTtsCacheIdentity, publicationEpoch: Long? = null
+    ): Boolean = FileTtsHostAdapter.isCurrent(engineCode, identity, publicationEpoch)
+
+    internal fun <T> withFileCacheIdentityCurrent(
+        engineCode: String, identity: FileTtsCacheIdentity, publicationEpoch: Long? = null, publish: () -> T
+    ): T? = FileTtsHostAdapter.publishIfCurrent(engineCode, identity, publicationEpoch, publish)
+
     fun resolveLoadedEngine(engineCode: String): ResolvedPluginEngine? {
-        if (engineCode.isBlank()) return null
+        if (engineCode.isBlank() || isFileEngineCode(engineCode)) return null
         val key = engineCode.lowercase()
         synchronized(lock) {
             val direct = providerMap[key]
@@ -443,6 +474,7 @@ object TtsPluginManager {
             for ((pkg, loaded) in loadedPlugins) {
                 for (provider in loaded.providers) {
                     val canonical = provider.descriptor.engineCode.trim()
+                    if (isFileEngineCode(canonical)) continue
                     val matched = canonical.equals(engineCode, ignoreCase = true) ||
                         provider.supportsEngine(engineCode)
                     if (!matched) continue
@@ -463,6 +495,8 @@ object TtsPluginManager {
     }
 
     fun resolveEngineIdentity(engineCode: String): Pair<String, String>? {
+        if (isFileEngineCode(engineCode)) return FileTtsHostIdentity.imported(engineCode)
+            ?.let { it.plugin.canonicalKey to it.canonicalEngineCode }
         val raw = engineCode.trim()
         if (raw.isEmpty()) return null
         resolveLoadedEngine(raw)?.let { return it.ownerPackage to it.canonicalEngineCode }
@@ -475,6 +509,7 @@ object TtsPluginManager {
     }
 
     fun isSubEngineDisabled(packageName: String, engineCode: String): Boolean {
+        if (isFileEngineCode(engineCode)) return isEngineManuallyDisabled(engineCode)
         val canonical = synchronized(lock) {
             val loaded = loadedPlugins[packageName]
             loaded?.providers?.firstOrNull {
@@ -489,6 +524,7 @@ object TtsPluginManager {
 
     fun isEngineManuallyDisabled(engineCode: String): Boolean {
         if (engineCode.isBlank()) return false
+        if (isFileEngineCode(engineCode)) return FileTtsHostAdapter.entry(engineCode)?.record?.manuallyDisabled == true
         val resolved = resolveLoadedEngine(engineCode)
         if (resolved != null) {
             return TtsEngineMetadataStore.isPluginEngineDisabled(
@@ -501,6 +537,7 @@ object TtsPluginManager {
     }
 
     fun setSubEngineEnabled(packageName: String, engineCode: String, enabled: Boolean) {
+        require(!isFileEngineCode(engineCode)) { "请在文件插件管理中操作" }
         val (canonical, targetProvider) = synchronized(lock) {
             val loaded = loadedPlugins[packageName]
             val match = loaded?.providers?.firstOrNull {
@@ -527,6 +564,7 @@ object TtsPluginManager {
     }
 
     fun findProvider(engineCode: String, includeDisabled: Boolean = false): TtsEngineProvider? {
+        if (isFileEngineCode(engineCode)) return FileTtsHostAdapter.provider(engineCode, includeDisabled)
         val resolved = resolveLoadedEngine(engineCode) ?: return null
         if (!includeDisabled &&
             TtsEngineMetadataStore.isPluginEngineDisabled(
@@ -540,14 +578,16 @@ object TtsPluginManager {
     }
 
     fun getProviderOwnerPackage(engineCode: String): String? {
+        if (isFileEngineCode(engineCode)) return null
         return resolveLoadedEngine(engineCode)?.ownerPackage
             ?: TtsEngineMetadataStore.findKnownOwnerForEngine(engineCode)?.first
     }
 
     fun allProviders(includeDisabled: Boolean = false): List<TtsEngineProvider> {
-        synchronized(lock) {
-            if (includeDisabled) return providerMap.values.toList()
-            return providerMap.entries.mapNotNull { (key, provider) ->
+        val apk = synchronized(lock) {
+            if (includeDisabled) providerMap.values.filterNot { isFileEngineCode(it.descriptor.engineCode) }
+            else providerMap.entries.mapNotNull { (key, provider) ->
+                if (isFileEngineCode(provider.descriptor.engineCode)) return@mapNotNull null
                 val owner = providerOwnerPackageMap[key] ?: return@mapNotNull provider
                 val canonical = provider.descriptor.engineCode.trim().ifBlank { key }
                 if (TtsEngineMetadataStore.isPluginEngineDisabled(owner, canonical)) {
@@ -557,6 +597,7 @@ object TtsPluginManager {
                 }
             }
         }
+        return apk + FileTtsHostAdapter.providers(includeDisabled)
     }
 
     fun safeAllProviders(includeDisabled: Boolean = false): List<TtsEngineProvider> {
@@ -575,6 +616,8 @@ object TtsPluginManager {
     }
 
     fun effectiveConfigFields(engineCode: String): List<TtsRichConfigField> {
+        // Generic APK config editor must not read/write managed file plugin config.
+        if (isFileEngineCode(engineCode)) return emptyList()
         val provider = findProvider(engineCode, includeDisabled = true) ?: return emptyList()
         if (provider is TtsRichConfigProvider) {
             val rich = runCatching { provider.richConfigFields() }.getOrDefault(emptyList())
@@ -605,6 +648,7 @@ object TtsPluginManager {
     }
 
     fun isPackValid(engineCode: String): Boolean {
+        if (isFileEngineCode(engineCode)) return FileTtsHostAdapter.cacheIdentity(engineCode) != null
         val provider = findProvider(engineCode, includeDisabled = true) ?: return false
         val engine = runCatching { appDb.ttsPluginDao.getEngine(engineCode) }.getOrNull()
         val packDir = resolvePackDir(engineCode, engine)
@@ -615,6 +659,7 @@ object TtsPluginManager {
 
     /** The provider's supportsEngine is a dispatch rule, not evidence an instance/pack was restored. */
     internal fun playbackResourceFailure(engineCode: String): String? {
+        if (isFileEngineCode(engineCode)) return FileTtsHostAdapter.warning(engineCode)
         val resolved = resolveLoadedEngine(engineCode)
             ?: return "对应插件未安装或未启用"
         val engine = runCatching { appDb.ttsPluginDao.getEngine(engineCode) }
@@ -633,6 +678,7 @@ object TtsPluginManager {
 
 
     fun getEngineConfig(engineCode: String): Map<String, String> {
+        if (isFileEngineCode(engineCode)) return emptyMap()
         val engine = runCatching { appDb.ttsPluginDao.getEngine(engineCode) }.getOrNull()
         val stored = parseConfigJson(engine?.configJson)
         val defaults = effectiveConfigFields(engineCode)
@@ -644,6 +690,7 @@ object TtsPluginManager {
 
     internal fun instancePrefixFor(provider: TtsEngineProvider): String? {
         val canonical = provider.descriptor.engineCode.trim().lowercase()
+        if (isFileEngineCode(canonical)) return null
         if (canonical.isEmpty() || canonical == "multitts_router") return null
         val candidates = buildList {
             add("${canonical}_")
@@ -712,6 +759,7 @@ object TtsPluginManager {
     }
 
     fun renameEngineInstance(engineCode: String, newName: String) {
+        require(!isFileEngineCode(engineCode)) { "请在文件插件管理中操作" }
         val cleanName = newName.trim()
         require(cleanName.isNotEmpty()) { "实例名称不能为空" }
         appDb.ttsPluginDao.updateEngineName(engineCode, cleanName, System.currentTimeMillis())
@@ -727,6 +775,7 @@ object TtsPluginManager {
     }
 
     fun saveEngineConfig(engineCode: String, config: Map<String, String>) {
+        require(!isFileEngineCode(engineCode)) { "请在文件插件管理中操作" }
         val json = encodeConfigJson(config)
         val existing = appDb.ttsPluginDao.getEngine(engineCode)
         val targetCode = existing?.engineCode ?: engineCode
@@ -761,6 +810,11 @@ object TtsPluginManager {
         engineCode: String,
         configOverride: Map<String, String>? = null
     ): TtsEngineHealth {
+        if (isFileEngineCode(engineCode)) {
+            if (!configOverride.isNullOrEmpty()) return TtsEngineHealth(false, "托管文件插件不允许外部配置覆盖")
+            val detail = FileTtsHostAdapter.refreshReadiness(engineCode)
+            return TtsEngineHealth(detail == null, detail ?: "文件插件就绪")
+        }
         val provider = findProvider(engineCode, includeDisabled = true)
             ?: return TtsEngineHealth(ok = false, message = "未找到可用的 TTS 插件引擎：$engineCode")
         val missing = missingRequiredConfigFields(engineCode, configOverride)
@@ -824,6 +878,7 @@ object TtsPluginManager {
     }
 
     suspend fun refreshDynamicSpeakers(engineCode: String): Int {
+        require(!isFileEngineCode(engineCode)) { "文件插件使用清单中的固定音色" }
         val provider = findProvider(engineCode, includeDisabled = true)
             ?: throw TtsPluginException("未找到可用的 TTS 插件引擎：$engineCode")
         if (provider !is TtsDynamicSpeakerProvider) {
@@ -910,6 +965,11 @@ object TtsPluginManager {
     }
 
     fun cacheFingerprint(engineCode: String, speakerCode: String): String {
+        if (isFileEngineCode(engineCode)) {
+            val identity = fileCacheIdentity(engineCode) ?: return "file-unavailable"
+            if (!FileTtsHostAdapter.containsSpeaker(engineCode, speakerCode)) return "file-unavailable"
+            return identity.cacheKeyPrefix
+        }
         val engine = runCatching { appDb.ttsPluginDao.getEngine(engineCode) }.getOrNull()
         val speaker = runCatching {
             if (speakerCode.isNotBlank()) appDb.ttsPluginDao.getSpeaker(engineCode, speakerCode) else null
@@ -964,20 +1024,66 @@ object TtsPluginManager {
         volumeOverride: Float? = null,
         resolvedSpeed: Float? = null,
         maxAttempts: Int = MAX_RETRY_ATTEMPTS
-    ): ByteArray {
+    ): ByteArray = synthesizeToBytesWithReceipt(
+        route, text, speechRate, externalCancellation, scope, speedOverride, pitchOverride,
+        volumeOverride, resolvedSpeed, maxAttempts
+    ).bytes
+
+    internal fun synthesizeToBytesWithReceipt(
+        route: SpeechRoute,
+        text: String,
+        speechRate: Int,
+        externalCancellation: TtsCancellationSignal? = null,
+        scope: String = SCOPE_READ_ALOUD,
+        speedOverride: Float? = null,
+        pitchOverride: Float? = null,
+        volumeOverride: Float? = null,
+        resolvedSpeed: Float? = null,
+        maxAttempts: Int = MAX_RETRY_ATTEMPTS,
+        expectedFileIdentity: FileTtsCacheIdentity? = null,
+        expectedFilePublicationEpoch: Long? = null
+    ): HostSynthesisReceipt {
         require(maxAttempts in 1..MAX_RETRY_ATTEMPTS)
-        val prepared = prepareSynthesis(route, text, speechRate, speedOverride, pitchOverride, volumeOverride, resolvedSpeed, scope)
+        fun requireExpected() {
+            if (expectedFileIdentity != null &&
+                !isFileCacheIdentityCurrent(route.engineValue, expectedFileIdentity, expectedFilePublicationEpoch)) {
+                throw CancellationException("文件插件已变更")
+            }
+        }
+        requireExpected()
+        val prepared = try {
+            prepareSynthesis(route, text, speechRate, speedOverride, pitchOverride, volumeOverride, resolvedSpeed, scope)
+        } catch (failure: Exception) {
+            requireExpected()
+            throw failure
+        }
+        val fileEntry = prepared.fileEntry
+        if (expectedFileIdentity != null && (fileEntry?.record?.cacheIdentity != expectedFileIdentity ||
+            (expectedFilePublicationEpoch != null && fileEntry?.epoch != expectedFilePublicationEpoch))) {
+            throw CancellationException("文件插件已变更")
+        }
         val signal = externalCancellation ?: TtsCancellationSignal()
         val requestId = prepared.request.requestId
         val provider = prepared.provider
         signal.setOnCancelListener { runCatching { provider.cancel(requestId) } }
         admitSpeakerSynthesis(requestId, route, scope, provider, signal, prepared.request.speakerCode)
         return try {
-            val audio = executeWithRetry(provider, prepared.request, signal, maxAttempts)
-            when (audio) {
+            val fileResult = fileEntry?.let { entry ->
+                FileTtsHostAdapter.withAttempt(entry, signal) {
+                    executeFileWithRetry(provider as FileTtsEngineProvider, prepared.request, signal, entry, maxAttempts)
+                }
+            }
+            val audio = fileResult?.audio ?: executeWithRetry(provider, prepared.request, signal, maxAttempts)
+            signal.throwIfCancelled()
+            val bytes = when (audio) {
                 is TtsAudioData.Encoded -> audio.bytes
                 is TtsAudioData.Pcm16Mono -> WavHeaderWriter.wrapPcm16MonoAsWav(audio.bytes, audio.sampleRate)
             }
+            if (fileEntry != null && !isFileCacheIdentityCurrent(
+                    route.engineValue, fileEntry.record.cacheIdentity, fileEntry.epoch)) {
+                throw TtsPluginCancelledException("文件插件已变更")
+            }
+            HostSynthesisReceipt(bytes, fileResult?.cacheIdentity, fileEntry?.epoch)
         } catch (e: TtsPluginCancelledException) {
             throw CancellationException(e.message ?: "TTS plugin synthesis cancelled", e)
         } finally {
@@ -997,7 +1103,7 @@ object TtsPluginManager {
         volumeOverride: Float? = null,
         resolvedSpeed: Float? = null
     ): Boolean {
-        val bytes = synthesizeToBytes(
+        val receipt = synthesizeToBytesWithReceipt(
             route = route,
             text = text,
             speechRate = speechRate,
@@ -1008,19 +1114,26 @@ object TtsPluginManager {
             volumeOverride = volumeOverride,
             resolvedSpeed = resolvedSpeed
         )
+        val bytes = receipt.bytes
         if (bytes.isEmpty()) return false
         val parent = targetFile.parentFile?.apply { mkdirs() }
         val tempFile = File(parent, ".${targetFile.name}.${UUID.randomUUID()}.tmp")
         return try {
             tempFile.writeBytes(bytes)
-            if (!tempFile.renameTo(targetFile)) {
-                targetFile.writeBytes(bytes)
-                tempFile.delete()
+            if (receipt.fileIdentity != null) {
+                withFileCacheIdentityCurrent(route.engineValue, receipt.fileIdentity, receipt.filePublicationEpoch) {
+                    // Never write directly into a managed file final path on failed atomic rename.
+                    tempFile.renameTo(targetFile)
+                } ?: throw CancellationException("文件插件已变更")
+            } else {
+                if (!tempFile.renameTo(targetFile)) {
+                    targetFile.writeBytes(bytes)
+                    tempFile.delete()
+                }
+                targetFile.exists() && targetFile.length() > 0L
             }
-            targetFile.exists() && targetFile.length() > 0L
-        } catch (t: Throwable) {
+        } finally {
             tempFile.delete()
-            throw t
         }
     }
 
@@ -1032,6 +1145,13 @@ object TtsPluginManager {
         scope: String = SCOPE_READ_ALOUD,
         resolvedSpeed: Float? = null
     ): InputStream {
+        if (isFileEngineCode(route.engineValue)) {
+            val receipt = synthesizeToBytesWithReceipt(route, text, speechRate, externalCancellation, scope, resolvedSpeed = resolvedSpeed)
+            val identity = requireNotNull(receipt.fileIdentity)
+            return withFileCacheIdentityCurrent(route.engineValue, identity, receipt.filePublicationEpoch) {
+                ByteArrayInputStream(receipt.bytes)
+            } ?: throw CancellationException("文件插件已变更")
+        }
         val prepared = prepareSynthesis(route, text, speechRate, null, null, null, resolvedSpeed, scope)
         val provider = prepared.provider
         if (provider !is TtsStreamingEngineProvider) {
@@ -1222,6 +1342,37 @@ object TtsPluginManager {
         }
     }
 
+    private fun executeFileWithRetry(
+        provider: FileTtsEngineProvider,
+        request: TtsSynthesisRequest,
+        signal: TtsCancellationSignal,
+        entry: FileTtsHostRegistry.Entry,
+        maxAttempts: Int
+    ): FileTtsSynthesisResult {
+        var attempt = 0
+        while (true) {
+            signal.throwIfCancelled()
+            if (!isFileCacheIdentityCurrent(request.engineCode, entry.record.cacheIdentity, entry.epoch)) {
+                throw TtsPluginCancelledException("文件插件已变更")
+            }
+            try {
+                val receipt = provider.synthesizeWithMetadata(request, signal)
+                signal.throwIfCancelled()
+                if (receipt.cacheIdentity != entry.record.cacheIdentity ||
+                    !isFileCacheIdentityCurrent(request.engineCode, receipt.cacheIdentity, entry.epoch)) {
+                    throw TtsPluginCancelledException("文件插件已变更")
+                }
+                return receipt
+            } catch (cancelled: TtsPluginCancelledException) {
+                throw cancelled
+            } catch (e: TtsPluginException) {
+                attempt++
+                if (!e.retryable || signal.isCancelled || attempt >= maxAttempts) throw e
+                sleepInterruptibly(RETRY_DELAYS_MS.getOrElse(attempt - 1) { RETRY_DELAYS_MS.last() }, signal)
+            }
+        }
+    }
+
     private fun sleepInterruptibly(delayMs: Long, signal: TtsCancellationSignal) {
         var remaining = delayMs
         while (remaining > 0L) {
@@ -1238,6 +1389,8 @@ object TtsPluginManager {
     }
 
     internal fun synthesisBaseSpeed(route: SpeechRoute): Float {
+        if (isFileEngineCode(route.engineValue)) return FileTtsHostAdapter.entry(route.engineValue)
+            ?.speakers?.firstOrNull { it.code == route.toneID }?.defaultSpeed ?: 1f
         if (route.toneID.isBlank()) return 1f
         val stored = appDb.ttsPluginDao.getSpeaker(route.engineValue, route.toneID)
         return stored?.speed ?: runCatching {
@@ -1260,6 +1413,29 @@ object TtsPluginManager {
         // and other synthesis must respect the local policy. Removed voices first
         // need restoration. Already-started streams/cues are not cancelled.
         ensureSpeakerPolicyAllows(route, scope)
+        if (isFileEngineCode(engineCode)) {
+            require(route.engineType == SpeechRoute.ENGINE_PLUGIN) { "文件插件需要明确的插件音色路由" }
+            val entry = FileTtsHostAdapter.entry(engineCode)?.takeIf { it.ready }
+                ?: throw NoStackTraceException("文件插件不可用或未完成配置")
+            val provider = checkNotNull(entry.provider)
+            val speaker = entry.speakers.singleOrNull { it.code == route.toneID }
+                ?.takeIf { FileTtsHostIdentity.exactSpeaker(engineCode, route.toneID) }
+                ?: throw NoStackTraceException("请选用当前文件插件的具体音色")
+            val request = TtsSynthesisRequest(
+                requestId = UUID.randomUUID().toString(), engineCode = engineCode,
+                speakerCode = speaker.code, speakerName = speaker.name, speakerParam = speaker.param,
+                emotionTag = route.emotionTag, emotionName = route.emotionName,
+                extendParams = buildExtendParams(null, speaker, route),
+                text = text,
+                speed = resolvedSpeed?.takeIf { it.isFinite() }?.coerceIn(0.25f, 3.0f)
+                    ?: ((speechRate / 10f).coerceIn(0.25f, 3.0f) * (speedOverride ?: speaker.defaultSpeed)).coerceIn(0.25f, 3.0f),
+                pitch = (pitchOverride ?: speaker.defaultPitch).coerceIn(0.25f, 3.0f),
+                volume = (volumeOverride ?: speaker.defaultVolume).coerceIn(0.1f, 3.0f),
+                sampleRate = speaker.sampleRate, locale = speaker.locale,
+                packDir = null, engineConfig = emptyMap()
+            )
+            return PreparedSynthesis(provider, request, entry)
+        }
         val resolved = resolveLoadedEngine(engineCode)
             ?: throw NoStackTraceException("未找到可用的 TTS 插件引擎：$engineCode（请检查插件是否已安装并启用）")
         if (TtsEngineMetadataStore.isPluginEngineDisabled(
@@ -1367,7 +1543,7 @@ object TtsPluginManager {
             val loadedCodes = ArrayList<String>(providers.size)
             providers.forEach { provider ->
                 val code = provider.descriptor.engineCode.trim()
-                if (code.isNotEmpty()) {
+                if (code.isNotEmpty() && !isFileEngineCode(code)) {
                     val key = code.lowercase()
                     providerMap[key] = provider
                     providerOwnerMap[key] = factory.pluginId
@@ -1388,7 +1564,7 @@ object TtsPluginManager {
                 ownerPackage = raw.packageName,
                 engines = providers.mapNotNull { provider ->
                     val code = provider.descriptor.engineCode.trim()
-                    if (code.isEmpty()) return@mapNotNull null
+                    if (code.isEmpty() || isFileEngineCode(code)) return@mapNotNull null
                     KnownPluginEngine(
                         engineCode = code,
                         displayName = provider.descriptor.displayName.ifBlank { code },
@@ -1625,7 +1801,8 @@ object TtsPluginManager {
 
     private data class PreparedSynthesis(
         val provider: TtsEngineProvider,
-        val request: TtsSynthesisRequest
+        val request: TtsSynthesisRequest,
+        val fileEntry: FileTtsHostRegistry.Entry? = null
     )
 
     private class ActiveSynthesis(
@@ -1666,6 +1843,7 @@ object TtsPluginManager {
         }
 
         override fun getPackDir(engineCode: String): File? {
+            if (isFileEngineCode(engineCode)) return null
             val engine = runCatching { appDb.ttsPluginDao.getEngine(engineCode) }.getOrNull()
             return resolvePackDir(engineCode, engine)
         }

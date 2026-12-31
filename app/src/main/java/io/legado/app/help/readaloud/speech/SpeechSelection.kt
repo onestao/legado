@@ -8,6 +8,8 @@ import io.legado.app.data.entities.TtsPluginTrust
 import io.legado.app.data.entities.TtsVoicePackEngine
 import io.legado.app.data.entities.TtsVoicePackSpeaker
 import io.legado.app.help.readaloud.plugin.TtsPluginManager
+import io.legado.app.help.readaloud.plugin.FileTtsHostAdapter
+import io.legado.app.help.readaloud.plugin.file.FileTtsCacheIdentity
 import io.legado.app.help.config.AppConfig
 import io.legado.app.model.ReadBook
 import kotlinx.coroutines.CancellationException
@@ -79,7 +81,9 @@ internal object SpeechSelection {
         val catalogVersion:Long, val metadataVersion:Long, val http:HttpTTS?=null,
         val pluginOwner:String?=null, val pluginTrust:TtsPluginTrust?=null,
         val pluginEngine:TtsVoicePackEngine?=null,
-        val pluginSpeakers:List<TtsVoicePackSpeaker> = emptyList()
+        val pluginSpeakers:List<TtsVoicePackSpeaker> = emptyList(),
+        val fileIdentity: FileTtsCacheIdentity? = null,
+        val fileEpoch: Long? = null
     )
 
     // Called before any Room transaction. Plugin code may hold its own runtime lock.
@@ -91,6 +95,12 @@ internal object SpeechSelection {
             SpeechRoute.ENGINE_HTTP -> RouteSnapshot(catalog,metadata,
                 http=route.engineValue.toLongOrNull()?.let{appDb.httpTTSDao.get(it)})
             SpeechRoute.ENGINE_PLUGIN -> {
+                if (TtsPluginManager.isFileEngineCode(route.engineValue)) {
+                    val entry = FileTtsHostAdapter.entry(route.engineValue)?.takeIf { it.ready }
+                        ?: error("对应文件插件不可用")
+                    require(FileTtsHostAdapter.containsSpeaker(route.engineValue, route.toneID)) { "文件插件音色不可用" }
+                    return RouteSnapshot(catalog, metadata, fileIdentity = entry.record.cacheIdentity, fileEpoch = entry.epoch)
+                }
                 val loaded=TtsPluginManager.resolveLoadedEngine(route.engineValue)
                     ?:error("对应插件未安装或未启用")
                 val row=appDb.ttsPluginDao.getEngine(route.engineValue)
@@ -116,7 +126,11 @@ internal object SpeechSelection {
         return when(route.engineType) {
             SpeechRoute.ENGINE_HTTP -> snapshot.http!=null &&
                 appDb.httpTTSDao.get(snapshot.http.id)==snapshot.http
-            SpeechRoute.ENGINE_PLUGIN -> snapshot.pluginOwner!=null &&
+            SpeechRoute.ENGINE_PLUGIN -> if (TtsPluginManager.isFileEngineCode(route.engineValue)) {
+                snapshot.fileIdentity != null && snapshot.fileEpoch != null &&
+                    TtsPluginManager.isFileCacheIdentityCurrent(route.engineValue, snapshot.fileIdentity, snapshot.fileEpoch) &&
+                    FileTtsHostAdapter.containsSpeaker(route.engineValue, route.toneID)
+            } else snapshot.pluginOwner!=null &&
                 appDb.ttsPluginDao.getTrust(snapshot.pluginOwner)==snapshot.pluginTrust &&
                 pluginRowsUnchangedAtCommit(appDb,route.engineValue,snapshot.pluginEngine,snapshot.pluginSpeakers)
             else -> true
@@ -139,6 +153,10 @@ internal object SpeechSelection {
             if(!source.loginUrl.isNullOrBlank() && source.getLoginInfo().isNullOrBlank())
                 return SpeechSelectionResult(false,message="请先登录该音源，再选择音色",loginSourceId=source.id)
         }
+        if(route.engineType==SpeechRoute.ENGINE_PLUGIN && TtsPluginManager.isFileEngineCode(route.engineValue)) {
+            return if (FileTtsHostAdapter.containsSpeaker(route.engineValue, route.toneID)) null
+                else SpeechSelectionResult(false,message="文件插件音色不在当前目录中")
+        }
         if(route.engineType==SpeechRoute.ENGINE_PLUGIN && route.toneID.isNotBlank()) {
             val provider=TtsPluginManager.findProvider(route.engineValue)
                 ?:return SpeechSelectionResult(false,message="对应插件已不可用")
@@ -156,7 +174,7 @@ internal object SpeechSelection {
     internal fun requiresPluginReferenceCheck(previous:SpeechRoute?, next:SpeechRoute):Boolean =
         next.engineType==SpeechRoute.ENGINE_PLUGIN &&
             (previous?.engineType!=SpeechRoute.ENGINE_PLUGIN ||
-                !previous.engineValue.equals(next.engineValue,ignoreCase=true) ||
+                !previous.engineValue.equals(next.engineValue,ignoreCase=!TtsPluginManager.isFileEngineCode(next.engineValue)) ||
                 previous.toneID!=next.toneID || (next.toneID.isBlank() && previous.speakerName!=next.speakerName))
 
     internal fun preparePluginReferenceWrite(next:SpeechRoute,previous:SpeechRoute?=null):()->Unit {

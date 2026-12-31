@@ -3,6 +3,7 @@ package io.legado.app.help.readaloud.speech
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.help.readaloud.plugin.TtsPluginManager
+import io.legado.app.help.readaloud.plugin.FileTtsHostAdapter
 
 enum class RouteAvailabilityStatus {
     AVAILABLE,
@@ -44,6 +45,14 @@ object SpeechRouteAvailability {
     ): RouteAvailability {
         if (route == null || !route.isConfigured) {
             return RouteAvailability(RouteAvailabilityStatus.AVAILABLE)
+        }
+        if (TtsPluginManager.isFileEngineCode(route.engineValue) &&
+            route.engineType != SpeechRoute.ENGINE_PLUGIN) {
+            return RouteAvailability(
+                status = RouteAvailabilityStatus.PLUGIN_UNAVAILABLE,
+                badgeLabel = "文件插件不可用",
+                detail = "文件插件音色需要明确的插件路由"
+            )
         }
         return when (route.engineType) {
             SpeechRoute.ENGINE_HTTP -> {
@@ -97,6 +106,11 @@ object SpeechRouteAvailability {
                         badgeLabel = "已停用",
                         detail = "已在插件管理中停用"
                     )
+                    TtsPluginManager.isFileEngineCode(code) && resourceFailure != null -> RouteAvailability(
+                        status = RouteAvailabilityStatus.PLUGIN_UNAVAILABLE,
+                        badgeLabel = "文件插件不可用",
+                        detail = resourceFailure.orEmpty()
+                    )
                     TtsPluginManager.findProvider(code, includeDisabled = false) == null -> RouteAvailability(
                         status = RouteAvailabilityStatus.PLUGIN_UNAVAILABLE,
                         badgeLabel = "未启用",
@@ -112,6 +126,11 @@ object SpeechRouteAvailability {
                         status = RouteAvailabilityStatus.PLUGIN_UNAVAILABLE,
                         badgeLabel = "缺少配置",
                         detail = "引擎缺少必填配置"
+                    )
+                    TtsPluginManager.isFileEngineCode(code) && !FileTtsHostAdapter.containsSpeaker(code, route.toneID) -> RouteAvailability(
+                        status = RouteAvailabilityStatus.SPEAKER_MISSING,
+                        badgeLabel = "音色不可用",
+                        detail = "请选择文件插件当前清单中的具体音色"
                     )
                     checkBlocked && safeIsBlocked(route) -> RouteAvailability(
                         status = RouteAvailabilityStatus.SPEAKER_BLOCKED,

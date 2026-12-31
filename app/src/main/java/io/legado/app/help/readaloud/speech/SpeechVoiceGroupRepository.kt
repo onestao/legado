@@ -47,6 +47,13 @@ object SpeechVoiceGroupRepository {
                             TtsEngineMetadataStore.pluginSpeakerPlaybackSuppression(item.engineValue, item.toneID) != null) {
                             return@itemLoop null
                         }
+                        if (io.legado.app.help.readaloud.plugin.TtsPluginManager.isFileEngineCode(item.engineValue)) {
+                            val exact = pluginGroupsByCode[item.engineValue]?.takeIf { it.engineValue == item.engineValue }
+                                ?: return@itemLoop null
+                            val option = exact.options.singleOrNull { it.toneID == item.toneID && it.explicitSpeaker }
+                                ?: return@itemLoop null
+                            return@itemLoop item.copy(engineName = exact.title, speakerName = option.speakerName)
+                        }
                         val resolvedCanonical = io.legado.app.help.readaloud.plugin.TtsPluginManager
                             .resolveLoadedEngine(item.engineValue)?.canonicalEngineCode
                         val pluginGroup = pluginGroupsByCode[item.engineValue.lowercase()]
@@ -175,6 +182,9 @@ object SpeechVoiceGroupRepository {
                 // Stored plugin items are never erased by this validity result.
                 if (TtsEngineMetadataStore.pluginSpeakerPlaybackSuppression(item.engineValue, item.toneID) != null) {
                     return false
+                }
+                if (io.legado.app.help.readaloud.plugin.TtsPluginManager.isFileEngineCode(item.engineValue)) {
+                    return SpeechRouteAvailability.evaluate(item.toSpeechRoute(), checkBlocked = false).playable
                 }
                 val pluginGroup = SpeechVoiceCatalogRepository.pluginGroups(includeDisabled = true)
                     .firstOrNull { it.engineValue.equals(item.engineValue, ignoreCase = true) }

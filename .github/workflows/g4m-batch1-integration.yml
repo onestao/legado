@@ -1,0 +1,134 @@
+name: G4-M Host and Playback Integration Gate (NOT RELEASE)
+on:
+  push:
+    branches: [gate/g4m-offline-integration-20261231]
+permissions:
+  contents: read
+concurrency:
+  group: g4m-offline-integration
+  cancel-in-progress: false
+jobs:
+  compile-and-unit:
+    if: github.repository == 'onestao/legado' && github.ref_name == 'gate/g4m-offline-integration-20261231'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify immutable candidate scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = 674e226f1f689ac0302168968d36917a8178671f
+
+          mkdir -p m3d-integration-results
+          git rev-parse HEAD HEAD^{tree} > m3d-integration-results/identity.txt
+          git diff --name-status 674e226f1f689ac0302168968d36917a8178671f HEAD > m3d-integration-results/scope.txt
+          git diff --check 674e226f1f689ac0302168968d36917a8178671f HEAD
+          # Before publishing candidate, root replaces this marker with exact reviewed
+          # path + blob identities. Fail closed until the scope is fully sealed.
+          test -f .github/scripts/g4m-batch1-expected.json
+          python3 - <<'PY'
+          import json, subprocess, pathlib
+          path = pathlib.Path('.github/scripts/g4m-batch1-expected.json')
+          expected = json.loads(path.read_text())
+          actual = subprocess.check_output(['git','diff','--name-only','674e226f1f689ac0302168968d36917a8178671f','HEAD'],text=True).splitlines()
+          assert set(actual) == set(expected) | {str(path)}
+          for f, sha in expected.items():
+              got = subprocess.check_output(['git','rev-parse','HEAD:'+f],text=True).strip()
+              assert got == sha, f
+          PY
+      - uses: actions/setup-java@v4
+        id: native_qa_java
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Install exact build SDK; do not download emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
+          SM=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
+          test -x "$SM"
+          if [ ! -f "$SDK_ROOT/platforms/android-37.0/android.jar" ] || [ ! -x "$SDK_ROOT/build-tools/37.0.0/aapt" ]; then
+            "$SM" --sdk_root="$SDK_ROOT" "platforms;android-37.0" "build-tools;37.0.0"
+          fi
+          bash ./gradlew --version > m3d-integration-results/gradle-version.txt
+          grep -Fxq "Gradle 9.3.1" m3d-integration-results/gradle-version.txt
+      - name: Resolve complete actual application graph
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ./gradlew :app:dependencies --configuration appDebugRuntimeClasspath --console=plain > m3d-integration-results/runtime-graph.txt
+          ! grep -q 'FAILED' m3d-integration-results/runtime-graph.txt
+      - name: Compile G4-M host and playback with exact focused tests
+        shell: bash
+        env:
+          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: |
+          set -euo pipefail
+          # Candidate pure compile and existing plugin API tests, no release/signing keys.
+          # Include actual migrated-path unit tests in the same Gradle invocation.
+          # Additional theme tests are added after peer source review.
+          IDENTITY=(-Pabi=x86_64 -PRELEASE_STORE_FILE=ci-debug.keystore -PRELEASE_STORE_PASSWORD=legado-ci-debug -PRELEASE_KEY_ALIAS=legado-ci-debug -PRELEASE_KEY_PASSWORD=legado-ci-debug)
+          NATIVE=(-PnativeQaResources=true "-Porg.gradle.java.installations.paths=$NATIVE_QA_JAVA_HOME")
+          COMMON=(--continue --console=plain --no-daemon --max-workers=2 --build-cache --stacktrace '-Dorg.gradle.jvmargs=-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8')
+          FILTERS=(--tests "*FileTtsHostRegistryTest" --tests "*FileTtsRouteIdentityTest" --tests "*AtomicSpeakCacheFenceTest" --tests "*FileTtsManagementControllerTest" --tests "*ReadAloudOfflinePolicyTest" --tests "*ReadAloudOfflineVoiceEvidenceTest")
+          set +e
+          bash ./gradlew :app:checkAppDebugAarMetadata :app:checkAppDebugDuplicateClasses :app:processAppDebugMainManifest :app:compileAppDebugKotlin :app:compileAppDebugJavaWithJavac :app:compileAppDebugAndroidTestKotlin :app:compileAppDebugAndroidTestJavaWithJavac :app:assembleAppDebug :app:assembleAppDebugAndroidTest :app:testAppDebugUnitTest "${FILTERS[@]}" "${IDENTITY[@]}" "${NATIVE[@]}" "${COMMON[@]}" 2>&1 | tee m3d-integration-results/compile.log
+          status=${PIPESTATUS[0]}
+          set -e
+          if (( status != 0 )) && grep -q 'Received status code 429 from server' m3d-integration-results/compile.log && grep -q 'nativeruntime-dist-compat-1.0.16.jar' m3d-integration-results/compile.log && test "$(grep -c '^> Task .* FAILED$' m3d-integration-results/compile.log)" = 1 && grep -qx '> Task :app:testAppDebugUnitTest FAILED' m3d-integration-results/compile.log; then
+            sleep 20
+            # Retry only exact unit task once in same runner, not application compile.
+            bash ./gradlew :app:testAppDebugUnitTest "${FILTERS[@]}" "${IDENTITY[@]}" "${NATIVE[@]}" "${COMMON[@]}" 2>&1 | tee m3d-integration-results/unit-retry.log
+          elif (( status != 0 )); then
+            exit "$status"
+          fi
+          printf '%s\n' 'G4M_BATCH1_COMPILED_FOCUSED_TESTS_NOT_OFF03_DEVICE_OR_RELEASE' > m3d-integration-results/compile-status.txt
+      - name: Retain signed test pair and exact identity
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p m3d-integration-apks
+          mapfile -t app_apks < <(find app/build/outputs/apk/app/debug -maxdepth 1 -name '*.apk' -type f 2>/dev/null || true)
+          mapfile -t test_apks < <(find app/build/outputs/apk/androidTest/app/debug -maxdepth 1 -name '*.apk' -type f 2>/dev/null || true)
+          if (( ${#app_apks[@]} == 0 && ${#test_apks[@]} == 0 )); then exit 0; fi
+          test "${#app_apks[@]}" = 1 && test "${#test_apks[@]}" = 1
+          SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
+          "$SDK_ROOT/build-tools/37.0.0/apksigner" verify --print-certs "${app_apks[0]}" > m3d-integration-results/app-signature.txt
+          "$SDK_ROOT/build-tools/37.0.0/apksigner" verify --print-certs "${test_apks[0]}" > m3d-integration-results/test-signature.txt
+          test "$(grep -F 'certificate SHA-256 digest:' m3d-integration-results/app-signature.txt)" = "$(grep -F 'certificate SHA-256 digest:' m3d-integration-results/test-signature.txt)"
+          "$SDK_ROOT/build-tools/37.0.0/aapt" dump badging "${app_apks[0]}" > m3d-integration-results/app-badging.txt
+          grep -q "package: name='io.legado.app.tts.test'" m3d-integration-results/app-badging.txt
+          cp "${app_apks[0]}" m3d-integration-apks/app-debug.apk
+          cp "${test_apks[0]}" m3d-integration-apks/app-debug-androidTest.apk
+          (cd m3d-integration-apks && sha256sum *.apk > SHA256SUMS)
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: g4m-batch1-debug-pair-NOT-RELEASE
+          path: m3d-integration-apks/
+          if-no-files-found: ignore
+          retention-days: 7
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: g4m-batch1-results
+          path: |
+            m3d-integration-results/
+            modules/tts-plugin-api/build/test-results/
+            app/build/test-results/
+          if-no-files-found: error
+          retention-days: 7

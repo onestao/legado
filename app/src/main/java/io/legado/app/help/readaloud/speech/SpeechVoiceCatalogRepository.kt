@@ -7,6 +7,8 @@ import io.legado.app.data.entities.HttpTTS
 import io.legado.app.data.entities.TtsVoicePackEngine
 import io.legado.app.data.entities.TtsVoicePackSpeaker
 import io.legado.app.help.readaloud.plugin.TtsPluginManager
+import io.legado.app.help.readaloud.plugin.FileTtsHostAdapter
+import io.legado.app.help.readaloud.plugin.FileTtsHostIdentity
 import io.legado.app.help.readaloud.plugin.TtsVoicePackRepository
 import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.utils.GSON
@@ -107,28 +109,32 @@ object SpeechVoiceCatalogRepository {
         disabledCheck: (String) -> Boolean = TtsPluginManager::isEngineManuallyDisabled,
         includeSuppressedSpeakers: Boolean = false
     ): List<SpeechVoiceEngineGroup> {
+        // Never let APK Room rows or alias-supporting providers shadow the reserved namespace.
+        val apkProviders = providers.filterNot { FileTtsHostIdentity.reserved(it.descriptor.engineCode) }
+        val apkEngines = engines.filterNot { FileTtsHostIdentity.reserved(it.engineCode) }
+        val apkSpeakers = speakers.filterNot { FileTtsHostIdentity.reserved(it.engineCode) }
         val providerByCode = LinkedHashMap<String, TtsEngineProvider>()
-        providers.forEach { provider ->
+        apkProviders.forEach { provider ->
             val code = provider.descriptor.engineCode.trim()
             if (code.isNotEmpty()) providerByCode[code.lowercase()] = provider
         }
-        val speakersByEngine = speakers.groupBy { it.engineCode.lowercase() }
+        val speakersByEngine = apkSpeakers.groupBy { it.engineCode.lowercase() }
         val engineByCode = LinkedHashMap<String, TtsVoicePackEngine>()
-        engines.forEach { engineByCode[it.engineCode.lowercase()] = it }
+        apkEngines.forEach { engineByCode[it.engineCode.lowercase()] = it }
 
         val allCodes = LinkedHashMap<String, String>()
-        engines.forEach { allCodes[it.engineCode.lowercase()] = it.engineCode }
-        providers.forEach { provider ->
+        apkEngines.forEach { allCodes[it.engineCode.lowercase()] = it.engineCode }
+        apkProviders.forEach { provider ->
             val code = provider.descriptor.engineCode.trim()
             if (code.isNotEmpty() && code.lowercase() !in allCodes) {
                 allCodes[code.lowercase()] = code
             }
         }
 
-        return allCodes.mapNotNull { (lowerCode, engineCode) ->
+        val apkGroups = allCodes.mapNotNull { (lowerCode, engineCode) ->
             val engine = engineByCode[lowerCode]
             val provider = providerByCode[lowerCode]
-                ?: providers.firstOrNull { it.supportsEngine(engineCode) }
+                ?: apkProviders.firstOrNull { it.supportsEngine(engineCode) }
             val canonicalCode = provider?.descriptor?.engineCode?.trim()?.ifBlank { engineCode } ?: engineCode
             val manuallyDisabled = disabledCheck(canonicalCode) || disabledCheck(engineCode)
             if (manuallyDisabled && !includeDisabled) {
@@ -275,6 +281,41 @@ object SpeechVoiceCatalogRepository {
                 hasPerSpeakerStyles = hasPerSpeakerStyles
             )
         }
+        return apkGroups + filePluginGroups(providers, includeDisabled, includeSuppressedSpeakers)
+    }
+
+    private fun filePluginGroups(
+        providers: List<TtsEngineProvider>,
+        includeDisabled: Boolean,
+        includeSuppressedSpeakers: Boolean
+    ): List<SpeechVoiceEngineGroup> = FileTtsHostAdapter.catalogEntries().mapNotNull { entry ->
+        val provider = entry.provider ?: return@mapNotNull null
+        if (providers.none { it === provider } || (!includeDisabled && !entry.ready)) return@mapNotNull null
+        val code = entry.record.engineId.canonicalEngineCode
+        val suppressed = if (includeSuppressedSpeakers) emptyMap()
+            else TtsEngineMetadataStore.pluginSpeakerStatuses(code)
+        val title = provider.descriptor.displayName.ifBlank { code }
+        val options = entry.speakers.filter { FileTtsHostIdentity.exactSpeaker(code, it.code) && it.code !in suppressed }
+            .map { sp ->
+                SpeechVoiceOption(
+                    key = "plugin:$code:${sp.code}", engineType = SpeechRoute.ENGINE_PLUGIN,
+                    engineValue = code, engineName = title, speakerName = sp.name.ifBlank { sp.code },
+                    toneID = sp.code, groupId = "online", groupName = sp.groupName.ifBlank { "在线" },
+                    explicitSpeaker = true, description = sp.description, avatarPath = sp.avatarPath,
+                    tags = sp.tags, gender = sp.gender, styles = sp.styles.map { SpeechEmotion(it.name, it.code) },
+                    speed = sp.defaultSpeed, pitch = sp.defaultPitch, volume = sp.defaultVolume,
+                    sampleRate = sp.sampleRate, locale = sp.locale
+                )
+            }
+        val emotions = options.flatMap { it.styles }.distinctBy { it.emotionTag }
+        val signatures = options.map { it.styles.map { style -> style.emotionTag }.toSet() }.distinct()
+        SpeechVoiceEngineGroup(
+            key = "plugin:$code", title = title,
+            subtitle = listOf("文件插件在线", "${options.size} 个发言人", entry.warning.orEmpty()).filter { it.isNotBlank() }.joinToString(" · "),
+            engineType = SpeechRoute.ENGINE_PLUGIN, engineValue = code,
+            options = options, emotions = emotions, warning = entry.warning.orEmpty(),
+            hasPerSpeakerStyles = signatures.size > 1
+        )
     }
 
     fun httpGroups(

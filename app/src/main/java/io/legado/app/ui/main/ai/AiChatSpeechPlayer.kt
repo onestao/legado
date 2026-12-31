@@ -11,6 +11,9 @@ import io.legado.app.data.entities.HttpTTS
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.readaloud.plugin.TtsPluginManager
 import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.readaloud.speech.AtomicSpeakCache
+import io.legado.app.help.readaloud.speech.FilePluginPlaybackFence
+import io.legado.app.help.readaloud.speech.StaleFilePluginSynthesisException
 import io.legado.app.help.readaloud.speech.SpeechPlaybackAttemptBudget
 import io.legado.app.help.readaloud.speech.SpeechRouteAttemptOutcome
 import io.legado.app.help.readaloud.speech.boundedSpeechRoutePlayback
@@ -175,7 +178,7 @@ object AiChatSpeechPlayer : TextToSpeech.OnInitListener {
     }
 
     private sealed interface ChatPlaybackTarget {
-        data class AudioFile(val file: File) : ChatPlaybackTarget
+        data class AudioFile(val file: File, val fence: FilePluginPlaybackFence?) : ChatPlaybackTarget
         data class SystemVoice(val route: SpeechRoute) : ChatPlaybackTarget
     }
 
@@ -189,6 +192,7 @@ object AiChatSpeechPlayer : TextToSpeech.OnInitListener {
         tts?.stop()
         _playbackState.value = PlaybackState(key = playbackKey, loading = true)
         speakJob = scope.launch {
+            try {
             val target = boundedSpeechRoutePlayback<ChatPlaybackTarget>(route) { chosen, budget ->
                 if (chosen.engineType != SpeechRoute.ENGINE_HTTP && chosen.engineType != SpeechRoute.ENGINE_PLUGIN) {
                     SpeechRouteAttemptOutcome(value = ChatPlaybackTarget.SystemVoice(chosen))
@@ -197,14 +201,14 @@ object AiChatSpeechPlayer : TextToSpeech.OnInitListener {
                         synthesizeHttp(text, chosen, budget)
                     }
                     SpeechRouteAttemptOutcome(
-                        value = result.file?.let { ChatPlaybackTarget.AudioFile(it) },
+                        value = result.file?.let { ChatPlaybackTarget.AudioFile(it, result.fence) },
                         fallback = result.fallbackRoute
                     )
                 }
             }
             currentCoroutineContext().ensureActive()
             when (target) {
-                is ChatPlaybackTarget.AudioFile -> playFile(target.file, playbackKey)
+                is ChatPlaybackTarget.AudioFile -> playFile(target.file, playbackKey, target.fence)
                 // Terminal local system handoff, not another HTTP/plugin fallback job.
                 is ChatPlaybackTarget.SystemVoice -> speak(text, target.route.toJson(), playbackKey)
                 null -> {
@@ -212,40 +216,52 @@ object AiChatSpeechPlayer : TextToSpeech.OnInitListener {
                     AppLog.put("AI 聊天朗读失败：已停止自动尝试，请检查音源后重试。", toast = true)
                 }
             }
+            } catch (_: StaleFilePluginSynthesisException) {
+                // The selected generation was retired; do not fall through to another paid route.
+                currentCoroutineContext().ensureActive()
+                clearPlaybackState(playbackKey)
+            }
         }
     }
 
     private suspend fun synthesizeHttp(text: String, route: SpeechRoute,
                                       budget: SpeechPlaybackAttemptBudget): HttpSynthesisResult {
         currentCoroutineContext().ensureActive()
-        val file = File(speechCacheDir(), speechCacheName(text, route))
-        if (file.exists() && file.length() > 0L) {
-            return HttpSynthesisResult(file = file)
-        }
         if (route.engineType == SpeechRoute.ENGINE_PLUGIN) {
             if (!SpeechRouteAvailability.isPlayable(route)) {
                 return HttpSynthesisResult(fallbackRoute = fallbackRoute(route, budget))
             }
+            val fence = FilePluginPlaybackFence.capture(route)
+            val file = File(speechCacheDir(), speechCacheName(text, route, fence))
             return runCatching {
-                val ok = TtsPluginManager.synthesizeToFileSuspend(
-                    file,
-                    route,
-                    text,
-                    AI_CHAT_SPEECH_SPEED,
-                    scope = TtsPluginManager.SCOPE_AI_CHAT
-                )
-                if (ok && file.exists() && file.length() > 0L) {
-                    HttpSynthesisResult(file = file)
+                val ok = if (fence == null) {
+                    AtomicSpeakCache.write(file) { temp ->
+                        TtsPluginManager.synthesizeToFileSuspend(
+                            temp, route, text, AI_CHAT_SPEECH_SPEED, scope = TtsPluginManager.SCOPE_AI_CHAT
+                        )
+                    }
                 } else {
-                    file.delete()
+                    AtomicSpeakCache.writeFenced(file, whileCurrent = { action -> fence.whileCurrent(action) }) { temp ->
+                        val bytes = fence.synthesizeBytes(text, AI_CHAT_SPEECH_SPEED, TtsPluginManager.SCOPE_AI_CHAT)
+                        if (bytes.isEmpty()) false else { temp.writeBytes(bytes); true }
+                    }
+                }
+                fence?.requireCurrent()
+                if (ok && file.exists() && file.length() > 0L) {
+                    HttpSynthesisResult(file = file, fence = fence)
+                } else {
                     HttpSynthesisResult(fallbackRoute = fallbackRoute(route, budget))
                 }
             }.getOrElse { throwable ->
                 if (throwable is CancellationException) throw throwable
-                file.delete()
+                // Only AtomicSpeakCache owns its temporary; never delete another completed same-key file.
                 AppLog.put("AI 聊天插件 TTS 合成失败\n${throwable.localizedMessage}", throwable)
                 HttpSynthesisResult(fallbackRoute = fallbackRoute(route, budget), error = throwable)
             }
+        }
+        val file = File(speechCacheDir(), speechCacheName(text, route))
+        if (file.exists() && file.length() > 0L) {
+            return HttpSynthesisResult(file = file)
         }
         val availability = SpeechRouteAvailability.evaluate(route)
         if (!availability.playable) {
@@ -345,20 +361,31 @@ object AiChatSpeechPlayer : TextToSpeech.OnInitListener {
         }
     }
 
-    private fun playFile(file: File, playbackKey: String) {
+    private fun playFile(file: File, playbackKey: String, fence: FilePluginPlaybackFence?) {
+        fence?.requireCurrent()
         stopHttpPlayback(cancelJob = false, clearState = false)
-        mediaPlayer = MediaPlayer().apply {
-            setOnCompletionListener { stopHttpPlayback(cancelJob = false) }
-            setOnErrorListener { _, _, _ ->
-                stopHttpPlayback(cancelJob = false)
-                true
-            }
-            setDataSource(file.absolutePath)
-            prepareAsync()
-            setOnPreparedListener {
+        val player = MediaPlayer()
+        mediaPlayer = player
+        player.setOnCompletionListener { if (mediaPlayer === it) stopHttpPlayback(cancelJob = false) }
+        player.setOnErrorListener { owner, _, _ ->
+            if (mediaPlayer === owner) stopHttpPlayback(cancelJob = false)
+            true
+        }
+        player.setOnPreparedListener {
+            if (mediaPlayer !== it || _playbackState.value.key != playbackKey) return@setOnPreparedListener
+            try {
+                if (fence != null) fence.whileCurrent { it.start(); Unit } else it.start()
                 _playbackState.value = PlaybackState(key = playbackKey, playing = true)
-                it.start()
+            } catch (_: StaleFilePluginSynthesisException) {
+                stopHttpPlayback(cancelJob = false)
             }
+        }
+        try {
+            player.setDataSource(file.absolutePath)
+            player.prepareAsync()
+        } catch (t: Throwable) {
+            if (mediaPlayer === player) stopHttpPlayback(cancelJob = false)
+            throw t
         }
     }
 
@@ -389,9 +416,9 @@ object AiChatSpeechPlayer : TextToSpeech.OnInitListener {
         return File(appCtx.cacheDir, "aiChatTts").apply { mkdirs() }
     }
 
-    private fun speechCacheName(text: String, route: SpeechRoute): String {
+    private fun speechCacheName(text: String, route: SpeechRoute, fence: FilePluginPlaybackFence? = null): String {
         val fingerprint = if (route.engineType == SpeechRoute.ENGINE_PLUGIN) {
-            TtsPluginManager.cacheFingerprint(route.engineValue, route.toneID)
+            fence?.cacheKeyPrefix ?: TtsPluginManager.cacheFingerprint(route.engineValue, route.toneID)
         } else {
             ""
         }
@@ -421,6 +448,7 @@ object AiChatSpeechPlayer : TextToSpeech.OnInitListener {
     private data class HttpSynthesisResult(
         val file: File? = null,
         val fallbackRoute: SpeechRoute? = null,
-        val error: Throwable? = null
+        val error: Throwable? = null,
+        val fence: FilePluginPlaybackFence? = null
     )
 }

@@ -144,6 +144,7 @@ object SpeechRouteSanitizer {
             .filter { item ->
                 groupsById[item.groupId]?.let(SpeechVoiceGroupRepository::isInvalidGroup) != true &&
                     item.engineType != SpeechRoute.ENGINE_PLUGIN &&
+                    !io.legado.app.help.readaloud.plugin.TtsPluginManager.isFileEngineCode(item.engineValue) &&
                     !SpeechVoiceGroupRepository.isValidItem(item, httpTtsList)
             }
         SpeechVoiceGroupRepository.markInvalidItems(invalidSpeakerItems, reason = "发言人已失效")
@@ -173,6 +174,9 @@ object SpeechRouteSanitizer {
         route: SpeechRoute,
         groups: () -> List<SpeechVoiceEngineGroup>
     ): Boolean {
+        // File-plugin imports/updates/removals may temporarily hide an exact speaker.
+        // Stored routes remain untouched; strict playback and explicit selection use availability.
+        if (io.legado.app.help.readaloud.plugin.TtsPluginManager.isFileEngineCode(route.engineValue)) return true
         // A suppressed voice can disappear from a dynamic catalog refresh. Keep
         // the stored binding as intentionally unavailable, never rewrite it.
         if (route.toneID.isNotBlank() &&

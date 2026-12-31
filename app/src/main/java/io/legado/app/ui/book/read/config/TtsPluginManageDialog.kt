@@ -192,6 +192,8 @@ import java.util.Locale
  * SpeakEngineDialog) can open TTS Plugin Management with built-in multi-zip import support.
  */
 class TtsPluginManageDialogFragment : BaseDialogFragment(0) {
+    private var fileManagementBinding: FileTtsManagementPortBinding? = null
+
 
     private var importBusy by mutableStateOf(false)
     private var importStatusMessage by mutableStateOf("")
@@ -329,6 +331,9 @@ class TtsPluginManageDialogFragment : BaseDialogFragment(0) {
         container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View {
+        fileManagementBinding?.revoke()
+        val binding = FileTtsManagementPortBinding()
+        fileManagementBinding = binding
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
@@ -354,12 +359,21 @@ class TtsPluginManageDialogFragment : BaseDialogFragment(0) {
                         },
                         onLaunchCustomConfig = launchCustomConfig,
                         externalBusy = importBusy,
-                        externalStatus = importStatusMessage
+                        externalStatus = importStatusMessage,
+                        fileManagementPort = binding
                     )
                     }
                 }
             }
         }
+    }
+
+    override fun onDestroyView() {
+        // Invalidate view admission before composition disposal; an activity
+        // result while the picker is open does not itself revoke the view.
+        fileManagementBinding?.revoke()
+        fileManagementBinding = null
+        super.onDestroyView()
     }
 }
 
@@ -370,7 +384,8 @@ internal fun TtsPluginManageDialog(
     onImportVoicePack: () -> Unit,
     onLaunchCustomConfig: (String, String) -> Unit = { _, _ -> },
     externalBusy: Boolean = false,
-    externalStatus: String = ""
+    externalStatus: String = "",
+    fileManagementPort: FileTtsManagementPort? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -389,8 +404,12 @@ internal fun TtsPluginManageDialog(
             .flowOn(Dispatchers.IO)
     }.collectAsState(initial = emptyList())
 
-    val pagerState = rememberPagerState(pageCount = { 2 })
+    val pagerState = rememberPagerState(pageCount = { if (fileManagementPort == null) 2 else 3 })
     val selectedTab = pagerState.currentPage
+    val fileController = remember(fileManagementPort, selectedTab) {
+        if (selectedTab == 2) fileManagementPort?.let { FileTtsManagementController(it, scope) } else null
+    }
+    DisposableEffect(fileController) { onDispose { fileController?.close() } }
     var pluginDetail by remember { mutableStateOf<String?>(null) }
     var packDetail by remember { mutableStateOf<String?>(null) }
     val pluginListState = rememberLazyListState()
@@ -453,7 +472,7 @@ internal fun TtsPluginManageDialog(
             PluginManagerBackAction.STAY -> Unit
             PluginManagerBackAction.CLOSE_PLUGIN_DETAIL -> pluginDetail = null
             PluginManagerBackAction.CLOSE_PACK_DETAIL -> packDetail = null
-            PluginManagerBackAction.CLOSE_MANAGER -> onDismiss()
+            PluginManagerBackAction.CLOSE_MANAGER -> { fileController?.close(); onDismiss() }
         }
     }
     PluginBackHandler(enabled = parentVisible) { navigateBack() }
@@ -492,7 +511,7 @@ internal fun TtsPluginManageDialog(
                                         }
                                     })
                                 }, palette = rememberAppManagementPalette(), enabled = !effectiveBusy)
-                            } else {
+                            } else if (selectedTab == 1) {
                                 AppChromeIconAction(R.drawable.ic_import, "导入语音包 (.zip)", colors.text,
                                     onClick = onImportVoicePack, enabled = !effectiveBusy)
                             }
@@ -500,13 +519,17 @@ internal fun TtsPluginManageDialog(
                     }
                     if (!detail) {
                         AudioManagementTabs(
-                            labels = listOf("已安装插件 (${plugins.size})", "语音包与实例 (${packEngines.size})"),
+                            labels = listOf("已安装插件 (${plugins.size})", "语音包与实例 (${packEngines.size})") +
+                                if (fileManagementPort == null) emptyList() else listOf("文件插件"),
                             selected = selectedTab,
                             palette = colors.toAudioPalette(),
                             onSelect = { page ->
-                                if (!effectiveBusy) scope.launch {
-                                    if (AppConfig.isEInkMode) pagerState.scrollToPage(page)
+                                if (!effectiveBusy && selectedTab != page) {
+                                    fileController?.close()
+                                    scope.launch {
+                                    if (AppConfig.isEInkMode || selectedTab == 2 || page == 2) pagerState.scrollToPage(page)
                                     else pagerState.animateScrollToPage(page)
+                                    }
                                 }
                             }
                         )
@@ -674,8 +697,11 @@ internal fun TtsPluginManageDialog(
                         HorizontalPager(
                             state = pagerState,
                             modifier = Modifier.weight(1f).fillMaxWidth(),
-                            userScrollEnabled = AudioManagementPresentationPolicy.canSwipe(busy = effectiveBusy)
-                        ) { page -> listContent(page, Modifier.fillMaxSize()) }
+                            userScrollEnabled = fileController == null && AudioManagementPresentationPolicy.canSwipe(busy = effectiveBusy)
+                        ) { page ->
+                            if (page == 2) fileController?.let { FileTtsManagementPage(it, colors, Modifier.fillMaxSize()) }
+                            else listContent(page, Modifier.fillMaxSize())
+                        }
                     }
                 }
         }

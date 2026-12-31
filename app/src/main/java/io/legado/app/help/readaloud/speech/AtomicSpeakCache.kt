@@ -33,6 +33,35 @@ internal object AtomicSpeakCache {
     suspend fun write(target: File, producer: suspend (File) -> Boolean): Boolean =
         writeInternal(target, null, null, producer)
 
+    /**
+     * For versioned imports only: the caller serializes each short [whileCurrent] callback
+     * with gateway publications. Production and audio decoding stay outside that lock.
+     * A stale hit is rejected too; only the private temporary is ever removed.
+     */
+    suspend fun writeFenced(
+        target: File,
+        whileCurrent: (() -> Boolean) -> Boolean,
+        producer: suspend (File) -> Boolean
+    ): Boolean {
+        val context = currentCoroutineContext()
+        fun complete(): Boolean = target.isFile && target.length() > 0L
+        context.ensureActive()
+        if (whileCurrent { context.ensureActive(); complete() }) return true
+        val parent = requireNotNull(target.parentFile)
+        check(parent.mkdirs() || parent.isDirectory)
+        val temp = File.createTempFile(".speak-", ".part", parent)
+        return try {
+            if (!producer(temp) || !temp.isFile || temp.length() <= 0L) return false
+            context.ensureActive()
+            whileCurrent {
+                context.ensureActive()
+                complete() || temp.renameTo(target) || complete()
+            }
+        } finally {
+            temp.delete()
+        }
+    }
+
     private suspend fun writeInternal(
         target: File,
         beforePromote: (suspend () -> Unit)?,

@@ -54,6 +54,11 @@ object SpeechSpeedManager {
             }
             SpeechRoute.ENGINE_PLUGIN -> {
                 val rawCode = route.engineValue.trim()
+                if (TtsPluginManager.isFileEngineCode(route.engineValue)) {
+                    val exact = io.legado.app.help.readaloud.plugin.FileTtsHostIdentity.imported(route.engineValue)
+                    return if (exact == null) "plugin:file-invalid"
+                    else "plugin:${exact.plugin.canonicalKey}:${exact.canonicalEngineCode}"
+                }
                 if (rawCode.isEmpty()) return SYSTEM_DEFAULT_KEY
                 val resolved = runCatching { pluginIdentityResolver(rawCode) }.getOrNull()
                 val owner = resolved?.first?.trim()?.ifBlank { "unknown" } ?: "unknown"
@@ -68,6 +73,10 @@ object SpeechSpeedManager {
     }
 
     fun voiceKeyFor(route: SpeechRoute?, engineKey: String): String? {
+        if (route != null && TtsPluginManager.isFileEngineCode(route.engineValue)) {
+            if (!io.legado.app.help.readaloud.plugin.FileTtsHostIdentity.exactSpeaker(route.engineValue, route.toneID)) return null
+            return "$engineKey#tone:${route.toneID}"
+        }
         val tone = route?.toneID?.trim().orEmpty()
         return if (tone.isNotEmpty()) "$engineKey#tone:$tone" else null
     }

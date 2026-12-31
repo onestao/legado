@@ -21,6 +21,8 @@ import io.legado.app.help.readaloud.speech.HttpTtsSingleRequestExecutor
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.help.readaloud.speech.SpeechSpeedManager
 import io.legado.app.help.readaloud.speech.CueRatePlan
+import io.legado.app.help.readaloud.speech.FilePluginPlaybackFence
+import io.legado.app.help.readaloud.speech.StaleFilePluginSynthesisException
 import io.legado.app.help.readaloud.speech.CueRatePlanner
 import io.legado.app.help.readaloud.speech.TtsEngineMetadataStore
 import io.legado.app.service.BaseReadAloudService
@@ -135,6 +137,14 @@ internal object VoiceSamplePlayer {
             file: File,
             playbackSpeed: Float,
             onPlaying: () -> Unit
+        ) = playWithFence(context, file, playbackSpeed, null, onPlaying)
+
+        suspend fun playWithFence(
+            context: Context,
+            file: File,
+            playbackSpeed: Float,
+            fileFence: FilePluginPlaybackFence?,
+            onPlaying: () -> Unit
         ) {
             withContext(Dispatchers.Main.immediate) {
                 val player = ExoPlayer.Builder(context.applicationContext).build()
@@ -151,7 +161,13 @@ internal object VoiceSamplePlayer {
                                 }
 
                                 override fun onPlaybackStateChanged(playbackState: Int) {
-                                    if (playbackState == Player.STATE_ENDED && done.isActive) {
+                                    if (done.isActive && fileFence != null && playbackState == Player.STATE_READY && !player.playWhenReady) {
+                                        try {
+                                            fileFence.whileCurrent { player.play(); Unit }
+                                        } catch (stale: StaleFilePluginSynthesisException) {
+                                            done.resumeWithException(stale)
+                                        }
+                                    } else if (playbackState == Player.STATE_ENDED && done.isActive) {
                                         done.resume(Unit)
                                     }
                                 }
@@ -176,7 +192,8 @@ internal object VoiceSamplePlayer {
                                 ),
                                 1.0f
                             )
-                            player.playWhenReady = true
+                            // Imported audio does not start until preparation and a fresh epoch admission.
+                            player.playWhenReady = fileFence == null
                             player.prepare()
                         }
                     }
@@ -311,6 +328,7 @@ internal object VoiceSamplePlayer {
         var ownedFile: File? = null
         var httpSource: HttpTTS? = null
         var recordedAvailable = false
+        var fileFence: FilePluginPlaybackFence? = null
 
         try {
             previousJob?.cancel()
@@ -322,6 +340,7 @@ internal object VoiceSamplePlayer {
             if (isCurrentGeneration()) onPhase(PreviewPhase.SYNTHESIZING)
             withTimeout(SYNTH_TIMEOUT_MS) {
                 if (route.engineType == SpeechRoute.ENGINE_PLUGIN) {
+                    fileFence = FilePluginPlaybackFence.capture(route)
                     plan = CueRatePlanner.resolve(route, null, speakSpeed, false, speedOverride, percent)
                     val signal = TtsCancellationSignal()
                     val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
@@ -329,7 +348,16 @@ internal object VoiceSamplePlayer {
                     }
                     try {
                         val bytes = withContext(Dispatchers.IO) {
-                            TtsPluginManager.synthesizeToBytes(
+                            fileFence?.synthesize(
+                                text = SAMPLE,
+                                speechRate = plan.speechRate,
+                                resolvedSpeed = plan.pluginRate,
+                                signal = signal,
+                                scope = TtsPluginManager.SCOPE_SAMPLE,
+                                speedOverride = speedOverride,
+                                pitchOverride = pitchOverride,
+                                volumeOverride = volumeOverride
+                            ) ?: TtsPluginManager.synthesizeToBytes(
                                 route = route,
                                 text = SAMPLE,
                                 speechRate = plan.speechRate,
@@ -399,11 +427,8 @@ internal object VoiceSamplePlayer {
             if (!isCurrentGeneration()) {
                 throw CancellationException("试听已切换")
             }
-            playbackBackend.playAudioFile(
-                context = context,
-                file = file,
-                playbackSpeed = plan.residual,
-                onPlaying = {
+            fileFence?.requireCurrent()
+            val onPlaying: () -> Unit = {
                     if (isCurrentGeneration()) {
                         onPhase(PreviewPhase.PLAYING)
                         httpSource?.let { src ->
@@ -419,7 +444,12 @@ internal object VoiceSamplePlayer {
                         }
                     }
                 }
-            )
+            val backend = playbackBackend
+            if (fileFence != null && backend === defaultPlaybackBackend) {
+                defaultPlaybackBackend.playWithFence(context, file, plan.residual, fileFence, onPlaying)
+            } else {
+                backend.playAudioFile(context, file, plan.residual, onPlaying)
+            }
             // If a backend completed synchronously without firing onPlaying, record only after real completion.
             if (isCurrentGeneration() && !recordedAvailable) {
                 httpSource?.let { src ->

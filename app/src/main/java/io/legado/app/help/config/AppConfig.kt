@@ -17,6 +17,7 @@ import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.getPrefInt
 import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.help.readaloud.speech.GlobalSpeechRateScale
+import io.legado.app.help.readaloud.speech.ReadAloudOfflinePolicy
 import io.legado.app.utils.getPrefLong
 import io.legado.app.utils.getPrefString
 import io.legado.app.utils.getPrefStringSet
@@ -1408,6 +1409,19 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
     var aiReadAloudNextPreanalysis: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.aiReadAloudNextPreanalysis, true)
         set(value) = appCtx.putPrefBoolean(PreferKey.aiReadAloudNextPreanalysis, value)
+
+    /** Only the listening policy changes; existing engine and role routes stay untouched. */
+    internal var readAloudOfflineMode: ReadAloudOfflinePolicy.Mode
+        get() {
+            // Read only this key. Unlike getPrefString's legacy type repair,
+            // an unknown/malformed value must fall back without a write/event.
+            val stored = runCatching {
+                appCtx.defaultSharedPreferences.getString(PreferKey.readAloudOfflineMode, null)
+            }.getOrNull()
+            return ReadAloudOfflinePolicy.Mode.entries.firstOrNull { it.name == stored }
+                ?: ReadAloudOfflinePolicy.Mode.NORMAL
+        }
+        set(value) = appCtx.putPrefString(PreferKey.readAloudOfflineMode, value.name)
 
     var aiReadAloudRoleEnabled: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.aiReadAloudRoleEnabled, false) &&

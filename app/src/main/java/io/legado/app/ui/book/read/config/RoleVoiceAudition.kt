@@ -15,6 +15,7 @@ import io.legado.app.help.config.AppConfig
 import io.legado.app.help.readaloud.plugin.TtsPluginManager
 import io.legado.app.help.readaloud.plugin.TtsVoicePackRepository
 import io.legado.app.help.readaloud.speech.CueRatePlanner
+import io.legado.app.help.readaloud.speech.FilePluginPlaybackFence
 import io.legado.app.help.readaloud.speech.SpeechRoute
 import io.legado.app.help.readaloud.speech.SpeechSpeedManager
 import io.legado.app.help.readaloud.speech.SpeechRouteAvailability
@@ -127,16 +128,21 @@ internal object RoleVoiceAudition {
 
     /** Fresh local catalog only. No system TTS initialization, probes or catalog updates. */
     private class Validation(val http: HttpTTS?, val provider: TtsEngineProvider? = null,
-        val fingerprint: String? = null) {
+        val fingerprint: String? = null, val fileFence: FilePluginPlaybackFence? = null) {
         fun sameAs(other: Validation): Boolean = http == other.http &&
-            provider === other.provider && fingerprint == other.fingerprint
+            provider === other.provider && fingerprint == other.fingerprint && fileFence == other.fileFence
     }
     private fun validate(route: SpeechRoute): Validation {
         val http = appDb.httpTTSDao.all
         val provider = if (route.engineType == SpeechRoute.ENGINE_PLUGIN)
             checkNotNull(TtsPluginManager.findProvider(route.engineValue)) else null
+        val fileFence = FilePluginPlaybackFence.capture(route)
         val groups = if (route.engineType == SpeechRoute.ENGINE_HTTP)
             SpeechVoiceCatalogRepository.httpGroups(http.filter { it.id == route.engineValue.toLongOrNull() })
+        else if (fileFence != null) SpeechVoiceCatalogRepository.pluginGroups(
+            engines = emptyList(), speakers = emptyList(), providers = listOf(checkNotNull(provider)),
+            includeDisabled = false
+        )
         else SpeechVoiceCatalogRepository.pluginGroups(
             engines = TtsVoicePackRepository.safeAllEngines().filter { it.engineCode.equals(route.engineValue, true) },
             speakers = TtsVoicePackRepository.safeAllSpeakers().filter { it.engineCode.equals(route.engineValue, true) },
@@ -146,7 +152,9 @@ internal object RoleVoiceAudition {
         val availability = SpeechRouteAvailability.evaluate(route, http.associateBy { it.id })
         check(availability.playable) { availability.detail.ifBlank { "该音色暂不可用" } }
         if (route.engineType != SpeechRoute.ENGINE_HTTP) {
-            return Validation(null, provider, TtsPluginManager.cacheFingerprint(route.engineValue, route.toneID))
+            return Validation(null, provider,
+                fileFence?.cacheKeyPrefix ?: TtsPluginManager.cacheFingerprint(route.engineValue, route.toneID),
+                fileFence)
         }
         val source = http.single { it.id == route.engineValue.toLongOrNull() }
         check(source.loginUrl.isNullOrBlank() || !source.getLoginInfo().isNullOrBlank()) { "请先登录该音源" }
@@ -161,7 +169,7 @@ internal object RoleVoiceAudition {
             val route = session.route
             val percent = AppConfig.speechRatePlayPercent.coerceIn(25, 500)
             val speakSpeed = ((percent + 5) / 10).coerceIn(5, 50)
-            val (_, plan, audioFile) = withContext(Dispatchers.IO) {
+            val (validated, plan, audioFile) = withContext(Dispatchers.IO) {
                 val validated = validate(route)
                 val source = validated.http
                 session.ticket.takeUnless { it.revoked } ?: throw CancellationException()
@@ -176,19 +184,24 @@ internal object RoleVoiceAudition {
                     if (source != null) {
                         VoiceSamplePlayer.fetchRoleAudio(source, route, SAMPLE, plan.speechRate, target, MAX_BYTES)
                     } else {
-                        val bytes = TtsPluginManager.synthesizeToBytes(
+                        val auditionScope = "role-audition:${UUID.randomUUID()}"
+                        val bytes = validated.fileFence?.synthesize(
+                            text = SAMPLE, speechRate = plan.speechRate, signal = session.signal,
+                            scope = auditionScope, resolvedSpeed = plan.pluginRate, maxAttempts = 1
+                        ) ?: TtsPluginManager.synthesizeToBytes(
                             route = route, text = SAMPLE, speechRate = plan.speechRate,
-                            externalCancellation = session.signal, scope = "role-audition:${UUID.randomUUID()}",
+                            externalCancellation = session.signal, scope = auditionScope,
                             resolvedSpeed = plan.pluginRate, maxAttempts = 1
                         )
                         check(bytes.isNotEmpty() && bytes.size <= MAX_BYTES) { "试听音频大小无效" }
                         target.writeBytes(bytes)
                     }
                     check(validated.sameAs(validate(route))) { "音源已变化，请重新试听" }
-                    Triple(source, plan, target)
+                    Triple(validated, plan, target)
                 }
             }
             requireCurrent(session)
+            validated.fileFence?.requireCurrent()
             session.watchdog?.cancel()
             // Count the actual player creation admission under the live Main-owned ticket.
             playerStartCount++
@@ -201,7 +214,15 @@ internal object RoleVoiceAudition {
                             if (isPlaying && lease.owns(session.ticket)) session.notifySafely("正在试听", true)
                         }
                         override fun onPlaybackStateChanged(playbackState: Int) {
-                            if (playbackState == Player.STATE_ENDED && done.isActive) done.resume(Unit)
+                            val fence = validated.fileFence
+                            if (done.isActive && fence != null && playbackState == Player.STATE_READY && !player.playWhenReady) {
+                                try {
+                                    requireCurrent(session)
+                                    fence.whileCurrent { player.play(); Unit }
+                                } catch (cancelled: CancellationException) {
+                                    done.resumeWithException(cancelled)
+                                }
+                            } else if (playbackState == Player.STATE_ENDED && done.isActive) done.resume(Unit)
                         }
                         override fun onPlayerError(error: PlaybackException) {
                             if (done.isActive) done.resumeWithException(error)
@@ -210,7 +231,7 @@ internal object RoleVoiceAudition {
                     player.setMediaItem(MediaItem.fromUri(Uri.fromFile(audioFile)))
                     player.playbackParameters = PlaybackParameters(plan.residual.coerceIn(SpeechSpeedManager.MIN_CORRECTION,
                         SpeechSpeedManager.MAX_CORRECTION), 1f)
-                    player.playWhenReady = true
+                    player.playWhenReady = validated.fileFence == null
                     player.prepare()
                 }
             }

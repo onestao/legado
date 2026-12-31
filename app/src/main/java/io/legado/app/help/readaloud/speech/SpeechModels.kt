@@ -3,6 +3,7 @@ package io.legado.app.help.readaloud.speech
 import io.legado.app.data.entities.BookCharacter
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.help.character.BookCharacterProfileMeta
+import io.legado.app.help.readaloud.plugin.FileTtsHostIdentity
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -82,7 +83,7 @@ data class SpeechRoute(
             if (json.isNullOrBlank()) return SpeechRoute()
             return runCatching {
                 val obj = JSONObject(json)
-                SpeechRoute(
+                val parsed = SpeechRoute(
                     engineType = obj.optString("engineType", ENGINE_DEFAULT),
                     engineValue = obj.optString("engineValue"),
                     speakerName = obj.optString("speakerName"),
@@ -93,10 +94,21 @@ data class SpeechRoute(
                     groupName = obj.optString("groupName"),
                     source = obj.optString("source")
                 )
+                // A malformed/wrong-type file reference cannot be dispatched as system or
+                // legacy HTTP TTS. Preserve the exact engine code, but require the user to
+                // select a concrete file speaker rather than invent one.
+                if (FileTtsHostIdentity.reserved(parsed.engineValue) && parsed.engineType != ENGINE_PLUGIN)
+                    parsed.copy(engineType = ENGINE_PLUGIN, toneID = "")
+                else parsed
             }.getOrDefault(SpeechRoute())
         }
 
         fun fromTtsEngineValue(value: String?): SpeechRoute {
+            // Do not trim a reserved raw ID into a different canonical route, and
+            // never fall back to Android's default TTS for a bare file identifier.
+            if (value != null && FileTtsHostIdentity.reserved(value)) {
+                return SpeechRoute(engineType = ENGINE_PLUGIN, engineValue = value, source = SOURCE_MANUAL)
+            }
             val raw = value?.trim().orEmpty()
             if (raw.isBlank()) {
                 return SpeechRoute(
@@ -117,6 +129,7 @@ data class SpeechRoute(
                 val obj = JSONObject(raw)
                 if (
                     obj.has("engineType") ||
+                    FileTtsHostIdentity.reserved(obj.optString("engineValue")) ||
                     obj.has("speakerName") ||
                     obj.has("toneID") ||
                     obj.has("toneId") ||

@@ -52,6 +52,7 @@ import io.legado.app.help.readaloud.role.ReadAloudQuotePair
 import io.legado.app.help.readaloud.role.ReadAloudRolePreprocessor
 import io.legado.app.help.readaloud.role.ReadAloudSoundEffectPreprocessor
 import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.readaloud.speech.ReadAloudOfflinePolicy
 import io.legado.app.lib.permission.Permissions
 import io.legado.app.lib.permission.PermissionsCompat
 import io.legado.app.lib.theme.UiDesignEngine
@@ -108,6 +109,43 @@ internal fun openReadAloudAiProviders(context: android.content.Context) {
 private const val SPEAKER_MANAGE_SUMMARY =
     "管理多角色可用发言人；未绑定或失效时朗读会自动回退到默认配音，不在正文里反复提示"
 
+// OFF-03 owns actual online-dispatch admission, current session invalidation,
+// local text/role analysis & cache gates. Do not expose a UI promise until
+// this complete runtime path has been integrated and verified.
+internal const val READ_ALOUD_OFFLINE_MODE_UI_READY = false
+
+internal fun readAloudOfflineModeChoice(
+    mode: ReadAloudOfflinePolicy.Mode,
+    runtimeReady: Boolean = READ_ALOUD_OFFLINE_MODE_UI_READY,
+    onModeChanged: (ReadAloudOfflinePolicy.Mode) -> Unit
+): SettingChoiceSpec {
+    val options = listOf(
+        SettingChoiceOption(ReadAloudOfflinePolicy.Mode.NORMAL.name, "按原设置朗读",
+            "保持现有音源和多角色设置。"),
+        SettingChoiceOption(ReadAloudOfflinePolicy.Mode.AUTO.name, "自动离线",
+            "网络验证可用时沿用原配音；断网时临时使用可离线音色，沿用已有角色分析、否则使用旁白，不发起新的朗读 AI 请求；恢复网络后在安全段落边界恢复原配音。"),
+        SettingChoiceOption(ReadAloudOfflinePolicy.Mode.LOCAL_ONLY.name, "始终离线",
+            "只用本机正文和可离线音色；已有本章角色分析则沿用，没有则使用旁白，不发起新的朗读 AI 或配乐网络请求。缺少本地正文或音色时暂停。原配音不改。")
+    )
+    val selected = options.first { it.value == mode.name }
+    return SettingChoiceSpec(
+        key = PreferKey.readAloudOfflineMode,
+        title = "朗读联网策略",
+        options = options,
+        selectedValue = mode.name,
+        summary = if (mode == ReadAloudOfflinePolicy.Mode.NORMAL) selected.description else
+            "${selected.label} · 临时换音不修改原配音；无可用离线音源或本机正文时暂停。",
+        visible = runtimeReady,
+        enabled = runtimeReady,
+        searchKeys = listOf("离线朗读", "断网朗读", "自动离线", "离线配音"),
+        onSelected = { value ->
+            if (runtimeReady) {
+                ReadAloudOfflinePolicy.Mode.entries.firstOrNull { it.name == value }?.let(onModeChanged)
+            }
+        }
+    )
+}
+
 enum class ReadAloudConfigGroup(
     val title: String,
     val preferenceKeys: Set<String>
@@ -127,6 +165,7 @@ enum class ReadAloudConfigGroup(
         setOf(
             PreferKey.readAloudByPage,
             PreferKey.streamReadAloudAudio,
+            PreferKey.readAloudOfflineMode,
             PreferKey.ttsFollowSys,
             PreferKey.ttsSpeechRate
         )
@@ -197,6 +236,7 @@ internal fun readAloudConfigSections(
         )
         ReadAloudConfigGroup.Reading -> mapOf(
             PreferKey.readAloudByPage to "朗读方式",
+            PreferKey.readAloudOfflineMode to "网络与离线",
             PreferKey.ttsFollowSys to "语速与播放"
         )
         ReadAloudConfigGroup.Engine -> mapOf(
@@ -484,6 +524,11 @@ class ReadAloudConfigDialog : DialogFragment() {
 
                 PreferKey.showReadAloudFloatingBall -> Unit
 
+                // The service's own exact preference listener handles this
+                // policy transition; engine/speech config events rebuild or
+                // restart the player and could destroy the current position.
+                PreferKey.readAloudOfflineMode -> Unit
+
                 PreferKey.aiReadAloudRoleEnabled,
                 PreferKey.aiReadAloudRoleModelId,
                 PreferKey.aiReadAloudRoleBackupModelId,
@@ -612,6 +657,10 @@ class ReadAloudConfigDialog : DialogFragment() {
                     summary = getString(R.string.stream_read_aloud_audio_summary),
                     defaultValue = false
                 ),
+                readAloudOfflineModeChoice(AppConfig.readAloudOfflineMode) { mode ->
+                    AppConfig.readAloudOfflineMode = mode
+                    refreshReadAloudUi()
+                },
                 switch(
                     key = PreferKey.ttsFollowSys,
                     title = getString(R.string.flow_sys),

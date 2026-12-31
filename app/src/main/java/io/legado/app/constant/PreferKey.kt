@@ -42,6 +42,7 @@ object PreferKey {
     const val hideNavigationBar = "hideNavigationBar"
     const val precisionSearch = "precisionSearch"
     const val readAloudByPage = "readAloudByPage"
+    const val readAloudOfflineMode = "readAloudOfflineMode"
     const val showReadAloudFloatingBall = "showReadAloudFloatingBall"
     const val readAloudFloatingBallSide = "readAloudFloatingBallSide"
     const val readAloudFloatingBallYPercent = "readAloudFloatingBallYPercent"
