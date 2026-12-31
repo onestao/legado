@@ -1,0 +1,5 @@
+{
+  ".github/workflows/g4m-batch1-integration.yml": "5fadc26ad4f72f6226cde0fa25d96e2e1217bd5a",
+  "app/src/main/java/io/legado/app/model/ReadBook.kt": "51a72b8b36e9613e38ba34f1ad24a382a028014c",
+  "app/src/androidTest/java/io/legado/app/model/ReadAloudOfflineDeviceTest.kt": "b1e331917afb6cec8039351386ac61a6af21b220"
+}

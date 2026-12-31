@@ -5,6 +5,7 @@ import io.legado.app.help.readaloud.hasRealReadAloudContent
 import io.legado.app.ui.book.read.page.entities.buildReadAloudCues
 
 import io.legado.app.constant.AppLog
+import io.legado.app.constant.AppPattern
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.PageAnim.scrollPageAnim
 import io.legado.app.data.appDb
@@ -2025,7 +2026,7 @@ object ReadBook : CoroutineScope by MainScope() {
                             ).getTitleReplaceRules(),
                             bookSnapshot.getUseReplaceRule(),
                             replaceBook = bookSnapshot.toReplaceBook()
-                        ) else bookSnapshot.durChapterTitle.ifBlank { it.title }
+                        ) else bookSnapshot.durChapterTitle?.takeIf(String::isNotBlank) ?: it.title
                         if (allowSourceCallbackAtSave && readAloudAllowsNetwork(fromReadAloud)) SourceCallBack.callBackBook(
                             SourceCallBack.SAVE_READ,
                             targetBookSource,
