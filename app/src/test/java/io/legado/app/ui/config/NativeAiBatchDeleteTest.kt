@@ -31,7 +31,11 @@ import io.legado.app.lib.theme.UiDesignSettings
 import io.legado.app.ui.main.ai.AiModelConfig
 import io.legado.app.ui.main.ai.AiProviderConfig
 import io.legado.app.utils.defaultSharedPreferences
+import io.legado.app.utils.GSON
+import io.legado.app.utils.fromJsonArray
 import org.junit.Assert.*
+import org.junit.Before
+import org.junit.After
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -43,6 +47,7 @@ import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
+import org.robolectric.shadows.ShadowChoreographer
 import java.time.Duration
 import java.io.File
 import splitties.init.injectAsAppCtx
@@ -147,6 +152,111 @@ internal object NativeAiRealSemantics {
             } + ";nodes=${nodes.size};clicks=${nodes.count { SemanticsActions.OnClick in it.config }};" +
             "editable=${nodes.count { SemanticsActions.SetText in it.config }}"
     }
+    /** Diagnostic-only receipt for the existing actual fixture. No arbitrary
+     * log/throwable/semantics/property values escape these fixed allowlists. */
+    class OwnerTrace {
+        private val tagName = "AiProviderOwner"
+        private val lifecycle = "(INITIALIZED|CREATED|STARTED|RESUMED|DESTROYED)"
+        private val bool = "(true|false)"
+        private val sceneMessage = Regex("scene=(list|editor) gate=" +
+            "(open|generation|route|host|fallback-gesture|predictive-gesture|scene|host-lifecycle|scene-lifecycle)" +
+            " host=$lifecycle entry=$lifecycle saved=$bool finishing=$bool destroyed=$bool changing=$bool")
+        private val actionMessage = Regex("action=(tab|save|saved-provider) gate=" +
+            "(owner|state-saved|host-lifecycle|host-inactive|scene|fetch|modal|not-config|selected|unsaved-or-dirty|stale)")
+        private fun logs() = org.robolectric.shadows.ShadowLog.getLogsForTag(tagName)
+        // Construct BEFORE the test launches the actual Activity.
+        private val start = runCatching { logs().size }.getOrDefault(-1)
+        private var reportedFailure = false
+        private val actions = ArrayDeque<String>()
+        private fun receipt(from: Int): String {
+            val records = logs()
+            if (from < 0) return "cursor-unavailable"
+            if (records.size < from) return "cursor-reset size=${records.size} from=$from"
+            val slice = records.drop(from)
+            val safe = slice.mapNotNull { it.msg?.takeIf { m -> sceneMessage.matches(m) || actionMessage.matches(m) } }
+            return "cursor=$from..${records.size} total=${slice.size} accepted=${safe.size} " +
+                "rejected=${slice.size-safe.size} omitted=${(safe.size-12).coerceAtLeast(0)} " +
+                "records=${safe.takeLast(12).joinToString(" | ").ifBlank { "none" }}"
+        }
+        private fun tagState(a: AppCompatActivity, id: String): String {
+            val raw = roots(a.window.decorView).flatMap { it.semanticsOwner.getAllSemanticsNodes(false) }
+                .filter { it.config.getOrNull(SemanticsProperties.TestTag) == id }
+            val visible = window(a.window.decorView).filter { it.config.getOrNull(SemanticsProperties.TestTag) == id }
+            val n = visible.singleOrNull()
+            val c = n?.config
+            return "$id(raw=${raw.size},visible=${visible.size},selected=${c?.getOrNull(SemanticsProperties.Selected) ?: "missing"}," +
+                "click=${c?.let { SemanticsActions.OnClick in it } ?: false}," +
+                "disabled=${c?.let { SemanticsProperties.Disabled in it } ?: false}," +
+                "tab=${c?.getOrNull(SemanticsProperties.Role) == androidx.compose.ui.semantics.Role.Tab})"
+        }
+        private fun sessionState(a: AppCompatActivity): String {
+            if (a !is AiProviderEditActivity) return "session=not-standalone"
+            val n = window(a.window.decorView)
+            if (tag(n, "ai-provider-config-pane") == null && tag(n, "ai-provider-model-pane") == null)
+                return "session=no-measured-pane"
+            // The real direct Activity has already created this exact default
+            // ViewModel before rendering the pane. Read booleans only, never
+            // attach a lease, reinitialize or print a provider/form value.
+            val v = androidx.lifecycle.ViewModelProvider(a)[AiProviderEditorSession::class.java]
+            val loaded = v.loadedProvider
+            // AppConfig.aiProviderList may migrate/synchronize state even on
+            // get(). Read the already-persisted raw synthetic preference only;
+            // no normalization, migration, writes, or decoded data in output.
+            val persistedRawMatches = if (loaded == null) "unknown" else runCatching {
+                val raw = a.defaultSharedPreferences.getString(PreferKey.aiProviderList, null)
+                    ?: return@runCatching "unknown"
+                val decoded = GSON.fromJsonArray<AiProviderConfig>(raw).getOrNull()
+                    ?: return@runCatching "unknown"
+                (decoded.singleOrNull { it.id == loaded.id } == loaded).toString()
+            }.getOrDefault("unknown")
+            val tab = when (v.currentTab) { "config" -> "config"; "model" -> "model"; else -> "other" }
+            return "session(tab=$tab,initialized=${v.initialized},loaded=${loaded != null}," +
+                "idMatches=${loaded != null && v.providerId == loaded.id}," +
+                "draftMatches=${loaded?.let(v::draftMatches) ?: false}," +
+                "persistedRawMatches=$persistedRawMatches)"
+        }
+        private fun snapshot(a: AppCompatActivity): String = runCatching {
+            val tags = listOf("ai-provider-list-active", "ai-provider-editor-active",
+                "ai-provider-config-tab", "ai-provider-model-tab", "ai-provider-save-action",
+                "ai-provider-config-pane", "ai-provider-model-pane", "ai-provider-fetch-action")
+            val frame = runCatching {
+                "framePaused=${org.robolectric.shadows.ShadowChoreographer.isPaused()} " +
+                    "frameDelayMs=${org.robolectric.shadows.ShadowChoreographer.getFrameDelay().toMillis()} " +
+                    "nextVsync=${org.robolectric.shadows.ShadowChoreographer.getNextVsyncTime()}"
+            }.getOrDefault("frame-clock-unavailable")
+            "uptime=${SystemClock.uptimeMillis()} host=${a.lifecycle.currentState} " +
+                "saved=${a.supportFragmentManager.isStateSaved} finishing=${a.isFinishing} " +
+                "destroyed=${a.isDestroyed} changing=${a.isChangingConfigurations} " +
+                "$frame " + tags.joinToString(" ") { tagState(a, it) } + " " + sessionState(a)
+        }.getOrElse { "snapshot-unavailable" }
+        fun invoke(a: AppCompatActivity, category: String, action: () -> Boolean): Boolean {
+            if (category !in setOf("model-tab", "save", "provider-row", "provider-long-click"))
+                return action()
+            val cursor = runCatching { logs().size }.getOrDefault(-1)
+            val before = snapshot(a)
+            // No behavioral change: the exact captured real callback runs once.
+            val accepted = action()
+            runCatching {
+                val after = snapshot(a)
+                val entry = "$category callback=$accepted before=[$before] immediate=[$after] ${receipt(cursor)}"
+                if (actions.size == 4) actions.removeFirst()
+                actions.addLast(entry)
+            }
+            return accepted
+        }
+        fun report(a: AppCompatActivity, stage: String) {
+            // Only fixed stage names; failure keeps the original assertion.
+            if (stage !in setOf("failure", "close", "model-settled")) return
+            if (stage == "close" && reportedFailure) return
+            if (stage == "failure") reportedFailure = true
+            runCatching {
+                println("AI_OWNER_RECEIPT $stage ${snapshot(a)} ${receipt(start)}")
+                actions.forEach { println("AI_OWNER_ACTION $it") }
+                System.out.flush()
+            }
+        }
+    }
+
     /** Preserve the bounded frame pump: advance the real paused clock even if
      * a modal has recurring immediate tasks. Never force an owner or skip a guard. */
     fun tick(modal: Boolean) {
@@ -168,6 +278,27 @@ internal object NativeAiRealSemantics {
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class NativeAiBatchDeleteTest {
+    private var previousFrameClock: Pair<Boolean, Duration>? = null
+
+    // A controlled native-fixture comparison: the PAUSED main Looper alone
+    // does not fix Choreographer's vsync cadence. Preserve all real UI actions
+    // and the existing bounded frame pump; change only the shadow frame clock.
+    @Before fun configureFixtureFrameClock() {
+        previousFrameClock = ShadowChoreographer.isPaused() to ShadowChoreographer.getFrameDelay()
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+    }
+
+    @After fun restoreFixtureFrameClock() {
+        val (paused, delay) = previousFrameClock ?: return
+        try {
+            ShadowChoreographer.setFrameDelay(delay)
+        } finally {
+            ShadowChoreographer.setPaused(paused)
+            previousFrameClock = null
+        }
+    }
+
     private val app get() = RuntimeEnvironment.getApplication()
 
     private fun setup(engine: UiDesignEngine) {
@@ -184,7 +315,8 @@ class NativeAiBatchDeleteTest {
             seedArgb = 0xff983b42.toInt(), uiFontScale = 10))
     }
 
-    private class Host(private val owner: ActivityController<out AppCompatActivity>) : AutoCloseable {
+    private class Host(private val owner: ActivityController<out AppCompatActivity>,
+        private val ownerTrace: NativeAiRealSemantics.OwnerTrace) : AutoCloseable {
         private val activity get() = owner.get()
         private val root get() = activity.window.decorView
         private val frame = Bitmap.createBitmap(390, 844, Bitmap.Config.ARGB_8888)
@@ -227,9 +359,14 @@ class NativeAiBatchDeleteTest {
         fun await(label: String, condition: () -> Boolean) {
             repeat(240) {
                 pump()
-                if (condition()) { transition = false; return }
+                if (condition()) {
+                    if (label == "actual selected model tab and row") ownerTrace.report(activity, "model-settled")
+                    transition = false
+                    return
+                }
                 Thread.sleep(8)
             }
+            ownerTrace.report(activity, "failure")
             fail("Missing actual $label: ${NativeAiRealSemantics.diagnostics(activity)}; modal=${modalShowing()}")
         }
 
@@ -293,11 +430,17 @@ class NativeAiBatchDeleteTest {
         fun click(tag: String, opensModal: Boolean = false) {
             await("action $tag") { action(tag, false) != null }
             transition = opensModal
-            assertTrue(checkNotNull(action(tag, false))())
+            val category = when {
+                tag == "ai-provider-model-tab" -> "model-tab"
+                tag.startsWith("ai-provider-row-") -> "provider-row"
+                else -> "other"
+            }
+            assertTrue(ownerTrace.invoke(activity, category, checkNotNull(action(tag, false))))
         }
         fun longClick(tag: String) {
             await("real long-click $tag") { action(tag, true) != null }
-            assertTrue(checkNotNull(action(tag, true))())
+            val category = if (tag.startsWith("ai-provider-row-")) "provider-long-click" else "other"
+            assertTrue(ownerTrace.invoke(activity, category, checkNotNull(action(tag, true))))
             await("selection toolbar") { shown("ai-batch-delete") }
         }
         fun clickText(text: String, modal: Boolean = false) {
@@ -322,6 +465,7 @@ class NativeAiBatchDeleteTest {
             await("restored callback-free dialog dismissed") { !modalShowing() }
         }
         override fun close() {
+            ownerTrace.report(activity, "close")
             owner.pause().stop().destroy()
             frame.recycle()
         }
@@ -339,7 +483,8 @@ class NativeAiBatchDeleteTest {
         AppConfig.aiModelConfigList = listOf(AiModelConfig("a1", "a", "same"),
             AiModelConfig("b1", "b", "same"), AiModelConfig("c1", "c", "other"))
         assertTrue(AppConfig.setDefaultAiProvider("a", "a1"))
-        Host(Robolectric.buildActivity(AiProviderManageActivity::class.java).setup()).use { host ->
+        val ownerTrace = NativeAiRealSemantics.OwnerTrace()
+        Host(Robolectric.buildActivity(AiProviderManageActivity::class.java).setup(), ownerTrace).use { host ->
             host.await("settled provider list before selection") { host.shown("ai-provider-list-active") }
             fun selectBC() {
                 host.longClick("ai-provider-row-b")
@@ -403,7 +548,8 @@ class NativeAiBatchDeleteTest {
         AppConfig.aiModelConfigList = listOf(m1, m2, m3, z)
         assertTrue(AppConfig.setDefaultAiProvider("a", "m1"))
         val intent = Intent(app, AiProviderEditActivity::class.java).putExtra(AiProviderEditActivity.EXTRA_PROVIDER_ID, "a")
-        Host(Robolectric.buildActivity(AiProviderEditActivity::class.java, intent).setup()).use { host ->
+        val ownerTrace = NativeAiRealSemantics.OwnerTrace()
+        Host(Robolectric.buildActivity(AiProviderEditActivity::class.java, intent).setup(), ownerTrace).use { host ->
             fun enterModels() {
                 host.click("ai-provider-model-tab")
                 host.await("actual selected model tab and row") { host.modelReady() && host.shown("ai-model-row-m2") }
