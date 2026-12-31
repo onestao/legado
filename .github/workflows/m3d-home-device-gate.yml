@@ -1,4 +1,4 @@
-name: M3D Reader Batch8 API36 Optical Fixture (NOT RELEASE)
+name: M3D Reader physical-motion witness API36 fixture (NOT RELEASE)
 on:
   push:
     branches: [gate/m3d-home-device-20261231]
@@ -18,22 +18,22 @@ jobs:
       matrix:
         include:
           - fixture: reader-search
-            test_blob: '4d13f0b6eee41f163b7128c8751252d3f0809fa7'
+            test_blob: 'a149322fb5691c12a77c4d2539b35a542f84c9df'
     timeout-minutes: 45
     env:
-      EXPECTED_SOURCE_SHA: '1c0a7279e2a254f8a4fb94b27602227072bdc0f2'
-      EXPECTED_SOURCE_TREE: '4d38241d6715ddab4d54de671e8b99e59b5442e8'
+      EXPECTED_SOURCE_SHA: '17a52e81e066b865191d86832ee6e404856558f2'
+      EXPECTED_SOURCE_TREE: '2d3d63755d63f1636bd9be76a3bae43714436f8a'
       M3D_FIXTURE: ${{ matrix.fixture }}
       EXPECTED_TEST_SOURCE_BLOB: ${{ matrix.test_blob }}
       EXPECTED_APP_SHA256: '2c12d0ab9525e52ec045a1909ea49f81551bd87ee1351b9a895946a00ea1d0a3'
-      EXPECTED_TEST_SHA256: '96be098361cdca1792809a6bd40caa90dafb0115e5e895ccbea8ce86d3fe660a'
+      EXPECTED_TEST_SHA256: '75fdcafb106239878efb2da0de78a730ac9daaa64f79496c5c10d6bbde88cdbb'
       EXPECTED_APP_BYTES: '68627306'
-      EXPECTED_TEST_BYTES: '3506576'
+      EXPECTED_TEST_BYTES: '3512788'
       EXPECTED_CERT_SHA256: d6441f18d3413a81c0e82e51f550c558c5d79213e921b02dec30bd3473d4f2b6
-      INTEGRATION_RUN_ID: '52873413247'
-      EXPECTED_ARTIFACT_ID: '18290964331'
-      EXPECTED_ARTIFACT_BYTES: '65597948'
-      EXPECTED_ARTIFACT_DIGEST: 'sha256:4d11d1c2ce6c7ddc859f6ee4d650678cd9e8cd916a2f32260abe8e3a88879ea0'
+      INTEGRATION_RUN_ID: '52876399580'
+      EXPECTED_ARTIFACT_ID: '18292913304'
+      EXPECTED_ARTIFACT_BYTES: '65604202'
+      EXPECTED_ARTIFACT_DIGEST: 'sha256:7771d09f248a2da667f84671b6896f312e8678bee37c1b2e6fa35093d6457f39'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -50,7 +50,7 @@ jobs:
           O="$GITHUB_WORKSPACE/m3d-$M3D_FIXTURE-device-results"; mkdir "$O"
           test "$(git -C gate-source rev-parse HEAD)" = "$GITHUB_SHA"
           # Device branch history is independent of the new application branch.
-          test "$(git -C gate-source rev-parse HEAD^)" = 4613375515f6f6e3995187ad76a6a5726a5a1b9e
+          test "$(git -C gate-source rev-parse HEAD^)" = e31500310ab9d0070671944ef84422e0bca6efee
           test "$(git -C gate-source rev-parse 'HEAD^{tree}')" != "$(git -C gate-source rev-parse 'HEAD^^{tree}')"
           test "$(git -C gate-source diff --name-only HEAD^ HEAD | sort | paste -sd ',')" = ".github/workflows/m3d-home-device-gate.yml"
           git -C gate-source diff --check HEAD^ HEAD
