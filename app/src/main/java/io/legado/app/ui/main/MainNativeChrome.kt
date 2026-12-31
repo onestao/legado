@@ -4,12 +4,19 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
+import android.os.Build
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.widget.ImageView
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
@@ -36,6 +43,7 @@ import androidx.compose.material3.ShortNavigationBar
 import androidx.compose.material3.ShortNavigationBarArrangement
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Text
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -43,10 +51,16 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.lerp
@@ -58,6 +72,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.geometry.Offset
@@ -67,6 +82,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import io.legado.app.ui.widget.StableLiquidGlassView
 import io.legado.app.ui.widget.compose.rawNativeBackdrop
 import io.legado.app.ui.widget.compose.RawBackdropReader
+import io.legado.app.ui.widget.compose.LegadoBackdrop
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -75,6 +91,7 @@ import io.legado.app.lib.theme.rememberUiDesignSettings
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.ui.widget.compose.AppChromeNavigationSurface
 import io.legado.app.ui.widget.compose.chromeEffectsSpec
+import kotlin.math.roundToInt
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** A read-only snapshot of the existing Android menu. The pager remains the only route owner. */
@@ -158,6 +175,11 @@ internal fun MainNativeChrome(snapshot: MainChromeSnapshot, onClick: (Int) -> Un
     onRawReader: ((RawBackdropReader?) -> Unit)? = null,
     chromatic: Boolean = true,
     routeOwnedMaterial: Boolean = false,
+    routeBackdrop: LegadoBackdrop? = null,
+    routeMotion: MainChromeOpticalMotion? = null,
+    routePressure: State<Float>? = null,
+    onDockForegroundRecording: ((HomeDockOpticsProbe?) -> Unit)? = null,
+    routeLensTint: Float = .35f,
 ) {
     LegadoComposeTheme {
         if (snapshot.tabs.isEmpty()) return@LegadoComposeTheme
@@ -181,17 +203,28 @@ internal fun MainNativeChrome(snapshot: MainChromeSnapshot, onClick: (Int) -> Un
         val slotWidth = if (snapshot.standard) (if (!miuix) 56.dp else 48.dp)
             else maxOf(48.dp, labelWidth)
         val scrollNeeded = maxWidth < slotWidth * snapshot.tabs.size
-        val motion = remember(miuix, snapshot.tabs.map { it.menuId to it.enabled }) { MainChromeOpticalMotion() }
+        val localMotion = remember(miuix, snapshot.tabs.map { it.menuId to it.enabled }) { MainChromeOpticalMotion() }
+        val motion = routeMotion ?: localMotion
         val view = LocalView.current
         require(!routeOwnedMaterial || rawHost == null) { "One route may not own two material engines" }
-        // The route shell supplies the actual canonical material. Selection is a
-        // foreground accent, not a second glass renderer. Legacy caller stays
-        // untouched until the route producer/AndroidView gate passes.
-        val optical = (rawHost != null || routeOwnedMaterial) &&
+        require(routeOwnedMaterial || (routeBackdrop == null && routeMotion == null && routePressure == null))
+        // A route-owned pressed lens reads a SUBREGION of the already recorded
+        // dock material. Existing raw reader has no recorder/geometry ownership.
+        // Do not change either route capture count or shared budget.
+        val optical = (rawHost != null || routeBackdrop != null) &&
             snapshot.liquidLensReady && !snapshot.standard && !scrollNeeded
-        val reader = if (optical && rawHost != null) remember(rawHost, view) { rawNativeBackdrop(rawHost, view) } else null
+        val reader = when {
+            optical && routeBackdrop != null -> remember(routeBackdrop) { routeBackdrop.rawSubregionReader() }
+            optical && rawHost != null -> remember(rawHost, view) { rawNativeBackdrop(rawHost, view) }
+            else -> null
+        }
         if (onRawReader != null) SideEffect { onRawReader(reader) }
-        DisposableEffect(optical, motion, reader) {
+        if (routeOwnedMaterial) {
+            // Readiness can change while the finger is down; do not cancel
+            // press-only state just because the real strip became drawable.
+            DisposableEffect(motion) { onDispose { motion.cancel() } }
+            DisposableEffect(reader,onRawReader) { onDispose { onRawReader?.invoke(null) } }
+        } else DisposableEffect(optical, motion, reader) {
             onDispose { motion.cancel(); onRawReader?.invoke(null) }
         }
         val longAction: (Int) -> Unit = { id -> motion.longPressed = true; motion.cancel(); onLongClick(id) }
@@ -223,24 +256,99 @@ internal fun MainNativeChrome(snapshot: MainChromeSnapshot, onClick: (Int) -> Un
                 .onGloballyPositioned {
                     motion.origin = it.localToWindow(Offset.Zero)
                 }
-                .mainChromeDrag(optical, motion, snapshot, onDragCommit)) {
-                this@BoxWithConstraints.MainChromeGlassLens(
-                    motion, snapshot, reader, surface, active, ink, inactive, chromatic)
-                val slots: @Composable RowScope.() -> Unit = {
-                    snapshot.tabs.forEach { tab -> key(tab.menuId) {
-                        MainChromeSlot(tab, snapshot.selectedMenuId, standard = false,
-                            animate = false, pagerProgress = null, miuix = miuix, modifier = Modifier.weight(1f)
-                            .onGloballyPositioned {
-                                motion.slot(tab.menuId, tab.enabled, it)
-                            },
-                            onClick = onClick, onLongClick = longAction)
-                    } }
+                .mainChromeDrag(if (routeOwnedMaterial) snapshot.animate else optical,
+                    motion, snapshot, onDragCommit, allowDragCommit = optical)) {
+                val glyphRecording = if(routeOwnedMaterial && snapshot.animate &&
+                    routeBackdrop!=null && Build.VERSION.SDK_INT>=33) rememberHomeDockForegroundRecording() else null
+                if(onDockForegroundRecording!=null) DisposableEffect(glyphRecording,onDockForegroundRecording) {
+                    // Observer receives the genuine row and is notified only
+                    // on lifecycle change, not each rendered frame.
+                    onDockForegroundRecording(glyphRecording)
+                    onDispose { onDockForegroundRecording(null) }
                 }
-                if (!miuix) ShortNavigationBar(modifier = Modifier.fillMaxWidth().fillMaxHeight(),
-                    containerColor = Color.Transparent, windowInsets = WindowInsets(0, 0, 0, 0),
-                    arrangement = ShortNavigationBarArrangement.EqualWeight) {
-                    Row(Modifier.fillMaxWidth().fillMaxHeight().selectableGroup(), content = slots)
-                } else AppChromeNavigationSurface(false, content = slots)
+                val interactions=if(glyphRecording!=null) remember(snapshot.tabs.map { it.menuId }) {
+                    snapshot.tabs.associate { it.menuId to MutableInteractionSource() }
+                } else emptyMap()
+                val interactionStates=snapshot.tabs.map { tab -> key(tab.menuId) {
+                    val source=interactions[tab.menuId]
+                    Triple(tab.menuId,source?.collectIsFocusedAsState()?.value==true,
+                        source?.collectIsHoveredAsState()?.value==true)
+                } }
+                val focused=interactionStates.firstOrNull { it.second }?.first
+                val hovered=interactionStates.firstOrNull { it.third }?.first
+                val foreground: @Composable () -> Unit = {
+                    // Actual committed glyphs are immutable through motion.
+                    // Only the real optical overlay filters spatial pixels;
+                    // failure cannot suppress accent, filled icon or bold.
+                    val glyphKey=listOf(snapshot.tabs,snapshot.selectedMenuId,
+                        miuix,surface,active,ink,inactive,density.density,density.fontScale,
+                        LocalTextStyle.current,MaterialTheme.typography)
+                    val slots: @Composable RowScope.() -> Unit = {
+                        snapshot.tabs.forEach { tab -> key(tab.menuId) {
+                            MainChromeSlot(tab, snapshot.selectedMenuId, standard=false,
+                                animate=false,pagerProgress=null,miuix=miuix,modifier=Modifier.weight(1f)
+                                .onGloballyPositioned { motion.slot(tab.menuId,tab.enabled,it) },
+                                onClick=onClick,onLongClick=longAction,
+                                routeFloatingStyle=routeOwnedMaterial,
+                                recordableGlyph=glyphRecording!=null,
+                                recordableInteractionSource=interactions[tab.menuId])
+                        } }
+                    }
+                    val row: @Composable () -> Unit = {
+                        if (!miuix) ShortNavigationBar(modifier=Modifier.fillMaxWidth().fillMaxHeight(),
+                            containerColor=Color.Transparent,windowInsets=WindowInsets(0,0,0,0),
+                            arrangement=ShortNavigationBarArrangement.EqualWeight) {
+                            Row(Modifier.fillMaxWidth().fillMaxHeight().selectableGroup(),content=slots)
+                        } else AppChromeNavigationSurface(false,content=slots)
+                    }
+                    if(glyphRecording!=null) {
+                        // This is the one actual semantic row. It is drawn
+                        // through the bounded glyph layer, never duplicated.
+                        Box(Modifier.fillMaxWidth().fillMaxHeight().then(glyphRecording.modifier(glyphKey))) { row() }
+                    } else row()
+                }
+                if(routeOwnedMaterial) this@BoxWithConstraints.MainChromeGlassLens(
+                    motion,snapshot,reader,surface,active,ink,inactive,chromatic,
+                    routeOwned=true,routeTintAlpha=routeLensTint,foregroundRecording=glyphRecording,
+                    routePressure=routePressure,
+                    foreground=foreground,
+                    interactionFeedback={actualOptical ->
+                        if(glyphRecording!=null) {
+                            // Independent feedback above the actual cached row
+                            // and optics; never another semantic or hit target.
+                            val enabled=remember(snapshot.tabs.map { it.menuId to it.enabled }) {
+                                snapshot.tabs.filter { it.enabled }.map { it.menuId }.toSet()
+                            }
+                            Canvas(Modifier.matchParentSize()) {
+                                val press=motion.pressedMenuId.takeIf { motion.pressure>0f }
+                                val targets=HomeDockMotionPolicy.feedbackTargets(focused,hovered,press,actualOptical,enabled)
+                                targets.forEach { (id,kind) ->
+                                    val slot=motion.slots[id]?.takeIf { it.valid() && it.enabled } ?: return@forEach
+                                    val inset=3.dp.toPx()
+                                    val x=(slot.left-motion.origin.x+inset).coerceAtLeast(0f)
+                                    val y=(slot.top-motion.origin.y+inset).coerceAtLeast(0f)
+                                    val right=(slot.right-motion.origin.x-inset).coerceAtMost(size.width)
+                                    val bottom=(slot.bottom-motion.origin.y-inset).coerceAtMost(size.height)
+                                    if(right>x && bottom>y) {
+                                        val alpha=when(kind) {
+                                            HomeDockMotionPolicy.Feedback.Focus -> 1f
+                                            HomeDockMotionPolicy.Feedback.Hover -> .58f
+                                            HomeDockMotionPolicy.Feedback.Press -> .48f
+                                        }
+                                        val stroke=if(kind==HomeDockMotionPolicy.Feedback.Focus) 2.dp.toPx() else 1.dp.toPx()
+                                        drawRoundRect(active.copy(alpha=alpha),topLeft=Offset(x,y),
+                                            size=Size(right-x,bottom-y),cornerRadius=CornerRadius(16.dp.toPx()),
+                                            style=Stroke(stroke))
+                                    }
+                                }
+                            }
+                        }
+                    })
+                else {
+                    this@BoxWithConstraints.MainChromeGlassLens(
+                        motion,snapshot,reader,surface,active,ink,inactive,chromatic)
+                    foreground()
+                }
             }
         } else {
             AppChromeNavigationSurface(snapshot.standard) {
@@ -303,8 +411,13 @@ private fun MainChromeSlot(
     pagerProgress: MainChromePagerProgress?, miuix: Boolean, modifier: Modifier,
     onClick: (Int) -> Unit, onLongClick: (Int) -> Unit,
     localFloatingIndicator: Boolean = false,
+    routeFloatingStyle: Boolean = false,
+    recordableGlyph: Boolean = false,
+    recordableInteractionSource: MutableInteractionSource? = null,
 ) {
     val selected = MainChromeNavigationPolicy.isSelected(tab.menuId, selectedMenuId)
+    // The committed selection is the only filled/colored/bold state.
+    val visualSelected = selected
     val indicator = if (MainChromeNavigationPolicy.slotOwnsSelectionIndicator(standard, localFloatingIndicator)) {
         val animatedIndicator by animateFloatAsState(
             if (selected) 1f else 0f,
@@ -322,18 +435,22 @@ private fun MainChromeSlot(
     // unrelated default secondary-purple container mixed with legacy blue icons.
     val pill = if (miuix) MiuixTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.primaryContainer
     val activeIcon = if (!standard) active else if (miuix) ink else MaterialTheme.colorScheme.onPrimaryContainer
-    val iconColor = if (selected) activeIcon else inactive
+    val iconColor = if (visualSelected) activeIcon else inactive
     val stockTint = if (tab.tint != null) iconColor.copy(alpha = iconColor.alpha * if (tab.enabled) 1f else .38f).toArgb() else null
     val shape = RoundedCornerShape(20.dp)
     Column(
         modifier = modifier.fillMaxHeight().clip(shape)
             .then(if (localFloatingIndicator) Modifier.background(lerp(surface, active, .22f).copy(alpha = indicator * .82f), shape) else Modifier)
-            .combinedClickable(
-                role = Role.Tab,
-                enabled = tab.enabled,
-                onClick = { onClick(tab.menuId) },
-                onLongClick = if (tab.longPress) ({ onLongClick(tab.menuId) }) else null,
-            )
+            .then(if(recordableGlyph) {
+                // One whole-dock pressure/mask response. A per-slot ripple
+                // would invalidate the cached glyph layer on every frame.
+                Modifier.combinedClickable(interactionSource=recordableInteractionSource ?: remember { MutableInteractionSource() },
+                    indication=null,role=Role.Tab,enabled=tab.enabled,
+                    onClick={onClick(tab.menuId)},
+                    onLongClick=if(tab.longPress) ({onLongClick(tab.menuId)}) else null)
+            } else Modifier.combinedClickable(role=Role.Tab,enabled=tab.enabled,
+                onClick={onClick(tab.menuId)},
+                onLongClick=if(tab.longPress) ({onLongClick(tab.menuId)}) else null))
             .semantics {
                 this.selected = selected
                 contentDescription = if (tab.badge > 0) "${tab.title} · ${tab.badge}" else tab.title
@@ -347,14 +464,18 @@ private fun MainChromeSlot(
                     .height(if (standard) 30.dp else 28.dp).clip(RoundedCornerShape(50))
                     .background(pill.copy(alpha = indicator * .88f)))
             }
-            MainChromeIcon(tab, if (!standard && selected) 26 else 24, selected, stockTint)
+            MainChromeIcon(tab, if (!standard && visualSelected) 26 else 24,
+                visualSelected,stockTint,forceVisualSelectionState=routeFloatingStyle,
+                recordableGlyph=recordableGlyph)
         }
-        // Every visible slot uses the same label baseline and weight. The
-        // full localized menu title remains its accessibility description.
+        // Same label baseline; selected route uses a distinct weight.
+        // The full localized title remains the accessibility description.
         Text(
             if (standard) tab.title else tab.shortTitle,
-            color = if (selected) active else ink,
-            fontWeight = if (!standard && selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (visualSelected) active else ink,
+            fontWeight = if (!standard && visualSelected) {
+                if (routeFloatingStyle) FontWeight.Bold else FontWeight.SemiBold
+            } else FontWeight.Normal,
             fontSize = if (standard) 12.sp else 11.sp,
             lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 2.dp),
@@ -363,11 +484,13 @@ private fun MainChromeSlot(
 }
 
 @Composable
-private fun MainChromeIcon(tab: MainChromeTab, iconDp: Int, selected: Boolean, themeTint: Int? = tab.tint) {
+private fun MainChromeIcon(tab: MainChromeTab, iconDp: Int, selected: Boolean, themeTint: Int? = tab.tint,
+                           forceVisualSelectionState: Boolean = false, recordableGlyph: Boolean = false) {
     BadgedBox(badge = {
         if (tab.badge > 0) Badge { Text(tab.badge.toString(), maxLines = 1) }
     }) {
-        AndroidView(
+        if(recordableGlyph) MainChromeDrawableGlyph(tab,iconDp,selected,themeTint)
+        else AndroidView(
             factory = { context -> MainChromeIconView(context).apply {
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -378,13 +501,50 @@ private fun MainChromeIcon(tab: MainChromeTab, iconDp: Int, selected: Boolean, t
                 view.isSelected = selected
                 view.isEnabled = tab.enabled
                 val drawable = tab.icon?.constantState?.newDrawable(view.resources)?.mutate() ?: tab.icon
-                drawable?.state = tab.icon?.state ?: intArrayOf()
+                drawable?.state = if (forceVisualSelectionState) {
+                    if (selected) intArrayOf(android.R.attr.state_checked,android.R.attr.state_selected) else intArrayOf()
+                } else tab.icon?.state ?: intArrayOf()
                 view.setImageDrawable(drawable)
                 if (themeTint != null) view.setColorFilter(themeTint) else view.clearColorFilter()
             },
             onRelease = { it.setImageDrawable(null) },
             modifier = Modifier.size(iconDp.dp),
         )
+    }
+}
+
+/** Actual original route drawable, rendered into the bounded glyph layer
+ * as native Canvas drawing. No ImageView interop surface or invented icon. */
+@Composable
+private fun MainChromeDrawableGlyph(tab: MainChromeTab, iconDp:Int, selected:Boolean, themeTint:Int?) {
+    val context=LocalContext.current
+    // Snapshot/clone only when actual icon or style changes, never per lens frame.
+    val drawable=remember(tab.icon,selected,themeTint,tab.enabled,context) {
+        tab.icon.snapshotMainChromeIcon(context,selected)?.apply {
+            state=buildList<Int> {
+                if(tab.enabled) add(android.R.attr.state_enabled)
+                if(selected) {
+                    add(android.R.attr.state_checked);add(android.R.attr.state_selected)
+                }
+            }.toIntArray()
+            if(themeTint!=null) colorFilter=PorterDuffColorFilter(themeTint,PorterDuff.Mode.SRC_IN)
+            else clearColorFilter()
+        }
+    }
+    Canvas(Modifier.size(iconDp.dp)) {
+        val glyph=drawable ?: return@Canvas
+        val intrinsicW=glyph.intrinsicWidth.takeIf { it>0 } ?: size.width.roundToInt().coerceAtLeast(1)
+        val intrinsicH=glyph.intrinsicHeight.takeIf { it>0 } ?: size.height.roundToInt().coerceAtLeast(1)
+        val factor=minOf(size.width/intrinsicW,size.height/intrinsicH)
+        val w=(intrinsicW*factor).roundToInt().coerceAtLeast(1)
+        val h=(intrinsicH*factor).roundToInt().coerceAtLeast(1)
+        val left=((size.width-w)/2f).roundToInt()
+        val top=((size.height-h)/2f).roundToInt()
+        val oldBounds=Rect(glyph.bounds)
+        try {
+            glyph.setBounds(left,top,left+w,top+h)
+            drawIntoCanvas { glyph.draw(it.nativeCanvas) }
+        } finally { glyph.bounds=oldBounds }
     }
 }
 

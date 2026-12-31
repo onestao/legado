@@ -10,8 +10,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -29,18 +27,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrainWidth
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.legado.app.lib.theme.UiGlassBlurStrength
@@ -98,6 +96,7 @@ internal fun MainHomeRouteChrome(
     floatingSearchSize: Dp = 56.dp,
     // Debug-only owner can observe actual handles, never supply a recorded image.
     onMaterialHandles: ((Map<HomeMaterialSlot, LegadoBackdrop>) -> Unit)? = null,
+    onDockForegroundRecording: ((HomeDockOpticsProbe?) -> Unit)? = null,
 ) {
     val reduced = reducedChromeMotion() || !navSnapshot.animate
     val miuix = useMiuixChrome()
@@ -161,7 +160,7 @@ internal fun MainHomeRouteChrome(
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 HomeRouteDock(Modifier.weight(1f).height(height), navHandle, navProfile,
                     navSnapshot, surface, ink, active, inactive, reduced, onTabClick,
-                    onTabLongClick, onTabDragCommit)
+                    onTabLongClick, onTabDragCommit,onDockForegroundRecording)
                 if (useSearch) {
                     Box(Modifier.size(floatingSearchSize).legadoBackdropInteraction(searchHandle),
                         contentAlignment = Alignment.Center) {
@@ -188,54 +187,81 @@ internal fun UiGlassSurfaceSettings.routeGlassEnabled(): Boolean =
 internal fun homeMaterialDivisor(top: Boolean, dock: Boolean, search: Boolean): Int =
     listOf(top, dock, search).count { it }.coerceAtLeast(1)
 
-/** Reserve room for the growing material. Foreground layout/gesture positions
- * remain fixed; only its draw grows. The material itself uses actual layout
- * geometry, never a transformed/cropped cached glass image. */
-internal fun homeDockScale(pressure: Float, restingWidth: Float, maxWidth: Float): Float {
-    if (!pressure.isFinite() || !restingWidth.isFinite() || !maxWidth.isFinite() ||
-        restingWidth <= 0f || maxWidth <= restingWidth) return 1f
-    return minOf(1f + 0.035f * pressure.coerceIn(0f, 1f), maxWidth / restingWidth)
-}
+/** Whole bar reserves actual width and height, never scales the foreground
+ * or records another source. The visible slots and hit areas remain anchored. */
+internal fun homeDockScale(pressure: Float, restingWidth: Float, maxWidth: Float): Float =
+    HomeDockMotionPolicy.expansion(pressure,restingWidth,maxWidth,HomeDockMotionPolicy.WIDTH_GAIN)
+
+private class HomeDockCaptureAnchor { var coordinates:LayoutCoordinates?=null }
 
 @Composable
 private fun HomeRouteDock(
     modifier: Modifier, backdrop: LegadoBackdrop?, profile: UiGlassSurfaceSettings,
     snapshot: MainChromeSnapshot, surface: Color, ink: Color, active: Color, inactive: Color,
-    reduced: Boolean, onClick: (Int) -> Unit, onLongClick: (Int) -> Unit, onDragCommit: (Int) -> Unit
+    reduced: Boolean, onClick: (Int) -> Unit, onLongClick: (Int) -> Unit, onDragCommit: (Int) -> Unit,
+    onDockForegroundRecording: ((HomeDockOpticsProbe?) -> Unit)?
 ) {
-    var held by remember { mutableStateOf(false) }
     val animateDock = !reduced && !snapshot.standard
-    val pressure by animateFloatAsState(if (animateDock && held) 1f else 0f,
-        animationSpec = if (animateDock) spring(.82f, 490f) else snap(), label = "home dock pressure")
-    BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
-        val restingWidth = if (snapshot.standard) maxWidth else (maxWidth - 12.dp).coerceAtLeast(1.dp)
-        val restingHeight = if (snapshot.standard) maxHeight else (maxHeight - 4.dp).coerceAtLeast(48.dp)
-        val growth = homeDockScale(pressure, restingWidth.value, maxWidth.value)
-        val shape = RoundedCornerShape(if (snapshot.standard) 0.dp else 26.dp)
-        LegadoBackdropLayer(Modifier.width(restingWidth * growth).height(restingHeight * growth)
-            .align(Alignment.Center), backdrop, shape, surface, foregrounds = listOf(ink, active),
-            controlForegrounds = listOf(inactive, active), tintAlpha = profile.opacityPercent / 100f)
-        // Pointer ownership and actual accessibility tap areas are fixed while
-        // pressed. Neither this observer nor the material claims child events.
-        val observePress = if (!animateDock) Modifier else Modifier.pointerInput(Unit) {
-            try {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
-                    held = true
-                    try {
-                        do {
-                            val event = awaitPointerEvent(PointerEventPass.Final)
-                        } while (event.changes.any { it.pressed })
-                    } finally { held = false }
-                }
-            } finally { held = false }
+    // The real slot-gesture owner drives both material geometry and the selected
+    // lens. No second press recognizer or transformed foreground coordinates.
+    val motion = remember(snapshot.tabs.map { it.menuId to it.enabled }) { MainChromeOpticalMotion() }
+    val pressure = animateFloatAsState(if (animateDock) motion.pressure else 0f,
+        animationSpec = if (animateDock) spring(.70f, 500f) else snap(), label = "home dock pressure")
+    // Real maximum slot is the single capture geometry owner for the entire
+    // press. The moving outer material still uses its actual layout and shape;
+    // its true subregions (including the pressed lens) are sampled from this
+    // stable bounded recording, not recorded again each spring frame.
+    val anchor=remember(backdrop) { HomeDockCaptureAnchor() }
+    val anchorModifier=if(backdrop!=null) Modifier.onGloballyPositioned {
+        anchor.coordinates=it
+        backdrop.consumerCoordinates=it
+        backdrop.updateCapturePlan()
+    } else Modifier
+    DisposableEffect(backdrop,anchor) {
+        onDispose {
+            if(backdrop!=null && backdrop.consumerCoordinates===anchor.coordinates) {
+                backdrop.consumerCoordinates=null
+                backdrop.updateCapturePlan()
+            }
+            anchor.coordinates=null
         }
+    }
+    BoxWithConstraints(modifier.then(anchorModifier), contentAlignment = Alignment.Center) {
+        val restingWidth = if (snapshot.standard) maxWidth else
+            HomeDockMotionPolicy.resting(maxWidth.value,HomeDockMotionPolicy.WIDTH_GAIN).dp.coerceAtLeast(1.dp)
+        val restingHeight = if (snapshot.standard) maxHeight else
+            HomeDockMotionPolicy.resting(maxHeight.value,HomeDockMotionPolicy.HEIGHT_GAIN).dp.coerceAtLeast(48.dp)
+        val maximumWidth=maxWidth
+        val maximumHeight=maxHeight
+        val shape = if (snapshot.standard) RoundedCornerShape(0.dp) else RoundedCornerShape(50)
+        // Read the same pressure State as the moving lens during layout, not
+        // in route composition. Only this material child changes measured
+        // extent; row and capture anchor remain fixed and untranslated.
+        val expandingMaterial=Modifier.layout { measurable,constraints ->
+            val x=homeDockScale(pressure.value,restingWidth.value,maximumWidth.value)
+            val y=HomeDockMotionPolicy.expansion(pressure.value,restingHeight.value,
+                maximumHeight.value,HomeDockMotionPolicy.HEIGHT_GAIN)
+            val anchorWidth=constraints.constrainWidth(maximumWidth.roundToPx())
+            val anchorHeight=constraints.constrainHeight(maximumHeight.roundToPx())
+            val w=(restingWidth*x).roundToPx().coerceIn(0,anchorWidth)
+            val h=(restingHeight*y).roundToPx().coerceIn(0,anchorHeight)
+            val placeable=measurable.measure(Constraints.fixed(w,h))
+            layout(anchorWidth,anchorHeight) {
+                placeable.place((anchorWidth-w)/2,(anchorHeight-h)/2)
+            }
+        }
+        LegadoBackdropLayer(expandingMaterial, backdrop, shape, surface, foregrounds = listOf(ink, active),
+            controlForegrounds = listOf(inactive, active), tintAlpha = profile.opacityPercent / 100f,
+            consumerGeometryManagedExternally = backdrop!=null)
         Box(Modifier.width(restingWidth).height(restingHeight).align(Alignment.Center)
-            .then(observePress).legadoBackdropInteraction(backdrop)
-            .drawWithContent { scale(growth, pivot = center) { this@drawWithContent.drawContent() } }) {
-            MainNativeChrome(snapshot.copy(liquidLensReady = backdrop?.hasRecordedSource() == true),
+            .legadoBackdropInteraction(backdrop)) {
+            MainNativeChrome(snapshot.copy(animate = !reduced && snapshot.animate,
+                liquidLensReady = backdrop?.hasRecordedSource() == true),
                 onClick = onClick, onLongClick = onLongClick, onDragCommit = onDragCommit,
-                routeOwnedMaterial = true)
+                routeOwnedMaterial = true, routeBackdrop = backdrop, routeMotion = motion,
+                routePressure = pressure,
+                onDockForegroundRecording=onDockForegroundRecording,
+                routeLensTint = profile.opacityPercent / 100f)
         }
     }
 }

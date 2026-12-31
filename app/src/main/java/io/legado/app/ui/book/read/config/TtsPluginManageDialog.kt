@@ -180,6 +180,7 @@ import io.legado.tts.plugin.api.TtsRichConfigField
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOn
@@ -1459,7 +1460,11 @@ internal fun TtsVoicePackSpeakersDialog(
     var pendingReview by remember(engine.engineCode) { mutableStateOf<TtsPluginManager.LegacyVoiceReview?>(null) }
     var reviewSelected by remember(engine.engineCode) { mutableStateOf(emptySet<String>()) }
     var reviewAccountConfirmed by remember(engine.engineCode) { mutableStateOf(false) }
-    DisposableEffect(reviewOwner) { onDispose { TtsPluginManager.revokeLegacyReview(reviewOwner) } }
+    val reviewGate = remember(reviewOwner) { LegacyVoiceReviewUiGate<TtsPluginManager.LegacyVoiceReview>() }
+    DisposableEffect(reviewOwner) { onDispose {
+        reviewGate.close()
+        TtsPluginManager.revokeLegacyReview(reviewOwner)
+    } }
     var query by rememberSaveable(engine.engineCode) { mutableStateOf("") }
     var statusFilter by rememberSaveable(engine.engineCode) { mutableStateOf(PluginSpeakerStatus.ENABLED.name) }
     var tuningTarget by remember { mutableStateOf<TtsVoicePackSpeaker?>(null) }
@@ -1483,13 +1488,18 @@ internal fun TtsVoicePackSpeakersDialog(
                 it.code == previewCode && it.speaker != null && it.status != PluginSpeakerStatus.REMOVED && !isPending(it)
             })) stopPreview()
     }
-    LaunchedEffect(management, tuningTarget) {
+    LaunchedEffect(management, tuningTarget, dynamicView) {
         val target = tuningTarget
         if (target != null && management.none {
-                it.code == target.code && it.speaker != null && it.status == PluginSpeakerStatus.ENABLED
+                it.code == target.code && it.speaker != null && it.status == PluginSpeakerStatus.ENABLED && !isPending(it)
             }) tuningTarget = null
     }
-    val closePage: () -> Unit = { if (!operationBusy) { stopPreview(); onDismiss() } }
+    val closePage: () -> Unit = { if (!operationBusy) {
+        reviewGate.close()
+        TtsPluginManager.revokeLegacyReview(reviewOwner)
+        stopPreview()
+        onDismiss()
+    } }
     val speakerListState = rememberLazyListState()
     val tuningMotion = rememberAudioManagementMotion(if (tuningTarget == null) 2 else 3)
     PluginBackHandler(enabled = fullPage && tuningTarget == null, onBack = closePage)
@@ -1616,21 +1626,30 @@ internal fun TtsVoicePackSpeakersDialog(
                     }
                 }
                 if (statusFilter == "PENDING" && management.any(::isPending)) {
-                    Text("旧版音色已保留，当前来源未核对，不能试听或配音。核对仅查询当前音源一次。",
+                    Text("历史音色已保留；待核对或当前来源已缺失的音色不能试听或配音。仅待核对音色可以核对，本次查询当前音源一次。",
                         color = colors.subText, fontSize = 12.sp)
                     TextButton(enabled = !operationBusy && management.any {
                         it.speaker != null && dynamicView?.status(it.code) == TtsPluginManager.DynamicVoiceStatus.UNKNOWN
                     }, onClick = {
-                        operationBusy = true
-                        scope.launch {
-                            try {
-                                val receipt = TtsPluginManager.beginLegacyVoiceReview(reviewOwner, engine.engineCode)
-                                reviewSelected = emptySet()
-                                reviewAccountConfirmed = false
-                                pendingReview = receipt
-                            } catch (cancelled: CancellationException) { throw cancelled }
-                            catch (_: Exception) { message = "未能安全核对历史音色；请检查当前音源、账户和配置，原目录已保留" }
-                            finally { operationBusy = false }
+                        if (!operationBusy && pendingReview == null) reviewGate.begin()?.let { attempt ->
+                            // Cancel only this page's audition, never another owner's global playback.
+                            previewGeneration++
+                            previewCode = null
+                            previewJob?.cancel()
+                            previewJob = null
+                            operationBusy = true
+                            scope.launch {
+                                try {
+                                    val receipt = TtsPluginManager.beginLegacyVoiceReview(reviewOwner, engine.engineCode)
+                                    if (reviewGate.publish(attempt, receipt)) {
+                                        reviewSelected = emptySet()
+                                        reviewAccountConfirmed = false
+                                        pendingReview = receipt
+                                    } else TtsPluginManager.cancelLegacyReview(reviewOwner, receipt)
+                                } catch (cancelled: CancellationException) { throw cancelled }
+                                catch (_: Exception) { message = "未能安全核对历史音色；请检查当前音源、账户和配置，原目录已保留" }
+                                finally { reviewGate.failed(attempt); operationBusy = false }
+                            }
                         }
                     }) { Text("核对历史音色") }
                 }
@@ -1662,10 +1681,18 @@ internal fun TtsVoicePackSpeakersDialog(
                             PluginSpeakerManagementRow(
                                 item = item, tags = tagsByCode[item.code].orEmpty(), colors = colors.copy(page = colors.card),
                                 busy = operationBusy, previewing = previewCode == item.code,
-                                previewUnavailable = if (isPending(item)) "来源未核对" else previewUnavailable,
+                                previewUnavailable = when (dynamicView?.status(item.code)) {
+                                    TtsPluginManager.DynamicVoiceStatus.MISSING -> "当前来源已缺失"
+                                    TtsPluginManager.DynamicVoiceStatus.UNKNOWN -> "来源未核对"
+                                    else -> previewUnavailable
+                                },
                                 pendingReview = isPending(item),
                                 onPreview = { preview(item) },
-                                onTune = { stopPreview(); tuningTarget = item.speaker },
+                                onTune = {
+                                    if (TtsPluginManager.dynamicToneStatus(engine.engineCode, item.code)?.let {
+                                            it != TtsPluginManager.DynamicVoiceStatus.VERIFIED
+                                        } != true) { stopPreview(); tuningTarget = item.speaker }
+                                },
                                 onToggle = { mutate(item) },
                                 onRemove = { removeTarget = item }
                             )
@@ -1678,32 +1705,48 @@ internal fun TtsVoicePackSpeakersDialog(
     }
 
     pendingReview?.let { review ->
-        val dismissReview = {
-            TtsPluginManager.cancelLegacyReview(reviewOwner, review)
-            pendingReview = null
-            reviewSelected = emptySet()
-            reviewAccountConfirmed = false
+        val clearExactReview: () -> Unit = {
+            if (pendingReview === review) {
+                TtsPluginManager.cancelLegacyReview(reviewOwner, review)
+                pendingReview = null
+                reviewSelected = emptySet()
+                reviewAccountConfirmed = false
+            }
         }
+        val dismissReview: () -> Unit = {
+            if (!operationBusy && reviewGate.consume(review)) clearExactReview()
+        }
+        var expired by remember(review) { mutableStateOf(android.os.SystemClock.elapsedRealtime() >= review.expiresAtElapsedMs) }
+        LaunchedEffect(review) {
+            delay((review.expiresAtElapsedMs - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+            expired = true
+            if (!operationBusy && reviewGate.isCurrent(review)) TtsPluginManager.cancelLegacyReview(reviewOwner, review)
+        }
+        fun editableReview() = !operationBusy && !expired &&
+            android.os.SystemClock.elapsedRealtime() < review.expiresAtElapsedMs && reviewGate.isCurrent(review)
         AlertDialog(
-            onDismissRequest = { if (!operationBusy) dismissReview() },
+            onDismissRequest = dismissReview,
             title = { Text("确认历史音色来源") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("当前音源：${review.currentSource}。这些 ID、名称与可核对参数相符，但无法证明旧账户与当前账户相同。确认后仅所选历史音色恢复来源资格，旧绑定可能恢复播放；不会修改配音方案、调音或停用状态。跳过 ${review.skipped} 个无法核对的历史音色。")
+                    Text("本次核对的当前音源（引擎实例、插件包及版本）：\n${review.currentSource}")
+                    Text("所列历史音色的编号与已核对资料相符，但无法证明旧账户与当前账户相同。确认后仅所选历史音色恢复来源资格，原有绑定可能恢复播放；不会修改配音方案、调音或停用状态。跳过 ${review.skipped} 个无法核对的历史音色。")
+                    if (expired) Text("本次核对已过期，请取消后重新核对。", color = colors.danger)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(reviewAccountConfirmed, onCheckedChange = { reviewAccountConfirmed = it },
-                            enabled = !operationBusy)
-                        Text("我确认当前账户就是这些历史音色原先使用的账户")
+                        Checkbox(reviewAccountConfirmed, onCheckedChange = { if (editableReview()) reviewAccountConfirmed = it },
+                            enabled = !operationBusy && !expired)
+                        Text("我同意所选历史绑定使用当前音源账户返回的对应音色")
                     }
-                    TextButton(enabled = !operationBusy, onClick = {
+                    TextButton(enabled = !operationBusy && !expired, onClick = {
+                        if (!editableReview()) return@TextButton
                         reviewSelected = if (reviewSelected.size == review.candidates.size) emptySet()
                             else review.candidates.mapTo(hashSetOf()) { it.rowId }
                     }) { Text(if (reviewSelected.size == review.candidates.size) "取消全选" else "全选可核对音色") }
                     LazyColumn(Modifier.heightIn(max = 232.dp)) {
                         itemsIndexed(review.candidates, key = { _, item -> item.rowId }) { _, item ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(item.rowId in reviewSelected, enabled = !operationBusy, onCheckedChange = {
-                                    reviewSelected = if (it) reviewSelected + item.rowId else reviewSelected - item.rowId
+                                Checkbox(item.rowId in reviewSelected, enabled = !operationBusy && !expired, onCheckedChange = {
+                                    if (editableReview()) reviewSelected = if (it) reviewSelected + item.rowId else reviewSelected - item.rowId
                                 })
                                 Text("${item.name} · ${item.code}", maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
@@ -1712,7 +1755,8 @@ internal fun TtsVoicePackSpeakersDialog(
                 }
             },
             confirmButton = {
-                TextButton(enabled = !operationBusy && reviewAccountConfirmed && reviewSelected.isNotEmpty(), onClick = {
+                TextButton(enabled = !operationBusy && !expired && reviewAccountConfirmed && reviewSelected.isNotEmpty(), onClick = {
+                    if (!editableReview() || !reviewAccountConfirmed || reviewSelected.isEmpty() || !reviewGate.consume(review)) return@TextButton
                     val selected = reviewSelected.toSet()
                     val acknowledged = reviewAccountConfirmed
                     operationBusy = true
@@ -1724,7 +1768,7 @@ internal fun TtsVoicePackSpeakersDialog(
                             message = "已核对 $verified 个音色；原有配音与停用状态已保留"
                         } catch (cancelled: CancellationException) { throw cancelled }
                         catch (_: Exception) { message = "核对已失效或来源有变更，请重新核对" }
-                        finally { dismissReview(); operationBusy = false }
+                        finally { clearExactReview(); operationBusy = false }
                     }
                 }) { Text("确认所选 (${reviewSelected.size})") }
             },
@@ -1849,10 +1893,10 @@ internal fun PluginSpeakerManagementRow(
             accent = readableSettingColor(colors.accent, colors.page)
         )
     }
-    val meta = remember(sp, item.name, item.code, tags, item.status, pendingReview) {
+    val meta = remember(sp, item.name, item.code, tags, item.status, pendingReview, previewUnavailable) {
         buildList {
             if (sp == null) add("不在当前音色目录中")
-            if (pendingReview) add("来源未核对")
+            if (pendingReview) add(previewUnavailable ?: "来源未核对")
             if (item.status == PluginSpeakerStatus.DISABLED) add("已停用")
             if (item.status == PluginSpeakerStatus.REMOVED) add("已移除")
             sp?.groupName?.takeIf { it.isNotBlank() }?.let { add(it) }

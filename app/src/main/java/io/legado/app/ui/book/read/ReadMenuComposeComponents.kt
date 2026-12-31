@@ -1,17 +1,14 @@
 package io.legado.app.ui.book.read
 
-import android.widget.ImageView
-import androidx.appcompat.widget.AppCompatImageView
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -32,13 +29,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -51,9 +52,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
-import io.legado.app.ui.widget.compose.releaseComposeImage
-import android.graphics.PorterDuff
 import io.legado.app.R
 import io.legado.app.data.entities.ReadMenuCustomButton
 import io.legado.app.help.book.library.LibraryCloudState
@@ -66,13 +64,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import kotlin.math.roundToInt
 import io.legado.app.ui.widget.compose.toMiuixPalette
-import io.legado.app.utils.dpToPx
 
-private const val MENU_BUTTONS_PER_PAGE = 4
-internal fun readerMenuButtonsPerPage(widthDp: Float, fontScale: Float): Int {
-    val minimumDp = if (fontScale > 1.3f) 88f else 64f
-    return (widthDp / minimumDp).toInt().coerceIn(1, MENU_BUTTONS_PER_PAGE)
-}
 private val READ_MENU_BUTTON_MIN_HEIGHT = 52.dp
 private val READ_MENU_TITLE_ICON_SIZE = 22.dp
 private val READ_MENU_TITLE_TOUCH_SIZE = 48.dp
@@ -316,7 +308,9 @@ fun ReadMenuActionBar(
     actions: ReadMenuActionBarActions,
     style: AppDialogStyle,
     modifier: Modifier = Modifier,
-    surfaceColor: Color = style.surface
+    surfaceColor: Color = style.surface,
+    knownCardWidthPx:Int?=null,
+    onWidthMismatch:(()->Unit)?=null
 ) {
     val context = LocalContext.current
     var sourcePopupHandle by remember { mutableStateOf<ModernActionPopup.Handle?>(null) }
@@ -455,8 +449,8 @@ fun ReadMenuActionBar(
             Box(modifier = Modifier.fillMaxWidth()) { rowContent(0.dp) }
         } else {
             // Source controls still use the exact actual viewport constraint.
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                rowContent((maxWidth / 3f).coerceIn(72.dp, 180.dp))
+            ReaderMenuWidthBox(Modifier.fillMaxWidth(),knownCardWidthPx,onWidthMismatch) { actualWidth ->
+                rowContent((actualWidth / 3f).coerceIn(72.dp, 180.dp))
             }
         }
     }
@@ -613,19 +607,19 @@ fun ReadMenuButtonGrid(
     onLongClick: (ReadMenuButtonConfig.ButtonRef) -> Boolean,
     modifier: Modifier = Modifier,
     inactivePrime:Boolean=false,
-    onViewportObserved: (() -> Unit)? = null
+    onViewportObserved: (() -> Unit)? = null,
+    knownViewportWidthPx:Int?=null,
+    onWidthMismatch:(()->Unit)?=null
 ) {
     val hasFirstRow = firstRow.isNotEmpty()
     val hasSecondRow = secondRow.isNotEmpty()
     if (!hasFirstRow && !hasSecondRow) return
 
-    // Both full-width rows share the exact same viewport. Resolve their
-    // common constraints once; keep the real font-scale/width thresholds
-    // and paging behavior, but avoid a second nested subcomposition.
-    BoxWithConstraints(modifier.fillMaxWidth()) {
-        // Debug first-observation hook only; never changes measurement or state.
-        onViewportObserved?.invoke()
-        val perPage = readerMenuButtonsPerPage(maxWidth.value, LocalDensity.current.fontScale)
+    // The actual root owns ordinary responsive width. Both rows use its
+    // verified exact body constraints without another SubcomposeLayout.
+    // Keep the real font-scale/width thresholds and independent pager behavior.
+    ReaderMenuWidthBox(modifier.fillMaxWidth(),knownViewportWidthPx,onWidthMismatch,onViewportObserved) { actualWidth ->
+        val perPage = readerMenuButtonsPerPage(actualWidth.value, LocalDensity.current.fontScale)
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -719,8 +713,8 @@ private fun ReadMenuButton(
 ) {
     val title = readMenuButtonTitle(ref, customButtonMetadata)
     val iconRes = readMenuButtonIconRes(ref, autoPageActive, isNightTheme)
-    val customIconPath = if (ref.type == ReadMenuButtonConfig.TYPE_CUSTOM) {
-        ref.id.toLongOrNull()?.let { customButtonMetadata[it]?.iconPath }
+    val customButton = if (ref.type == ReadMenuButtonConfig.TYPE_CUSTOM) {
+        ref.id.toLongOrNull()?.let { customButtonMetadata[it] }
     } else null
 
     Column(
@@ -734,22 +728,8 @@ private fun ReadMenuButton(
             .padding(vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        AndroidView(
-            factory = { context ->
-                AppCompatImageView(context).apply {
-                    layoutParams = android.view.ViewGroup.LayoutParams(22.dpToPx(), 22.dpToPx())
-                    scaleType = ImageView.ScaleType.CENTER_INSIDE
-                }
-            },
-            update = { imageView ->
-                imageView.setImageDrawable(
-                    ReadMenuButtonIconHelper.drawable(imageView.context, ref, iconRes, customIconPath)
-                )
-                imageView.setColorFilter(style.primaryText.toArgb(), PorterDuff.Mode.SRC_IN)
-            },
-            onRelease = { it.releaseComposeImage() },
-            modifier = Modifier.size(22.dp)
-        )
+        ReaderMenuActionIcon(ref,iconRes,customButton?.iconPath,customButton?.updateTime?:0L,
+            isNightTheme,style.primaryText)
         Text(
             text = title,
             color = style.primaryText,
@@ -762,6 +742,36 @@ private fun ReadMenuButton(
                 .fillMaxWidth()
         )
     }
+}
+
+private data class ReaderMenuDecodedIcon(val request:ReaderMenuIconRequest,val bitmap:android.graphics.Bitmap)
+
+@Composable
+private fun ReaderMenuActionIcon(ref:ReadMenuButtonConfig.ButtonRef,iconRes:Int,customIconPath:String?,
+    revision:Long,isNightTheme:Boolean,tint:Color) {
+    val path=readerMenuIconPath(ref,customIconPath,isNightTheme)
+    val modifier=Modifier.size(22.dp)
+    val colorFilter=ColorFilter.tint(tint,BlendMode.SrcIn)
+    // Builtin vectors take the ordinary Compose draw path; no ImageView,
+    // native layout child, file read or effect per stock button.
+    if(path==null) {
+        Image(painterResource(readerMenuComposeFallbackRes(iconRes)),contentDescription=null,
+            modifier=modifier,contentScale=ContentScale.Inside,colorFilter=colorFilter)
+        return
+    }
+    val request=ReaderMenuIconRequest(path,revision)
+    val decoded by produceState<ReaderMenuDecodedIcon?>(initialValue=null,request) {
+        value=null
+        val bitmap=ReadMenuButtonIconHelper.composeBitmap(request.path,revision=request.revision)
+        value=bitmap?.let{ReaderMenuDecodedIcon(request,it)}
+    }
+    // A previous request cannot draw after a theme/icon path change, even
+    // before the new producer runs. Fixed size preserves the actual row geometry.
+    val current=decoded?.takeIf{it.request==request}?.bitmap
+    if(current!=null)Image(current.asImageBitmap(),contentDescription=null,
+        modifier=modifier,contentScale=ContentScale.Inside,colorFilter=colorFilter)
+    else Image(painterResource(readerMenuComposeFallbackRes(iconRes)),contentDescription=null,
+        modifier=modifier,contentScale=ContentScale.Inside,colorFilter=colorFilter)
 }
 
 @Composable

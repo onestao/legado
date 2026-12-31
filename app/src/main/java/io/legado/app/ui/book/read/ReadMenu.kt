@@ -40,7 +40,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
@@ -438,14 +437,15 @@ class ReadMenu @JvmOverloads constructor(
     private val routeChrome = ReaderRouteChromeState()
     private val menuComposition = ReaderRouteChromeComposition(this) {
         LegadoComposeTheme {
-            // Stable route shell; hidden chrome has no active material consumer.
-            if (routeChrome.snapshot.phase != ReaderRouteChromePhase.HIDDEN) {
+            // The actual root width policy lives with the route. Hidden
+            // chrome retains no controls, icon requests or material consumer.
+            ReaderMenuViewportHost(routeChrome.snapshot.phase != ReaderRouteChromePhase.HIDDEN) { viewport ->
                 // A close/reopen can be coalesced before Compose disposes
                 // the hidden subtree. New presentation identity resets all
                 // remembered geometry and native controller; reversal keeps it.
                 key(presentationEpoch) {
                     noteOpeningDetail("themeEnter", presentationEpoch)
-                    ReadMenuContent()
+                    ReadMenuContent(viewportPolicy=viewport)
                 }
             }
         }
@@ -1973,7 +1973,16 @@ class ReadMenu @JvmOverloads constructor(
     // region Compose content
     @OptIn(ExperimentalLayoutApi::class)
     @Composable
-    private fun ReadMenuContent(prime:Boolean=false) {
+    private fun ReadMenuContent(prime:Boolean=false,viewportPolicy:ReaderMenuViewportPolicy?=null) {
+        var viewportRejected by remember { mutableStateOf(false) }
+        val viewport=viewportPolicy?.takeUnless{prime||viewportRejected}
+        fun rejectViewport() {
+            if(!viewportRejected) {
+                viewportRejected=true
+                if(io.legado.app.BuildConfig.DEBUG)android.util.Log.w("LegadoReaderMenuLayout",
+                    "actual constraint differs from route viewport; use actual local constraint fallback")
+            }
+        }
         val compositionColorTick = colorTick
         val compositionEpoch = presentationEpoch
         noteOpeningDetail("contentEnter", compositionEpoch)
@@ -2321,6 +2330,7 @@ class ReadMenu @JvmOverloads constructor(
                                 !isAttachedToWindow || !isShown ||
                                 !topMenuVisibility.targetState || !bottomMenuVisibility.targetState)
                                 return@ready reject("STALE_OPENING")
+                            if(viewport!=null&&viewportRejected)return@ready reject("VIEWPORT_POLICY_MISMATCH")
                             val insetProof = currentOpeningInsetsProof(stableBars) ?: return@ready reject(openingInsetsRejectReason)
                             val top = measuredTop
                             val bottom = measuredBottom
@@ -2428,16 +2438,15 @@ class ReadMenu @JvmOverloads constructor(
                 // contrast. Only the control card below is floating and sampled.
                 Column(Modifier.fillMaxWidth()) {
                     Spacer(Modifier.fillMaxWidth().height(statusBarHeight).background(style.surface))
-                    BoxWithConstraints(Modifier.fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
-                        if (io.legado.app.BuildConfig.DEBUG)
-                            noteOpeningExtraDetail(compositionEpoch,4)
-                        val sideInset = when {
-                            AppConfig.isEInkMode || maxWidth < 320.dp -> 0.dp
-                            maxWidth < 350.dp -> 4.dp
-                            else -> 12.dp
-                        }
-                        val topRadius = if (AppConfig.isEInkMode || maxWidth < 320.dp) 0.dp
+                    ReaderMenuWidthBox(Modifier.fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+                        viewport?.safeWidthPx,::rejectViewport,
+                        if(io.legado.app.BuildConfig.DEBUG) {
+                            { noteOpeningExtraDetail(compositionEpoch,4); Unit }
+                        } else null
+                    ) { actualWidth ->
+                        val sideInset=readerMenuTopSideInset(actualWidth,AppConfig.isEInkMode)
+                        val topRadius = if (AppConfig.isEInkMode || actualWidth < 320.dp) 0.dp
                             else style.panelRadius.coerceIn(20.dp,28.dp)
                         Box(Modifier.fillMaxWidth()
                             .padding(horizontal = sideInset, vertical = if (topRadius > 0.dp) 4.dp else 0.dp)
@@ -2448,6 +2457,7 @@ class ReadMenu @JvmOverloads constructor(
                             }
                             .onSizeChanged {
                                 if(prime){retainedMenuOwner?.notePrimeSize(true,it.width,it.height);return@onSizeChanged}
+                                if(viewport!=null&&it.width>0&&it.width!=viewport.topCardWidthPx)rejectViewport()
                                 retainedMenuOwner?.noteOpenSize(true,it.width,it.height)
                                 if (io.legado.app.BuildConfig.DEBUG) {
                                     noteOpeningMeasure(ReaderMenuGlassSlot.TOP,it)
@@ -2549,7 +2559,9 @@ class ReadMenu @JvmOverloads constructor(
                             ),
                             style = topStyle,
                             modifier = Modifier.fillMaxWidth(),
-                            surfaceColor = surfaceColor
+                            surfaceColor = surfaceColor,
+                            knownCardWidthPx = viewport?.topCardWidthPx,
+                            onWidthMismatch = ::rejectViewport
                         )
                     }
                 }
@@ -2586,8 +2598,10 @@ class ReadMenu @JvmOverloads constructor(
                     } else null
                 ReadMenuBottomPanel(style = bottomStyle, backdrop = layer, foregroundModifier = foregroundMotion,
                     reserveSystemBars = staged, platformStableBottomPx = stableBars?.bottom, directional = directional,
-                    prime=prime, compositionEpoch=compositionEpoch, onSize = size@{
+                    prime=prime, compositionEpoch=compositionEpoch,
+                    viewportPolicy=viewport,onViewportMismatch=::rejectViewport,onSize = size@{
                     if(prime){retainedMenuOwner?.notePrimeSize(false,it.width,it.height);return@size}
+                    if(viewport!=null&&it.width>0&&it.width!=viewport.bottomCardWidthPx)rejectViewport()
                     retainedMenuOwner?.noteOpenSize(false,it.width,it.height)
                     if (io.legado.app.BuildConfig.DEBUG) noteOpeningMeasure(ReaderMenuGlassSlot.BOTTOM,it)
                     if (measuredBottom != it) measuredBottom = it
@@ -2607,6 +2621,8 @@ class ReadMenu @JvmOverloads constructor(
         directional: ReaderMenuDirectionalMotion? = null,
         prime:Boolean=false,
         compositionEpoch: Long,
+        viewportPolicy:ReaderMenuViewportPolicy?,
+        onViewportMismatch:()->Unit,
         onSize: (IntSize) -> Unit
     ) {
         if (io.legado.app.BuildConfig.DEBUG && !prime) noteOpeningExtraDetail(compositionEpoch,9)
@@ -2744,6 +2760,8 @@ class ReadMenu @JvmOverloads constructor(
                         isNightTheme = AppConfig.isNightTheme,
                         style = style,
                         inactivePrime=prime,
+                        knownViewportWidthPx=viewportPolicy?.buttonGridWidthPx,
+                        onWidthMismatch=onViewportMismatch,
                         onViewportObserved = if (io.legado.app.BuildConfig.DEBUG && !prime) {
                             { noteOpeningExtraDetail(compositionEpoch,11); Unit }
                         } else null,

@@ -21,6 +21,7 @@ import io.legado.app.data.entities.TtsPluginTrust
 import io.legado.app.data.entities.TtsVoicePackEngine
 import io.legado.app.data.entities.TtsVoicePackSpeaker
 import io.legado.app.exception.NoStackTraceException
+import io.legado.app.constant.EventBus
 import io.legado.app.help.readaloud.ReadAloudConfigChangeNotifier
 import io.legado.app.help.readaloud.plugin.file.FileTtsCacheIdentity
 import io.legado.app.help.readaloud.plugin.file.FileTtsEngineProvider
@@ -122,7 +123,10 @@ object TtsPluginManager {
     internal class LegacyVoiceReview internal constructor(
         internal val ticket: LegacyDynamicVoiceReview.Receipts.Ticket,
         val currentSource: String, val candidates: List<LegacyVoiceCandidate>, val skipped: Int
-    ) { override fun toString() = "LegacyVoiceReview(REDACTED)" }
+    ) {
+        val expiresAtElapsedMs: Long get() = ticket.expires
+        override fun toString() = "LegacyVoiceReview(REDACTED)"
+    }
     private class LegacyCapture(
         val owner: DynamicOwner, val engine: TtsVoicePackEngine, val before: TtsDynamicCatalogSource?,
         val source: DynamicSpeakerCatalogSafety.SourceIncarnation, val generation: Long,
@@ -165,14 +169,18 @@ object TtsPluginManager {
                 val engine = dao.matchingDynamicEngineRows(engineCode).singleOrNull()
                     ?.takeIf { it.engineCode == engineCode }
                     ?: throw TtsPluginException("音源实例不唯一")
-                // No guessed importer ID, no repaired invalid/foreign marker after known account change.
+                // No guessed importer ID. Adoption of current source never proves an old account.
                 require(engine.sourcePluginId == stamp.pluginId || engine.sourcePluginId == stamp.pkg) {
                     "历史音源归属不明确，不能核对旧绑定"
                 }
                 val sources = dao.matchingDynamicSources(engineCode)
                 val oldSource = sources.singleOrNull()
-                require(sources.isEmpty() || (sources.size == 1 && oldSource?.engineCode == engineCode &&
-                    sourceMatches(oldSource, stamp))) { "旧来源已变更，不能重新激活旧绑定" }
+                require(sources.size <= 1) { "历史音源实例不唯一" }
+                val sourceDisposition = LegacyDynamicVoiceReview.sourceDisposition(oldSource, engineCode,
+                    stamp.pkg, stamp.pluginId, stamp.cert, stamp.version, stamp.updated)
+                require(sourceDisposition != LegacyDynamicVoiceReview.SourceDisposition.REJECT) {
+                    "旧来源的插件身份已变化，请明确重新绑定音色"
+                }
                 require(ownerCurrent(stamp) && ownerMatchesEngine(engineCode, stamp, engine) &&
                     dynamicNoPack(engineCode, engine)) { "当前音源不可核对" }
                 val view = catalogViewUnderFence(engineCode, stamp)
@@ -183,8 +191,11 @@ object TtsPluginManager {
                 }
                 val rows = allRows.filter { view.status(it.code) == DynamicVoiceStatus.UNKNOWN }
                 require(rows.isNotEmpty()) { "没有待核对的历史音色" }
-                val source = DynamicSpeakerCatalogSafety.SourceIncarnation(oldSource?.sourceId
-                    ?: UUID.randomUUID().toString().replace("-", ""))
+                val source = DynamicSpeakerCatalogSafety.SourceIncarnation(
+                    LegacyDynamicVoiceReview.sourceIdForReview(oldSource, sourceDisposition) {
+                        UUID.randomUUID().toString().replace("-", "")
+                    }
+                )
                 LegacyCapture(stamp, engine, oldSource, source, checkNotNull(dao.dynamicGeneration()),
                     TtsEngineMetadataStore.version.value, rows, legacyReceipts.begin(owner.owner, engineCode))
             }
@@ -232,7 +243,7 @@ object TtsPluginManager {
                             "核对已过期或音源已变更"
                         }
                         published = true
-                        LegacyVoiceReview(capture.ticket, capture.engine.name.ifBlank { engineCode },
+                        LegacyVoiceReview(capture.ticket, "${capture.engine.name.ifBlank { engineCode }} · ${capture.engine.engineCode} · ${stamp.pkg} · 版本 ${stamp.version}",
                             java.util.Collections.unmodifiableList(matches.values.map { LegacyVoiceCandidate(it.row.id, it.row.code, it.row.name) }),
                             capture.rows.size - matches.size)
                     }
@@ -244,14 +255,14 @@ object TtsPluginManager {
     }
     /** No provider call/refetch; all selected identities must match the same one-shot receipt. */
     internal fun confirmLegacyVoiceReview(owner: LegacyReviewOwner, review: LegacyVoiceReview,
-        selectedRowIds: Set<String>, sameAccountConfirmed: Boolean): Int {
+        selectedRowIds: Set<String>, acknowledgedCurrentSource: Boolean): Int {
         val selected = selectedRowIds.toSet()
         val count = appDb.runInTransaction(Callable {
             withSpeakerPolicyCommit { synchronized(dynamicPublicationLock) {
                 val receipt = legacyReceipts.consume(owner.owner, review.ticket)
                     ?: throw TtsPluginException("核对已过期或已取消，请重新核对")
-                require(LegacyDynamicVoiceReview.selectionAllowed(receipt.matches.keys, selected, sameAccountConfirmed)) {
-                    "请明确确认当前账户与所选音色"
+                require(LegacyDynamicVoiceReview.selectionAllowed(receipt.matches.keys, selected, acknowledgedCurrentSource)) {
+                    "请明确确认采用当前来源中的所选音色"
                 }
                 val capture = receipt.capture
                 require(legacyCaptureCurrent(capture)) { "音源或历史音色已变化，请重新核对" }
@@ -279,7 +290,9 @@ object TtsPluginManager {
             } }
         })
         bumpCatalogVersion()
-        ReadAloudConfigChangeNotifier.notifySpeech()
+        // Catalog evidence changes availability for later admissions without
+        // rebuilding the currently playing speech plan.
+        ReadAloudConfigChangeNotifier.notify(EventBus.READ_ALOUD_CONFIG_SCOPE_SPEAKER_CATALOG)
         return count
     }
 

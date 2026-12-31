@@ -818,10 +818,12 @@ internal fun LegadoBackdropLayer(
     modifier: Modifier, backdrop: LegadoBackdrop?, shape: Shape, containerColor: Color,
     foregrounds: List<Color>, controlForegrounds: List<Color> = emptyList(),
     lensEnabled: Boolean = true, tintAlpha: Float = .44f, readerOpacityPercent: Int? = null,
-    highlightEnabled: Boolean = true, leadingFeatherEnabled: Boolean = false
+    highlightEnabled: Boolean = true, leadingFeatherEnabled: Boolean = false,
+    consumerGeometryManagedExternally: Boolean = false
 ) = LegadoBackdropLayer(modifier, backdrop, shape, containerColor, foregrounds, controlForegrounds,
     lensEnabled, tintAlpha, sourceBackgrounds = UnknownBackdropBounds, readerOpacityPercent = readerOpacityPercent,
-    highlightEnabled = highlightEnabled, leadingFeatherEnabled = leadingFeatherEnabled)
+    highlightEnabled = highlightEnabled, leadingFeatherEnabled = leadingFeatherEnabled,
+    consumerGeometryManagedExternally = consumerGeometryManagedExternally)
 
 /** Known-source overload: caller must supply opaque conservative RGB envelope corners for
  * all actual composited source pixels. Unknown or malformed samples use black/white bounds. */
@@ -831,7 +833,7 @@ internal fun LegadoBackdropLayer(
     foregrounds: List<Color>, controlForegrounds: List<Color> = emptyList(),
     lensEnabled: Boolean = true, tintAlpha: Float = .44f, sourceBackgrounds: List<Color>,
     readerOpacityPercent: Int? = null, highlightEnabled: Boolean = true,
-    leadingFeatherEnabled: Boolean = false
+    leadingFeatherEnabled: Boolean = false, consumerGeometryManagedExternally: Boolean = false
 ) {
     val opaque = containerColor.copy(alpha = 1f)
     Box(modifier.drawWithContent {
@@ -845,7 +847,8 @@ internal fun LegadoBackdropLayer(
             drawOutline(shape.createOutline(size, layoutDirection, this), opaque)
         }
     }.legadoBackdropMaterial(backdrop, shape, containerColor, foregrounds, lensEnabled,
-        tintAlpha, controlForegrounds, sourceBackgrounds, readerOpacityPercent, highlightEnabled))
+        tintAlpha, controlForegrounds, sourceBackgrounds, readerOpacityPercent, highlightEnabled,
+        consumerGeometryManagedExternally))
 }
 
 private class BackdropDrawPass {
@@ -870,7 +873,8 @@ internal fun Modifier.legadoBackdropMaterial(backdrop: LegadoBackdrop?, shape: S
 internal fun Modifier.legadoBackdropMaterial(backdrop: LegadoBackdrop?, shape: Shape,
     containerColor: Color, foregrounds: List<Color> = emptyList(), lensEnabled: Boolean = true,
     tintAlpha: Float = .44f, controlForegrounds: List<Color>, sourceBackgrounds: List<Color>,
-    readerOpacityPercent: Int? = null, highlightEnabled: Boolean = true): Modifier {
+    readerOpacityPercent: Int? = null, highlightEnabled: Boolean = true,
+    consumerGeometryManagedExternally: Boolean = false): Modifier {
     val opaque = containerColor.copy(alpha = 1f)
     if (backdrop == null || (!backdrop.directMode && !backdrop.stripMode)) {
         SideEffect { backdrop?.renderedThisPass = false }
@@ -887,10 +891,15 @@ internal fun Modifier.legadoBackdropMaterial(backdrop: LegadoBackdrop?, shape: S
     val reduced = reducedChromeMotion()
     val animatedAngle by animateFloatAsState(if (reduced) 45f else backdrop.lightDirection,
         animationSpec = if (reduced) snap() else tween(180), label = "glassDirection")
-    val geometry = this.onGloballyPositioned {
+    // Default: exactly the existing material owns capture geometry. A home
+    // dock may lease one fixed maximum real-layout anchor while its actual
+    // rounded effect moves within that recorded rect. Backdrop.drawBackdrop
+    // still checks the actual consumer coordinates and recorded coverage.
+    val positionOwner = if (consumerGeometryManagedExternally) this else this.onGloballyPositioned {
         backdrop.consumerCoordinates = it
         backdrop.updateCapturePlan()
-    }.drawWithContent {
+    }
+    val geometry = positionOwner.drawWithContent {
         // Check the actual drawing canvas, not just View.isHardwareAccelerated.
         // This per-pass guard also protects Android software snapshots of hardware Views.
         val next = drawContext.canvas.nativeCanvas.isHardwareAccelerated

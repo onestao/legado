@@ -2,13 +2,56 @@ package io.legado.app.help.readaloud.plugin
 
 import com.google.gson.JsonParser
 import io.legado.app.data.entities.TtsVoicePackSpeaker
+import io.legado.app.data.entities.TtsDynamicCatalogSource
 import io.legado.tts.plugin.api.TtsSpeakerDescriptor
 import io.legado.tts.plugin.api.TtsVoiceStyle
 import java.util.Locale
 
-/** V2 has no old-account provenance. Explicit acknowledgement is necessary, but only exact
+/** V2 has no old-account provenance. Explicit adoption of the currently observed source is necessary, but only exact
  * descriptor matches with supported local metadata are eligible. No descriptor fields are rewritten. */
 internal object LegacyDynamicVoiceReview {
+    /** This is a local source-marker comparison, not proof of the old account.
+     * Revalidation can recreate evidence invalidated by config/restore only for
+     * the same installed package, plugin, signing pin, version and installation.
+     * An invalid marker is never itself re-used as verified presence. */
+    enum class SourceDisposition { NEW, REUSE, REJECT }
+
+    fun sourceDisposition(
+        marker: TtsDynamicCatalogSource?,
+        engineCode: String,
+        ownerPackage: String,
+        pluginId: String,
+        certSha256: String,
+        versionCode: Long,
+        packageLastUpdate: Long
+    ): SourceDisposition {
+        if (engineCode.isBlank() || ownerPackage.isBlank() || pluginId.isBlank() || certSha256.isBlank())
+            return SourceDisposition.REJECT
+        if (marker == null) return SourceDisposition.NEW
+        if (marker.engineCode != engineCode || marker.ownerPackage != ownerPackage ||
+            marker.pluginId != pluginId || !marker.certSha256.equals(certSha256, ignoreCase = true) ||
+            marker.versionCode != versionCode || marker.packageLastUpdate != packageLastUpdate ||
+            !marker.sourceId.matches(Regex("[0-9a-f]{32}")))
+            return SourceDisposition.REJECT
+        return if (marker.valid) SourceDisposition.REUSE else SourceDisposition.NEW
+    }
+
+    /** One proposed incarnation; invalidated old evidence can never be reused. */
+    fun sourceIdForReview(
+        marker: TtsDynamicCatalogSource?,
+        disposition: SourceDisposition,
+        mint: () -> String
+    ): String {
+        return when (disposition) {
+            SourceDisposition.REJECT -> throw IllegalArgumentException("历史音源归属不匹配")
+            SourceDisposition.REUSE -> checkNotNull(marker).also { require(it.valid) }.sourceId
+            SourceDisposition.NEW -> {
+                require(marker == null || !marker.valid)
+                mint().also { require(it.matches(Regex("[0-9a-f]{32}")) && it != marker?.sourceId) }
+            }
+        }
+    }
+
     private fun strictStyles(raw: String): List<TtsVoiceStyle>? = runCatching {
         if (raw.isBlank()) return@runCatching emptyList()
         val array = JsonParser.parseString(raw).asJsonArray
@@ -39,8 +82,8 @@ internal object LegacyDynamicVoiceReview {
     fun styleAllowed(row: TtsVoicePackSpeaker, style: String): Boolean =
         style.isBlank() || strictStyles(row.stylesJson)?.any { it.code == style } == true
 
-    fun selectionAllowed(availableIds: Set<String>, selectedIds: Set<String>, sameAccountConfirmed: Boolean): Boolean =
-        sameAccountConfirmed && selectedIds.isNotEmpty() && availableIds.containsAll(selectedIds)
+    fun selectionAllowed(availableIds: Set<String>, selectedIds: Set<String>, acknowledgedCurrentSource: Boolean): Boolean =
+        acknowledgedCurrentSource && selectedIds.isNotEmpty() && availableIds.containsAll(selectedIds)
 
     /** Generation/owner checks happen in manager's Room writer fence. This private receipt
      * store is only a one-shot, exact-screen, bounded-time admission primitive. */

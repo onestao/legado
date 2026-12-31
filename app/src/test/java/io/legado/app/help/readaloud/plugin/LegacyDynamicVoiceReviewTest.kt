@@ -1,6 +1,7 @@
 package io.legado.app.help.readaloud.plugin
 
 import io.legado.app.data.entities.TtsVoicePackSpeaker
+import io.legado.app.data.entities.TtsDynamicCatalogSource
 import io.legado.tts.plugin.api.TtsSpeakerDescriptor
 import io.legado.tts.plugin.api.TtsVoiceStyle
 import org.junit.Assert.*
@@ -63,11 +64,52 @@ class LegacyDynamicVoiceReviewTest {
         r.invalidate("foo")
         assertNull(r.consume(a,ticket))
     }
-    @Test fun selectionMustBeExplicitNonEmptySubsetAndAccountAcknowledged() {
+    @Test fun selectionMustBeExplicitNonEmptySubsetAndCurrentSourceAcknowledged() {
         val available = setOf("row-a", "row-b")
         assertFalse(LegacyDynamicVoiceReview.selectionAllowed(available,emptySet(),true))
         assertFalse(LegacyDynamicVoiceReview.selectionAllowed(available,setOf("row-a"),false))
         assertFalse(LegacyDynamicVoiceReview.selectionAllowed(available,setOf("row-a","foreign-row"),true))
         assertTrue(LegacyDynamicVoiceReview.selectionAllowed(available,setOf("row-a"),true))
+    }
+    private fun marker(valid: Boolean = true) = TtsDynamicCatalogSource(
+        engineCode = "engine", sourceId = "a".repeat(32), ownerPackage = "fixture.owner",
+        pluginId = "fixture.plugin", certSha256 = "b".repeat(64), versionCode = 3,
+        packageLastUpdate = 19, established = true, valid = valid
+    )
+
+    private fun sourceDisposition(marker: TtsDynamicCatalogSource?) = LegacyDynamicVoiceReview.sourceDisposition(
+        marker, "engine", "fixture.owner", "fixture.plugin", "B".repeat(64), 3, 19
+    )
+
+    @Test fun invalidatedSameInstalledSourceRequiresFreshEvidenceIdentity() {
+        assertEquals(LegacyDynamicVoiceReview.SourceDisposition.NEW, sourceDisposition(null))
+        assertEquals(LegacyDynamicVoiceReview.SourceDisposition.REUSE, sourceDisposition(marker()))
+        assertEquals(LegacyDynamicVoiceReview.SourceDisposition.NEW, sourceDisposition(marker(valid = false)))
+        val old = marker(valid = false)
+        assertEquals("c".repeat(32), LegacyDynamicVoiceReview.sourceIdForReview(old, sourceDisposition(old)) { "c".repeat(32) })
+        val valid = marker()
+        assertEquals(valid.sourceId, LegacyDynamicVoiceReview.sourceIdForReview(valid, sourceDisposition(valid)) { error("must not mint") })
+        try {
+            LegacyDynamicVoiceReview.sourceIdForReview(old, sourceDisposition(old)) { old.sourceId }
+            fail("invalidated incarnation must not be reused")
+        } catch (_: IllegalArgumentException) {}
+        try {
+            LegacyDynamicVoiceReview.sourceIdForReview(valid, LegacyDynamicVoiceReview.SourceDisposition.NEW) { error("must not mint") }
+            fail("valid incarnation cannot be replaced by NEW")
+        } catch (_: IllegalArgumentException) {}
+        assertFalse(old.valid)
+        assertEquals("a".repeat(32), old.sourceId)
+    }
+
+    @Test fun foreignOrChangedInstalledIdentityIsNeverAdoptedBySameCodeConsent() {
+        val prior = marker(valid = false)
+        listOf(
+            prior.copy(engineCode = "ENGINE"), prior.copy(ownerPackage = "other.owner"),
+            prior.copy(pluginId = "other.plugin"), prior.copy(certSha256 = "c".repeat(64)),
+            prior.copy(versionCode = 4), prior.copy(packageLastUpdate = 20),
+            prior.copy(sourceId = "legacy-unverified-id")
+        ).forEach { changed ->
+            assertEquals(LegacyDynamicVoiceReview.SourceDisposition.REJECT, sourceDisposition(changed))
+        }
     }
 }

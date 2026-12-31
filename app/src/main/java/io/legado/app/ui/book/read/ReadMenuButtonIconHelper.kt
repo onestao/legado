@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
+import android.util.LruCache
 import androidx.annotation.DrawableRes
 import androidx.core.content.ContextCompat
 import io.legado.app.help.config.AppConfig
@@ -16,6 +17,12 @@ import splitties.init.appCtx
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 
 object ReadMenuButtonIconHelper {
 
@@ -26,7 +33,7 @@ object ReadMenuButtonIconHelper {
         customButtonIconPath: String? = null,
         targetSize: Int = 96
     ): Drawable? {
-        val path = iconPath(ref, customButtonIconPath)
+        val path = readerMenuIconPath(ref, customButtonIconPath, AppConfig.isNightTheme)
         return loadDrawable(context, path, targetSize)
             ?: ContextCompat.getDrawable(context, fallbackRes)
     }
@@ -63,22 +70,56 @@ object ReadMenuButtonIconHelper {
         }
     }
 
-    private fun iconPath(
-        ref: ReadMenuButtonConfig.ButtonRef,
-        customButtonIconPath: String?
-    ): String? {
-        if (ref.type == ReadMenuButtonConfig.TYPE_BUILTIN &&
-            ref.id == ReadMenuButtonConfig.Builtin.NIGHT_THEME &&
-            AppConfig.isNightTheme
-        ) {
-            ref.nightIconPath.takeIf { it.isNotBlank() }?.let { return it }
-        }
-        ref.iconPath.takeIf { it.isNotBlank() }?.let { return it }
-        if (ref.type == ReadMenuButtonConfig.TYPE_CUSTOM) {
-            customButtonIconPath?.takeIf { it.isNotBlank() }?.let { return it }
-        }
-        return null
+    // No work until an actual visible Compose icon asks for a file.
+    // The cache owns only bounded bitmap references; evictions must NOT recycle
+    // images that an active Compose painter may still have in its display list.
+    private data class ComposeIconKey(val path:String,val modified:Long,val bytes:Long,val target:Int,val revision:Long)
+    private val composeDecodeSlots=Semaphore(2)
+    private val composeCache=object:LruCache<ComposeIconKey,Bitmap>(2*1024*1024) {
+        override fun sizeOf(key:ComposeIconKey,value:Bitmap)=value.allocationByteCount
     }
+    private const val MAX_SVG_ICON_INPUT=16L*1024*1024
+
+    /** Only the ordinary Compose reader requests this. Native editor callers
+     * retain their existing drawable behavior and file semantics. The worker
+     * checks file identity after decode, cancels publication on slot disposal
+     * and caps output dimensions; never performs file work on the UI thread. */
+    internal suspend fun composeBitmap(path:String,targetSize:Int=96,revision:Long=0L):Bitmap? =
+        withContext(Dispatchers.IO) {
+            composeDecodeSlots.withPermit {
+                currentCoroutineContext().ensureActive()
+                if(path.isBlank()||targetSize !in 1..512)return@withPermit null
+                val file=runCatching{File(path).canonicalFile}.getOrNull()?:return@withPermit null
+                if(!file.isFile)return@withPermit null
+                val key=ComposeIconKey(file.path,file.lastModified(),file.length(),targetSize,revision)
+                if(key.bytes<=0L)return@withPermit null
+                composeCache.get(key)?.let{
+                    if(file.isFile&&file.lastModified()==key.modified&&file.length()==key.bytes)return@withPermit it
+                }
+                val bitmap=try {
+                    if(file.extension.equals("svg",ignoreCase=true)) {
+                        if(key.bytes<=MAX_SVG_ICON_INPUT)SvgUtils.createBitmap(file.absolutePath,targetSize,targetSize) else null
+                    } else {
+                        val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+                        BitmapFactory.decodeFile(file.absolutePath,bounds)
+                        val sample=readerMenuIconSample(bounds.outWidth,bounds.outHeight,targetSize)
+                        val raster=sample?.let{
+                            BitmapFactory.decodeFile(file.absolutePath,BitmapFactory.Options().apply{
+                                inSampleSize=it
+                                inPreferredConfig=Bitmap.Config.ARGB_8888
+                            })
+                        }
+                        raster?:if(key.bytes<=MAX_SVG_ICON_INPUT)SvgUtils.createBitmap(file.absolutePath,targetSize,targetSize) else null
+                    }
+                } catch(_:Exception){null} ?: return@withPermit null
+                currentCoroutineContext().ensureActive()
+                if(!file.isFile||file.lastModified()!=key.modified||file.length()!=key.bytes||
+                    bitmap.width<=0||bitmap.height<=0||maxOf(bitmap.width,bitmap.height)>2*targetSize)
+                    return@withPermit null
+                composeCache.put(key,bitmap)
+                bitmap
+            }
+        }
 
     private fun loadDrawable(context: Context, path: String?, targetSize: Int): Drawable? {
         if (path.isNullOrBlank()) return null
