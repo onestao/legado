@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Verify exact test-only delta and previous qualified app
         shell: bash
@@ -26,17 +26,17 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 1c0a7279e2a254f8a4fb94b27602227072bdc0f2
-          test "$(git rev-parse 'HEAD^^{tree}')" = 4d38241d6715ddab4d54de671e8b99e59b5442e8
+          test "$(git rev-parse HEAD^)" = 3c742dcb515be93ab716026b3a45eef87b7a0189
+          test "$(git rev-parse 'HEAD~2^{tree}')" = 4d38241d6715ddab4d54de671e8b99e59b5442e8
           mkdir -p m3d-integration-results
           git rev-parse HEAD HEAD^{tree} > m3d-integration-results/identity.txt
-          git diff --name-status HEAD^ HEAD > m3d-integration-results/scope.txt
-          git diff --check HEAD^ HEAD
+          git diff --name-status 1c0a7279e2a254f8a4fb94b27602227072bdc0f2 HEAD > m3d-integration-results/scope.txt
+          git diff --check 1c0a7279e2a254f8a4fb94b27602227072bdc0f2 HEAD
           python3 - <<'PY2'
           import json,subprocess,pathlib
           p=pathlib.Path('.github/scripts/m3d-reader-motion-expected.json')
           a=json.loads(p.read_text())
-          got=subprocess.check_output(['git','diff','--name-only','HEAD^','HEAD'],text=True).splitlines()
+          got=subprocess.check_output(['git','diff','--name-only','1c0a7279e2a254f8a4fb94b27602227072bdc0f2','HEAD'],text=True).splitlines()
           assert set(got)==set(a)|{str(p)}
           for name,sha in a.items(): assert subprocess.check_output(['git','rev-parse','HEAD:'+name],text=True).strip()==sha
           PY2
@@ -91,8 +91,7 @@ jobs:
           IDENTITY=(-Pabi=x86_64 -PRELEASE_STORE_FILE=ci-debug.keystore -PRELEASE_STORE_PASSWORD=legado-ci-debug -PRELEASE_KEY_ALIAS=legado-ci-debug -PRELEASE_KEY_PASSWORD=legado-ci-debug)
           COMMON=(--continue --console=plain --no-daemon --max-workers=2 --build-cache --stacktrace '-Dorg.gradle.jvmargs=-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8')
           bash ./gradlew :app:compileAppDebugAndroidTestKotlin :app:compileAppDebugAndroidTestJavaWithJavac :app:assembleAppDebugAndroidTest "${IDENTITY[@]}" "${COMMON[@]}" 2>&1 | tee m3d-integration-results/compile.log
-          printf '%s
-' 'TEST_ONLY_COMPILED_WITH_EXACT_QUALIFIED_APP_NOT_DEVICE_OR_RELEASE' > m3d-integration-results/compile-status.txt
+          printf '%s\n' 'TEST_ONLY_COMPILED_WITH_EXACT_QUALIFIED_APP_NOT_DEVICE_OR_RELEASE' > m3d-integration-results/compile-status.txt
       - name: Retain exact prior app and newly compiled signed test pair
         shell: bash
         run: |
