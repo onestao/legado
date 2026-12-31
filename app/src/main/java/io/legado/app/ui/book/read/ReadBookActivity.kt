@@ -5819,8 +5819,18 @@ class ReadBookActivity : BaseReadBookActivity(),
                     if (pos != null) {
                         val (index, line) = pos
                         if (ReadBook.durChapterIndex != index) {
-                            ReadBook.openChapter(index, line.chapterPosition, false) {
-                                ReadBook.readAloud(startPos = line.pagePosition)
+                            if (BaseReadAloudService.readAloudNetworkAllowed()) {
+                                ReadBook.openChapter(index, line.chapterPosition, false, fromReadAloud = true,
+                                    resumeReadAloudWhenLoaded = false) {
+                                    ReadBook.readAloud(startPos = line.pagePosition)
+                                }
+                            } else {
+                                // The read-aloud position owner resolves exact local content or
+                                // reports a missing chapter; never use the manual network loader.
+                                val target = appDb.bookChapterDao.getChapter(ReadBook.book?.bookUrl.orEmpty(), index)
+                                if (target != null) ReadAloud.playFromPosition(this,
+                                    target.bookUrl, index, target.url, line.chapterPosition)
+                                else toastOnUi("离线朗读：本机没有可用章节正文")
                             }
                         } else {
                             ReadBook.durChapterPos = line.chapterPosition
@@ -5842,8 +5852,18 @@ class ReadBookActivity : BaseReadBookActivity(),
                     if (pos != null) {
                         val (index, line) = pos
                         if (ReadBook.durChapterIndex != index) {
-                            ReadBook.openChapter(index, line.chapterPosition, false) {
-                                ReadBook.readAloud(startPos = line.pagePosition)
+                            if (BaseReadAloudService.readAloudNetworkAllowed()) {
+                                ReadBook.openChapter(index, line.chapterPosition, false, fromReadAloud = true,
+                                    resumeReadAloudWhenLoaded = false) {
+                                    ReadBook.readAloud(startPos = line.pagePosition)
+                                }
+                            } else {
+                                // The read-aloud position owner resolves exact local content or
+                                // reports a missing chapter; never use the manual network loader.
+                                val target = appDb.bookChapterDao.getChapter(ReadBook.book?.bookUrl.orEmpty(), index)
+                                if (target != null) ReadAloud.playFromPosition(this,
+                                    target.bookUrl, index, target.url, line.chapterPosition)
+                                else toastOnUi("离线朗读：本机没有可用章节正文")
                             }
                         } else {
                             ReadBook.durChapterPos = line.chapterPosition

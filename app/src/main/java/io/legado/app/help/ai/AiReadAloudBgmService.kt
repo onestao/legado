@@ -13,7 +13,12 @@ import io.legado.app.ui.book.read.page.entities.ReadAloudCue
 import io.legado.app.ui.book.read.page.entities.TextChapter
 import io.legado.app.ui.main.ai.AiChatMessage
 import io.legado.app.utils.MD5Utils
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import java.util.concurrent.Callable
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -97,8 +102,16 @@ object AiReadAloudBgmService {
     suspend fun ensureChapterAssignments(
         book: Book?,
         textChapter: TextChapter?,
-        cues: List<ReadAloudCue>
+        cues: List<ReadAloudCue>,
+        requestGuard: (() -> Unit)? = null,
+        forceGuardedOkHttp: Boolean = false
     ): EnsureResult = withContext(IO) {
+        val job = currentCoroutineContext()[Job]
+        fun requireAllowed() {
+            job?.ensureActive()
+            requestGuard?.invoke()
+        }
+        requireAllowed()
         if (!AppConfig.aiReadAloudBgmEnabled) {
             return@withContext EnsureResult(ReadAloudBgmAssignmentCache.STATUS_FAILED, message = "智能配乐未开启")
         }
@@ -126,6 +139,7 @@ object AiReadAloudBgmService {
             key.contentHash,
             key.catalogHash
         )?.takeIf { it.assignmentsJson.isNotBlank() }?.let { cache ->
+            requireAllowed()
             val cachedAudio = audioAssignmentsFromJson(cache.assignmentsJson)
             return@withContext EnsureResult(
                 status = ReadAloudBgmAssignmentCache.STATUS_SUCCESS,
@@ -146,8 +160,7 @@ object AiReadAloudBgmService {
                 cacheKey = key.cacheKey
             )
         }
-        appDb.readAloudBgmDao.upsertAssignmentCache(
-            ReadAloudBgmAssignmentCache(
+        val runningRow = ReadAloudBgmAssignmentCache(
                 cacheKey = key.cacheKey,
                 bookUrl = currentBook.bookUrl,
                 chapterKey = currentChapter.chapter.url?.ifBlank { currentChapter.chapter.title }.orEmpty(),
@@ -160,9 +173,24 @@ object AiReadAloudBgmService {
                 createdAt = old?.createdAt?.takeIf { it > 0 } ?: now,
                 updatedAt = now
             )
-        )
+
+        // Compare the persisted owner under the Room write lock and roll back
+        // a write when the playback epoch or coroutine is revoked.
+        fun commit(expected: ReadAloudBgmAssignmentCache?, row: ReadAloudBgmAssignmentCache): Boolean =
+            appDb.runInTransaction(Callable {
+                requireAllowed()
+                if (appDb.readAloudBgmDao.assignmentCache(key.cacheKey) != expected) return@Callable false
+                appDb.readAloudBgmDao.upsertAssignmentCache(row)
+                requireAllowed()
+                true
+            })
+        if (!commit(old, runningRow)) {
+            return@withContext EnsureResult(ReadAloudBgmAssignmentCache.STATUS_RUNNING,
+                message = "智能配乐分析归属已变化", cacheKey = key.cacheKey)
+        }
         val usageTracker = AiReadAloudUsageRecorder.Tracker()
         try {
+            requireAllowed()
             usageTracker.onRequest()
             val response = AiChatService.requestSingleToolCall(
                 messages = listOf(
@@ -179,8 +207,11 @@ object AiReadAloudBgmService {
                 promptCacheKeyOverride = key.promptCacheKey,
                 firstResponseTimeoutMillis = AppConfig.aiReadAloudRoleFirstResponseTimeoutMillis,
                 includeChatContext = false,
+                requestGuard = if (requestGuard != null) ::requireAllowed else null,
+                forceGuardedOkHttp = forceGuardedOkHttp,
                 onUsage = usageTracker::onUsage
             )
+            requireAllowed()
             val audio = when {
                 response.hasToolCall -> parseAudioAssignments(
                     JSONObject(response.arguments),
@@ -196,7 +227,7 @@ object AiReadAloudBgmService {
                 )
             }
             val json = assignmentsToJson(audio.assignments, audio.soundEffects, key.contentHash, key.catalogHash)
-            appDb.readAloudBgmDao.upsertAssignmentCache(
+            if (!commit(runningRow,
                 ReadAloudBgmAssignmentCache(
                     cacheKey = key.cacheKey,
                     bookUrl = currentBook.bookUrl,
@@ -211,7 +242,7 @@ object AiReadAloudBgmService {
                     createdAt = old?.createdAt?.takeIf { it > 0 } ?: now,
                     updatedAt = System.currentTimeMillis()
                 )
-            )
+            )) throw CancellationException("Audio assignment owner changed")
             AiReadAloudUsageRecorder.record(
                 type = AiReadAloudUsageRecord.TYPE_AUDIO,
                 status = AiReadAloudUsageRecord.STATUS_SUCCESS,
@@ -230,9 +261,12 @@ object AiReadAloudBgmService {
                 message = "智能音频已缓存",
                 cacheKey = key.cacheKey
             )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (throwable: Throwable) {
+            requireAllowed()
             val error = throwable.localizedMessage ?: throwable.javaClass.simpleName
-            appDb.readAloudBgmDao.upsertAssignmentCache(
+            if (!commit(runningRow,
                 ReadAloudBgmAssignmentCache(
                     cacheKey = key.cacheKey,
                     bookUrl = currentBook.bookUrl,
@@ -248,7 +282,7 @@ object AiReadAloudBgmService {
                     createdAt = old?.createdAt?.takeIf { it > 0 } ?: now,
                     updatedAt = System.currentTimeMillis()
                 )
-            )
+            )) throw CancellationException("Audio assignment owner changed")
             AiReadAloudUsageRecorder.record(
                 type = AiReadAloudUsageRecord.TYPE_AUDIO,
                 status = AiReadAloudUsageRecord.STATUS_FAILED,
@@ -266,6 +300,18 @@ object AiReadAloudBgmService {
                 error = error,
                 cacheKey = key.cacheKey
             )
+        } finally {
+            // Only an unchanged RUNNING row belongs to this invocation.
+            // The DAO has no per-key delete method; use its existing table in
+            // the same transaction, avoiding a misleading FAILED row.
+            appDb.runInTransaction {
+                if (appDb.readAloudBgmDao.assignmentCache(key.cacheKey) == runningRow) {
+                    if (old != null) appDb.readAloudBgmDao.upsertAssignmentCache(old)
+                    else appDb.openHelper.writableDatabase.delete(
+                        "read_aloud_bgm_assignment_caches", "cacheKey = ?", arrayOf(key.cacheKey)
+                    )
+                }
+            }
         }
     }
 

@@ -2,6 +2,7 @@ package io.legado.app.help.readaloud.speech
 
 import android.content.Context
 import android.os.Build
+import io.legado.app.constant.AppPattern
 import io.legado.app.BuildConfig
 import com.script.ScriptException
 import io.legado.app.data.entities.HttpTTS
@@ -36,6 +37,10 @@ import java.util.regex.PatternSyntaxException
 import javax.net.ssl.SSLException
 
 class AudioDecodeException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
+/** The guarded AUTO transport cannot authorize arbitrary network-capable source scripts. */
+internal class HttpTtsGuardUnsupportedException :
+    IOException("自动离线切换暂不支持此脚本或 WebSocket 音源，请选择可受控的音源或普通朗读模式")
 
 class HttpTtsRequestException(
     val probeStatus: HttpTtsProbeStatus,
@@ -72,10 +77,22 @@ object HttpTtsSingleRequestExecutor {
         speakText: String,
         speakSpeed: Int,
         route: SpeechRoute?,
-        options: HttpTtsRequestOptions
+        options: HttpTtsRequestOptions,
+        readAloudRequestGuard: (() -> Unit)? = null
     ): Response {
+        readAloudRequestGuard?.invoke()
+        val source = if (readAloudRequestGuard == null) httpTts else httpTts.copy()
+        val checkJs = source.loginCheckJs?.takeUnless {
+            NextEdgeVoiceCatalog.isExplicitVoice(source, route?.toneID)
+        }
+        if (readAloudRequestGuard != null) {
+            val header = source.header.orEmpty().trimStart()
+            if (!source.jsLib.isNullOrBlank() || !checkJs.isNullOrBlank() ||
+                header.startsWith("@js:", true) || header.startsWith("<js>", true) ||
+                AppPattern.JS_PATTERN.matcher(source.url).find()) throw HttpTtsGuardUnsupportedException()
+        }
         val analyzeUrl = AnalyzeUrl(
-            httpTts.url,
+            source.url,
             dnsScope = options.dnsScope,
             speakText = speakText,
             speakSpeed = speakSpeed,
@@ -84,15 +101,13 @@ object HttpTtsSingleRequestExecutor {
             currentEmotionName = route?.emotionName,
             currentEmotionTag = route?.emotionTag,
             currentSpeechRouteJson = route?.toJson(),
-            source = httpTts,
+            source = source,
             readTimeout = options.readTimeoutMs,
             callTimeout = options.callTimeoutMs,
-            allowWebSocket = options.allowWebSocket,
-            coroutineContext = currentCoroutineContext()
+            allowWebSocket = options.allowWebSocket && readAloudRequestGuard == null,
+            coroutineContext = currentCoroutineContext(),
+            readAloudRequestGuard = readAloudRequestGuard
         )
-        val checkJs = httpTts.loginCheckJs?.takeUnless {
-            NextEdgeVoiceCatalog.isExplicitVoice(httpTts, route?.toneID)
-        }
         val response = runCatching {
             analyzeUrl.getResponseAwait().let { raw ->
                 currentCoroutineContext().ensureActive()
@@ -104,6 +119,12 @@ object HttpTtsSingleRequestExecutor {
             }
         }.getOrElse { throwable ->
             currentCoroutineContext().ensureActive()
+            if (readAloudRequestGuard != null) {
+                generateSequence(throwable) { it.cause }.filterIsInstance<CancellationException>()
+                    .firstOrNull()?.let { throw it }
+                readAloudRequestGuard()
+                throw throwable
+            }
             if (!checkJs.isNullOrBlank()) {
                 val errResponse = analyzeUrl.getErrResponse(throwable)
                 try {
@@ -119,8 +140,11 @@ object HttpTtsSingleRequestExecutor {
                 throw throwable
             }
         }
-        currentCoroutineContext().ensureActive()
-        validateAudioResponse(httpTts, response)
+        try {
+            currentCoroutineContext().ensureActive()
+            readAloudRequestGuard?.invoke()
+        } catch (t: Throwable) { response.close(); throw t }
+        validateAudioResponse(source, response)
         return response
     }
 

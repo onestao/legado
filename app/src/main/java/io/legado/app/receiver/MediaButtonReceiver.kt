@@ -18,6 +18,9 @@ import io.legado.app.ui.book.read.ReadBookActivity
 import io.legado.app.utils.LogUtils
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.postEvent
+import io.legado.app.utils.toastOnUi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 
 /**
@@ -35,6 +38,7 @@ class MediaButtonReceiver : BroadcastReceiver() {
     companion object {
 
         private const val TAG = "MediaButtonReceiver"
+        private var coldLocalStart: Job? = null
 
         fun handleIntent(context: Context, intent: Intent): Boolean {
             val intentAction = intent.action
@@ -49,7 +53,8 @@ class MediaButtonReceiver : BroadcastReceiver() {
                     when (keycode) {
                         KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
                             if (context.getPrefBoolean("mediaButtonPerNext", false)) {
-                                ReadBook.moveToPrevChapter(true)
+                                if (BaseReadAloudService.isRun) ReadAloud.prevChapter(context)
+                                else ReadBook.moveToPrevChapter(true, fromReadAloud = true)
                             } else {
                                 ReadAloud.prevParagraph(context)
                             }
@@ -57,7 +62,8 @@ class MediaButtonReceiver : BroadcastReceiver() {
 
                         KeyEvent.KEYCODE_MEDIA_NEXT -> {
                             if (context.getPrefBoolean("mediaButtonPerNext", false)) {
-                                ReadBook.moveToNextChapter(true)
+                                if (BaseReadAloudService.isRun) ReadAloud.nextChapter(context)
+                                else ReadBook.moveToNextChapter(true, fromReadAloud = true)
                             } else {
                                 ReadAloud.nextParagraph(context)
                             }
@@ -102,15 +108,30 @@ class MediaButtonReceiver : BroadcastReceiver() {
 
                 else -> if (AppConfig.mediaButtonOnExit || LifecycleHelp.activitySize() > 0 || !isMediaKey) {
                     ReadAloud.upReadAloudClass()
-                    if (ReadBook.book != null) {
+                    val book = ReadBook.book ?: appDb.bookDao.lastReadBook?.also {
+                        ReadBook.resetData(it)
+                        ReadBook.clearTextChapter()
+                    } ?: return
+                    val index = ReadBook.durChapterIndex
+                    if (!BaseReadAloudService.readAloudNetworkAllowed()) {
+                        // Cold media starts are read-aloud-owned, not normal reader browsing.
+                        // Never fetch missing text or adjacent content before the service exists.
+                        val application = context.applicationContext
+                        if (coldLocalStart?.isActive == true) return
+                        coldLocalStart = ReadBook.launch {
+                            val ready = ReadBook.prepareOfflineReadAloudChapter(index)
+                            if (ReadBook.book?.bookUrl != book.bookUrl ||
+                                ReadBook.durChapterIndex != index || BaseReadAloudService.isRun) return@launch
+                            if (ready) ReadBook.readAloud()
+                            else application.toastOnUi("离线朗读：本机没有可用章节正文，请先打开已缓存章节或联网")
+                        }
+                    } else if (ReadBook.curTextChapter?.isCompleted == true) {
                         ReadBook.readAloud()
                     } else {
-                        appDb.bookDao.lastReadBook?.let {
-                            ReadBook.resetData(it)
-                            ReadBook.clearTextChapter()
-                            ReadBook.loadContent(false) {
+                        // This gate is observed again inside the owned content loader before dispatch.
+                        ReadBook.loadContent(false, readAloudOwned = true) {
+                            if (ReadBook.book?.bookUrl == book.bookUrl && ReadBook.durChapterIndex == index)
                                 ReadBook.readAloud()
-                            }
                         }
                     }
                 }

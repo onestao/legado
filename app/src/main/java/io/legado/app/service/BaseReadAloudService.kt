@@ -12,6 +12,9 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.os.PowerManager
@@ -65,6 +68,10 @@ import io.legado.app.help.readaloud.awaitNextRoleWithinDeadline
 import io.legado.app.help.readaloud.hasRealReadAloudContent
 import io.legado.app.help.readaloud.bgm.ReadAloudBgmPlayer
 import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.readaloud.speech.ReadAloudOfflinePolicy
+import io.legado.app.help.readaloud.speech.ReadAloudOfflineVoiceEvidence
+import io.legado.app.help.readaloud.role.ReadAloudRolePreprocessor
+import io.legado.app.utils.MD5Utils
 import io.legado.app.help.readaloud.speech.ActiveReadAloudOrigin
 import io.legado.app.help.readaloud.speech.ReadAloudStartPosition
 import io.legado.app.lib.permission.Permissions
@@ -113,10 +120,15 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * 朗读服务
  */
+internal class OfflineReadAloudPolicyChangedException : CancellationException("离线朗读策略已变化")
+
 abstract class BaseReadAloudService : BaseService(),
     AudioManager.OnAudioFocusChangeListener {
 
     companion object {
+        internal fun readAloudNetworkAllowed(): Boolean = activeInstance?.currentOfflinePolicy()?.onlineAllowed
+            ?: ReadAloudOfflinePolicy.start(AppConfig.readAloudOfflineMode,
+                ReadAloudOfflineVoiceEvidence.observeConnectivity(appCtx)).onlineAllowed
         @JvmStatic
         var isRun = false
             private set
@@ -314,10 +326,125 @@ abstract class BaseReadAloudService : BaseService(),
             }
         )
     }
+    // Single service-owned policy generation. Short dispatch/cache publication operations
+    // and runtime epoch replacement share this lock; no network wait occurs inside it.
+    private val offlinePolicyLock = Any()
+    @Volatile private var offlinePolicy: ReadAloudOfflinePolicy.Snapshot? = null
+    private var offlineNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    private var preparingReadAloud: Coroutine<*>? = null
+    private var coverWork: Coroutine<*>? = null
+    private data class PendingPreparation(val play: Boolean, val page: Int, val start: Int, val mutation: Long)
+    @Volatile private var pendingPreparation: PendingPreparation? = null
+    private var chapterBgmWork: Job? = null
+    private var offlineChapterNavigation: Job? = null
+    @Volatile private var offlineNarratorPlan = false
+    protected val isOfflineNarratorPlan: Boolean get() = offlineNarratorPlan
+    protected val offlineRolesRequested: Boolean get() = getPrefBoolean(PreferKey.aiReadAloudRoleEnabled, false)
+
+    internal fun currentOfflinePolicy(atSafeBoundary: Boolean = false, notifyChange: Boolean = true): ReadAloudOfflinePolicy.Snapshot {
+        var changed = false
+        val now = synchronized(offlinePolicyLock) {
+            val connectivity = ReadAloudOfflineVoiceEvidence.observeConnectivity(this)
+            val mode = AppConfig.readAloudOfflineMode
+            val previous = offlinePolicy
+            val next = if (previous == null) ReadAloudOfflinePolicy.start(mode, connectivity)
+            else {
+                val observed = ReadAloudOfflinePolicy.updateConnectivity(previous, connectivity, atSafeBoundary)
+                ReadAloudOfflinePolicy.changeMode(observed, mode)
+            }
+            changed = previous != null && previous.epoch !== next.epoch
+            offlinePolicy = next
+            next
+        }
+        if (notifyChange && changed && activeInstance === this) {
+            lifecycleScope.launch(Main) {
+                if (offlinePolicy?.epoch !== now.epoch || activeInstance !== this@BaseReadAloudService) return@launch
+                if (now.localOnly) {
+                    coverWork?.cancel()
+                    discardNextRoleWork()
+                    chapterBgmWork?.cancel()
+                    ReadBook.cancelReadAloudOwnedNetworkWork()
+                    bgmPlayer.release()
+                }
+                // The existing non-empty plan may belong to the previous chapter.
+                // Revoke preparation on every policy rotation, not by contentList emptiness.
+                val pending = pendingPreparation
+                preparingReadAloud?.cancel()
+                pendingPreparation = null
+                if (pending != null && isRun && this@BaseReadAloudService is HttpReadAloudService) {
+                    playStop()
+                    newReadAloud(pending.play && playbackStateMutationVersion.get() == pending.mutation, pending.page, pending.start)
+                    return@launch
+                }
+                onOfflinePolicyChanged(now)
+            }
+        }
+        return now
+    }
+
+    internal fun isCurrentOfflinePolicy(expected: ReadAloudOfflinePolicy.Snapshot): Boolean =
+        activeInstance === this && currentOfflinePolicy().epoch === expected.epoch
+
+    internal fun <T> withCurrentOfflinePolicy(expected: ReadAloudOfflinePolicy.Snapshot, action: () -> T): T {
+        // Fresh connectivity/mode observation closes the gap if the platform callback is delayed.
+        currentOfflinePolicy()
+        return synchronized(offlinePolicyLock) {
+            if (activeInstance !== this || offlinePolicy?.epoch !== expected.epoch)
+                throw OfflineReadAloudPolicyChangedException()
+            action()
+        }
+    }
+
+    internal fun requireOnlineReadAloud(expected: ReadAloudOfflinePolicy.Snapshot) {
+        withCurrentOfflinePolicy(expected) {
+            if (!expected.onlineAllowed) throw OfflineReadAloudPolicyChangedException()
+        }
+    }
+
+    internal open fun onOfflinePolicyChanged(snapshot: ReadAloudOfflinePolicy.Snapshot) {
+        // A direct legacy system service must hand off to the single mixed route owner.
+        if (this !is HttpReadAloudService) restartOrRebuildReadAloud()
+        else if (contentList.isEmpty() && isRun) {
+            preparingReadAloud?.cancel()
+            newReadAloud(!pause, blockedPageIndex, blockedStartPos)
+        }
+    }
+
+    /** Local, exact content cache; no `ensure...`, no requests, no migration or guessed identities. */
+    protected fun exactLocalRoleCacheKey(chapter: TextChapter, cues: List<String>): String? {
+        val book = ReadBook.book ?: return null
+        if (chapter.chapter.bookUrl != book.bookUrl) return null
+        val paragraphs = cues.map { it.trimEnd() }.filter { it.isNotBlank() }
+        if (paragraphs.isEmpty()) return null
+        val hash = MD5Utils.md5Encode(paragraphs.joinToString("\n"))
+        val key = chapter.chapter.url.ifBlank { chapter.chapter.title }
+        val bookKey = book.characterBookKey()
+        // The schema's chapter/content identity remains usable even if no AI model is configured.
+        return appDb.aiReadAloudRoleCacheDao.successCandidatesByChapterContent(
+            bookKey, chapter.chapter.index, hash, ReadAloudRolePreprocessor.VERSION
+        ).firstOrNull { row ->
+            row.bookUrl == bookKey && row.chapterIndex == chapter.chapter.index && row.chapterKey == key &&
+                row.contentHash == hash && row.segmentsJson.isNotBlank() &&
+                runCatching { AiReadAloudRoleService.assignedSegmentsByCue(bookKey, chapter.chapter.index, row.cacheKey).isNotEmpty() }
+                    .getOrDefault(false)
+        }?.cacheKey
+    }
+
+    private fun registerOfflineNetworkCallback() {
+        val manager = getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) { currentOfflinePolicy() }
+            override fun onLost(network: Network) { currentOfflinePolicy() }
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) { currentOfflinePolicy() }
+        }
+        runCatching { manager.registerDefaultNetworkCallback(callback) }.onSuccess { offlineNetworkCallback = callback }
+    }
+
     private val nextRolePrewarmLock = Any()
     // The same speculative worker may be transferred only to its natural
     // adjacent CURRENT entry. No second provider job is created by handoff.
-    private class NextRoleWork(val owner: NextChapterReadAloudOwner, mutation: Long) {
+    private class NextRoleWork(val owner: NextChapterReadAloudOwner, mutation: Long,
+                               val policy: ReadAloudOfflinePolicy.Snapshot) {
         val bookUrl get() = owner.bookUrl
         val sourceIndex get() = owner.sourceIndex
         val targetIndex get() = owner.targetIndex
@@ -362,18 +489,29 @@ abstract class BaseReadAloudService : BaseService(),
     }
 
     private fun nextRoleOwner(work: NextRoleWork): Boolean =
-        AppConfig.aiReadAloudNextPreanalysis && nextRoleSourceOwner(work)
+        offlinePolicy?.epoch === work.policy.epoch && work.policy.onlineAllowed &&
+            AppConfig.aiReadAloudNextPreanalysis && nextRoleSourceOwner(work)
 
     private fun nextRoleAnalysisOwner(work: NextRoleWork): Boolean = synchronized(nextRolePrewarmLock) {
-        nextRoleWork === work && AppConfig.aiReadAloudRoleEnabled && AppConfig.aiReadAloudNextPreanalysis &&
+        offlinePolicy?.epoch === work.policy.epoch && work.policy.onlineAllowed &&
+            nextRoleWork === work && AppConfig.aiReadAloudRoleEnabled && AppConfig.aiReadAloudNextPreanalysis &&
             work.lease.permitsAnalysis(liveNextRolePosition())
     }
 
-    private fun markNextRoleDispatch(work: NextRoleWork) = synchronized(nextRolePrewarmLock) {
+    private fun freshNextRoleAnalysisOwner(work: NextRoleWork): Boolean {
+        // Refresh outside nextRolePrewarmLock; session creation takes this lock
+        // before the policy lock and must not invert interception lock order.
+        return isCurrentOfflinePolicy(work.policy) && nextRoleAnalysisOwner(work)
+    }
+
+    private fun markNextRoleDispatch(work: NextRoleWork) {
+        requireOnlineReadAloud(work.policy)
+        synchronized(nextRolePrewarmLock) {
         // Guard again at the actual existing dispatch callback, under the same
         // lock as invalidation. This callback runs before the provider call.
         if (!nextRoleAnalysisOwner(work) || !work.lease.markDispatch(liveNextRolePosition())) {
             throw CancellationException("stale next role owner")
+        }
         }
     }
 
@@ -476,7 +614,7 @@ abstract class BaseReadAloudService : BaseService(),
         return explicitStartOrigin.ownerIdForBook(bookUrl) { ownsOriginService(bookUrl) }
     }
 
-    private fun beginReadAloudSession(bookUrl: String?, chapter: TextChapter?): Long {
+    private fun beginReadAloudSession(bookUrl: String?, chapter: TextChapter?): Long = synchronized(offlinePolicyLock) {
         explicitStartOrigin.retainForBook(bookUrl)
         playbackStateMutationVersion.incrementAndGet()
         previewPauseToken = null
@@ -485,7 +623,7 @@ abstract class BaseReadAloudService : BaseService(),
         playbackBookUrl = bookUrl.orEmpty()
         playbackChapterIndex = chapter?.chapter?.index ?: -1
         playbackChapterUrl = chapter?.chapter?.url.orEmpty()
-        return sessionId
+        sessionId
     }
 
     private fun isActiveSession(
@@ -568,6 +706,8 @@ abstract class BaseReadAloudService : BaseService(),
         val previousLockOwner = activeInstance
         previousLockOwner?.takeIf { it !== this }?.explicitStartOrigin?.revoke()
         activeInstance = this
+        currentOfflinePolicy()
+        registerOfflineNetworkCallback()
         previousLockOwner?.takeIf { it !== this }?.reconcileReadAloudWakeLocks(requestPlayback = false)
         playbackBookUrl = ReadBook.book?.bookUrl.orEmpty()
         isRun = true
@@ -603,13 +743,15 @@ abstract class BaseReadAloudService : BaseService(),
         if (AppConfig.ttsTimer > 0) {
             toastOnUi("朗读定时 ${AppConfig.ttsTimer} 分钟")
         }
-        execute {
+        val coverPolicy = currentOfflinePolicy()
+        if (coverPolicy.onlineAllowed) coverWork = execute {
+            requireOnlineReadAloud(coverPolicy)
             ImageLoader
                 .loadBitmap(this@BaseReadAloudService, ReadBook.book?.getDisplayCover())
                 .submit()
                 .get()
         }.onSuccess {
-            if (it.width > 16 && it.height > 16) {
+            if (isCurrentOfflinePolicy(coverPolicy) && it.width > 16 && it.height > 16) {
                 cover = it
                 upReadAloudNotification()
             }
@@ -643,7 +785,7 @@ abstract class BaseReadAloudService : BaseService(),
                     onEngineAvailabilityChanged()
                 }
                 EventBus.READ_ALOUD_CONFIG_SCOPE_AUDIO -> {
-                    bgmPlayer.refreshConfig()
+                    if (currentOfflinePolicy().onlineAllowed) bgmPlayer.refreshConfig()
                     onReadAloudAudioConfigChanged()
                 }
             }
@@ -676,6 +818,7 @@ abstract class BaseReadAloudService : BaseService(),
                     syncReadAloudFloatingWindow(requestPermission = true)
                 }
                 PreferKey.readAloudWakeLock -> reconcileReadAloudWakeLocks()
+                PreferKey.readAloudOfflineMode -> currentOfflinePolicy()
             }
         }
     }
@@ -734,6 +877,17 @@ abstract class BaseReadAloudService : BaseService(),
     override fun onDestroy() {
         explicitStartOrigin.revoke()
         sleepTimer.cancel()
+        val allowProgressUpload = currentOfflinePolicy().onlineAllowed
+        offlineNetworkCallback?.let { callback ->
+            (getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager)?.let { manager ->
+                runCatching { manager.unregisterNetworkCallback(callback) }
+            }
+        }
+        offlineNetworkCallback = null
+        chapterBgmWork?.cancel()
+        preparingReadAloud?.cancel()
+        coverWork?.cancel()
+        offlineChapterNavigation?.cancel()
         if (activeInstance === this) {
             activeInstance = null
         }
@@ -759,8 +913,8 @@ abstract class BaseReadAloudService : BaseService(),
         upMediaSessionPlaybackState(PlaybackStateCompat.STATE_STOPPED)
         mediaSessionCompat.release()
         discardNextRoleWork()
-        if (!skipDestroyProgressUpload) {
-            ReadBook.uploadProgress()
+        if (!skipDestroyProgressUpload && allowProgressUpload) {
+            ReadBook.uploadProgress(readAloudOwned = true)
         }
         unregisterPhoneStateListener(phoneStateListener)
         upNotificationJob?.invokeOnCompletion {
@@ -862,33 +1016,55 @@ abstract class BaseReadAloudService : BaseService(),
         val targetChapter = ReadBook.curTextChapter
         val bookUrl = book?.bookUrl
         val characterBookKey = book?.characterBookKey()
+        val entryPolicy = currentOfflinePolicy(atSafeBoundary = true, notifyChange = false)
+        if (entryPolicy.localOnly) discardNextRoleWork()
+        preparingReadAloud?.cancel()
         val entry = beginNextRoleEntry(bookUrl, targetChapter, play)
         val handoff = entry.work
         val sessionId = entry.session
         val startMutation = entry.mutation
-        execute(executeContext = IO) {
-            if (!isActiveSession(sessionId, bookUrl, targetChapter) ||
+        pendingPreparation = PendingPreparation(play, pageIndex, startPos, startMutation)
+        preparingReadAloud = execute(executeContext = IO) {
+            if (!isCurrentOfflinePolicy(entryPolicy) || !isActiveSession(sessionId, bookUrl, targetChapter) ||
                 (handoff != null && playbackStateMutationVersion.get() != startMutation)) return@execute
-            rolePlaybackBlocked = false
-            blockedRoleRetryRequiresExplicitPlay = false
-            blockedPageIndex = pageIndex
-            blockedStartPos = startPos
-            this@BaseReadAloudService.pageIndex = pageIndex
-            textChapter = targetChapter
+            withCurrentOfflinePolicy(entryPolicy) {
+                if (!isActiveSession(sessionId, bookUrl, targetChapter))
+                    throw OfflineReadAloudPolicyChangedException()
+                rolePlaybackBlocked = false
+                blockedRoleRetryRequiresExplicitPlay = false
+                blockedPageIndex = pageIndex
+                blockedStartPos = startPos
+                this@BaseReadAloudService.pageIndex = pageIndex
+                textChapter = targetChapter
+            }
             val textChapter = targetChapter ?: run {
                 launch(Main) {
-                    markReadAloudStartUnavailable(pageIndex, startPos, "章节加载中")
+                    if (!isCurrentOfflinePolicy(entryPolicy) || !isActiveSession(sessionId, bookUrl, targetChapter)) return@launch
+                    pendingPreparation = null
+                    markReadAloudStartUnavailable(pageIndex, startPos,
+                        if (entryPolicy.localOnly) "离线朗读：本机没有可用章节正文" else "章节加载中")
                 }
                 return@execute
             }
             if (!textChapter.isCompleted) {
                 launch(Main) {
-                    markReadAloudStartUnavailable(pageIndex, startPos, "章节加载中")
+                    if (!isCurrentOfflinePolicy(entryPolicy) || !isActiveSession(sessionId, bookUrl, targetChapter)) return@launch
+                    pendingPreparation = null
+                    markReadAloudStartUnavailable(pageIndex, startPos,
+                        if (entryPolicy.localOnly) "离线朗读：本机没有可用章节正文" else "章节加载中")
                 }
                 return@execute
             }
             readAloudByPage = getPrefBoolean(PreferKey.readAloudByPage)
             val baseCues = textChapter.buildReadAloudCues(readAloudByPage)
+            if (entryPolicy.localOnly && !hasRealReadAloudContent(baseCues.map { it.text })) {
+                launch(Main) {
+                    if (!isCurrentOfflinePolicy(entryPolicy) || !isActiveSession(sessionId, bookUrl, textChapter)) return@launch
+                    pendingPreparation = null
+                    markReadAloudStartUnavailable(pageIndex, startPos, "离线朗读：本机没有可用章节正文")
+                }
+                return@execute
+            }
             postReadAloudPlaybackPhase(
                 if (play) ReadAloudPlaybackState.PHASE_PREPARING else ReadAloudPlaybackState.PHASE_PAUSED,
                 message = if (play && handoff != null) "等待下一章已有的角色预分析"
@@ -899,7 +1075,16 @@ abstract class BaseReadAloudService : BaseService(),
                 if (nextRoleWork === handoff) discardNextRoleWork()
             }
             var roleCacheKey: String? = null
-            if (AppConfig.aiReadAloudRoleEnabled) {
+            var readCachedRoles = if (entryPolicy.localOnly)
+                offlineRolesRequested else AppConfig.aiReadAloudRoleEnabled
+            var narratorOnly = false
+            if (entryPolicy.localOnly) {
+                roleCacheKey = if (readCachedRoles) exactLocalRoleCacheKey(textChapter, roleContentList) else null
+                readCachedRoles = ReadAloudOfflinePolicy.contentPlan(entryPolicy, true, readCachedRoles,
+                    roleCacheKey != null) == ReadAloudOfflinePolicy.ContentPlan.LOCAL_CACHED_ROLES
+                narratorOnly = !readCachedRoles
+            } else if (AppConfig.aiReadAloudRoleEnabled) {
+                requireOnlineReadAloud(entryPolicy)
                 val handedCandidate = handoff?.let { awaitHandedOffRole(it) }
                 if (handoff != null && (playbackStateMutationVersion.get() != startMutation ||
                     !isActiveSession(sessionId, bookUrl, textChapter) || !isStillCurrentChapter(bookUrl, textChapter))) return@execute
@@ -921,13 +1106,24 @@ abstract class BaseReadAloudService : BaseService(),
                     !isActiveSession(sessionId, bookUrl, textChapter))) return@execute
                 val holdPaid = !explicitRoleRetry && hasAbandonedPaidRole(bookUrl,textChapter.chapter.index)
                 val allowNewRequest = !holdPaid && (!entry.natural || play)
+                requireOnlineReadAloud(entryPolicy)
                 val roleResult = promoted ?: AiReadAloudRoleService.ensurePlayableCache(
-                    ReadBook.book, textChapter, roleContentList, allowNewRequest = allowNewRequest
+                    ReadBook.book, textChapter, roleContentList, allowNewRequest = allowNewRequest,
+                    requestGuard = {
+                        requireOnlineReadAloud(entryPolicy)
+                        if (!isActiveSession(sessionId, bookUrl, textChapter) ||
+                            !isStillCurrentChapter(bookUrl, textChapter) ||
+                            playbackStateMutationVersion.get() != startMutation)
+                            throw OfflineReadAloudPolicyChangedException()
+                    },
+                    forceGuardedOkHttp = entryPolicy.mode == ReadAloudOfflinePolicy.Mode.AUTO
                 )
                 if (roleResult.status != AiReadAloudRoleState.STATUS_SUCCESS || roleResult.segmentCount <= 0) {
                     launch(Main) {
                         if (!isActiveSession(sessionId,bookUrl,textChapter) ||
                             playbackStateMutationVersion.get()!=startMutation) return@launch
+                        if (!isCurrentOfflinePolicy(entryPolicy)) return@launch
+                        pendingPreparation = null
                         markReadAloudStartBlocked(pageIndex, startPos,
                             if (holdPaid) "下一章预分析已发送请求但未能应用，可能已产生费用；点击继续可重新分析"
                             else roleResult.error.ifBlank { roleResult.message },
@@ -943,11 +1139,12 @@ abstract class BaseReadAloudService : BaseService(),
                     return@execute
                 }
             }
+            if (!isCurrentOfflinePolicy(entryPolicy)) return@execute
             val speechPlan = ReadAloudSpeechPlanner.build(
                 bookUrl = characterBookKey,
                 chapter = textChapter,
                 baseCues = baseCues,
-                multiRoleEnabled = AppConfig.aiReadAloudRoleEnabled,
+                multiRoleEnabled = readCachedRoles,
                 roleCacheKey = roleCacheKey
             )
             if (!isActiveSession(sessionId, bookUrl, textChapter) ||
@@ -955,49 +1152,65 @@ abstract class BaseReadAloudService : BaseService(),
             ) {
                 return@execute
             }
-            rolePlaybackBlocked = false
-            readAloudCues = speechPlan.cues
-            speechRoutes = speechPlan.routes
-            speechItems = speechPlan.items
-            readAloudPlanKey = ReadAloudSpeechPlanner.planKey(
-                bookUrl = characterBookKey,
-                chapter = textChapter,
-                cues = speechPlan.cues,
-                roleCacheKey = roleCacheKey
-            )
-            contentList = readAloudCues.map { it.text }
-            if (AppConfig.aiReadAloudBgmEnabled) {
-                launch(IO) {
+            withCurrentOfflinePolicy(entryPolicy) {
+                if (!isActiveSession(sessionId, bookUrl, textChapter) || !isStillCurrentChapter(bookUrl, textChapter))
+                    throw OfflineReadAloudPolicyChangedException()
+                offlineNarratorPlan = narratorOnly
+                rolePlaybackBlocked = false
+                readAloudCues = speechPlan.cues
+                speechRoutes = speechPlan.routes
+                speechItems = speechPlan.items
+                readAloudPlanKey = ReadAloudSpeechPlanner.planKey(
+                    bookUrl = characterBookKey,
+                    chapter = textChapter,
+                    cues = speechPlan.cues,
+                    roleCacheKey = roleCacheKey
+                )
+                contentList = readAloudCues.map { it.text }
+                if (contentList.isNotEmpty()) {
+                    val startChapterPosition = textChapter.getReadLength(pageIndex) + startPos
+                    nowSpeak = if (toLast) {
+                        contentList.lastIndex
+                    } else {
+                        readAloudCues.indexForChapterPosition(startChapterPosition)
+                    }.coerceIn(0, contentList.lastIndex)
+                    syncReadAloudPositionToCue()
+                    paragraphStartPos = (startChapterPosition - readAloudNumber)
+                        .coerceIn(0, contentList.getOrNull(nowSpeak)?.length ?: 0)
+                    this@BaseReadAloudService.pageIndex =
+                        textChapter.getPageIndexByCharIndex(startChapterPosition)
+                        .coerceAtLeast(0)
+                }
+                if (toLast) {
+                    toLast = false
+                }
+            }
+            chapterBgmWork?.cancel()
+            if (AppConfig.aiReadAloudBgmEnabled && entryPolicy.onlineAllowed) {
+                chapterBgmWork = lifecycleScope.launch(IO) {
+                    requireOnlineReadAloud(entryPolicy)
                     AiReadAloudBgmService.ensureChapterAssignments(
                         ReadBook.book,
                         textChapter,
-                        speechPlan.cues
+                        speechPlan.cues,
+                        requestGuard = {
+                            requireOnlineReadAloud(entryPolicy)
+                            if (!isActiveSession(sessionId, bookUrl, textChapter) ||
+                                !isStillCurrentChapter(bookUrl, textChapter))
+                                throw OfflineReadAloudPolicyChangedException()
+                        },
+                        forceGuardedOkHttp = entryPolicy.mode == ReadAloudOfflinePolicy.Mode.AUTO
                     )
                 }
             }
-            if (contentList.isNotEmpty()) {
-                val startChapterPosition = textChapter.getReadLength(pageIndex) + startPos
-                nowSpeak = if (toLast) {
-                    contentList.lastIndex
-                } else {
-                    readAloudCues.indexForChapterPosition(startChapterPosition)
-                }.coerceIn(0, contentList.lastIndex)
-                syncReadAloudPositionToCue()
-                paragraphStartPos = (startChapterPosition - readAloudNumber)
-                    .coerceIn(0, contentList.getOrNull(nowSpeak)?.length ?: 0)
-                this@BaseReadAloudService.pageIndex =
-                    textChapter.getPageIndexByCharIndex(startChapterPosition)
-                    .coerceAtLeast(0)
-            }
-            if (toLast) {
-                toLast = false
-            }
             launch(Main) {
-                if (!isActiveSession(sessionId, bookUrl, textChapter)) return@launch
+                if (!isActiveSession(sessionId, bookUrl, textChapter) || !isCurrentOfflinePolicy(entryPolicy)) return@launch
+                pendingPreparation = null
                 if (play && playbackStateMutationVersion.get() == startMutation) play()
                 else pageChanged = true
             }
         }.onError {
+            if (it is CancellationException) return@onError
             AppLog.put("启动朗读出错\n${it.localizedMessage}", it, true)
         }
     }
@@ -1080,6 +1293,8 @@ abstract class BaseReadAloudService : BaseService(),
     }
 
     private fun queueNextChapterRoleCache() {
+        val policy = currentOfflinePolicy()
+        if (!policy.onlineAllowed) return
         val roleEnabled = AppConfig.aiReadAloudRoleEnabled && AppConfig.aiReadAloudNextPreanalysis
         if (!roleEnabled && !AppConfig.aiReadAloudBgmEnabled) return
         if (!isPlay() || contentList.isEmpty()) return
@@ -1108,7 +1323,8 @@ abstract class BaseReadAloudService : BaseService(),
             // Discard itself may have retired a paid attempt from an older
             // playback session for this exact adjacent target.
             if (abandonedPaidNext?.sameAdjacent(owner) == true) return
-            val work = NextRoleWork(owner, playbackStateMutationVersion.get())
+            if (offlinePolicy?.epoch !== policy.epoch) return
+            val work = NextRoleWork(owner, playbackStateMutationVersion.get(), policy)
             nextRoleWork = work
             work.job = lifecycleScope.launch(IO, start = CoroutineStart.LAZY) {
                 try { prewarmNextChapterRoleCache(work) }
@@ -1122,7 +1338,7 @@ abstract class BaseReadAloudService : BaseService(),
     }
 
     private suspend fun prewarmNextChapterRoleCache(work: NextRoleWork) {
-        fun owned() = nextRoleSourceOwner(work)
+        fun owned() = offlinePolicy?.epoch === work.policy.epoch && work.policy.onlineAllowed && nextRoleSourceOwner(work)
         fun ready() = ReadBook.nextTextChapter?.takeIf {
             it.isCompleted && it.chapter.index == work.targetIndex &&
                 it.chapter.bookUrl == work.bookUrl &&
@@ -1134,7 +1350,7 @@ abstract class BaseReadAloudService : BaseService(),
             },
             retryOnce = {
                 // One bounded read retry; existing loader's generation gate refuses an active load.
-                withTimeoutOrNull(20_000L) {
+                if (currentOfflinePolicy().onlineAllowed) withTimeoutOrNull(20_000L) {
                     ReadBook.retryNextReadAloudChapter(work.bookUrl, work.sourceIndex, work.targetIndex)
                     repeat(5) { if (ready() == null && owned()) delay(1000) }
                 }
@@ -1152,9 +1368,11 @@ abstract class BaseReadAloudService : BaseService(),
         if (multiRole && AppConfig.aiReadAloudNextPreanalysis && actualCache == null) {
             val remaining = (work.analysisDeadline - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
             val candidate = withTimeoutOrNull(remaining) {
+                requireOnlineReadAloud(work.policy)
                 AiReadAloudRoleService.prepareNextCandidate(book, readyChapter, cues.map { it.text },
-                    onDispatch = { markNextRoleDispatch(work) }) {
-                    nextRoleAnalysisOwner(work)
+                    onDispatch = { markNextRoleDispatch(work) },
+                    forceGuardedOkHttp = work.policy.mode == ReadAloudOfflinePolicy.Mode.AUTO) {
+                    freshNextRoleAnalysisOwner(work)
                 }
             }
             if (candidate != null) synchronized(nextRolePrewarmLock) {
@@ -1166,9 +1384,16 @@ abstract class BaseReadAloudService : BaseService(),
         // Existing exact/role-independent BGM prefetch stays in the old chapter-cache pipeline.
         // Never use uncommitted role segments as BGM cache input.
         if (AppConfig.aiReadAloudBgmEnabled && (!multiRole || actualCache != null) && owned()) {
+            val prefetchPolicy = work.policy
             val speechPlan = ReadAloudSpeechPlanner.build(book.characterBookKey(), readyChapter,
                 cues, multiRole, actualCache?.cacheKey)
-            AiReadAloudBgmService.ensureChapterAssignments(book, readyChapter, speechPlan.cues)
+            if (prefetchPolicy.onlineAllowed)
+                AiReadAloudBgmService.ensureChapterAssignments(book, readyChapter, speechPlan.cues,
+                    requestGuard = {
+                        requireOnlineReadAloud(prefetchPolicy)
+                        if (!owned()) throw OfflineReadAloudPolicyChangedException()
+                    },
+                    forceGuardedOkHttp = prefetchPolicy.mode == ReadAloudOfflinePolicy.Mode.AUTO)
         }
     }
 
@@ -1213,7 +1438,7 @@ abstract class BaseReadAloudService : BaseService(),
         upMediaSessionPlaybackState(PlaybackStateCompat.STATE_PAUSED)
         postReadAloudPlaybackPhase(ReadAloudPlaybackState.PHASE_PAUSED)
         postEvent(EventBus.ALOUD_STATE, Status.PAUSE)
-        ReadBook.uploadProgress()
+        if (currentOfflinePolicy().onlineAllowed) ReadBook.uploadProgress(readAloudOwned = true)
         doDs()
     }
 
@@ -1347,7 +1572,7 @@ abstract class BaseReadAloudService : BaseService(),
                 currentRoleCueReceiptForDisplay(cueIndex) == it
         })
         floatingPlaybackState = state
-        bgmPlayer.onPlaybackState(state)
+        if (currentOfflinePolicy().onlineAllowed) bgmPlayer.onPlaybackState(state)
         postEvent(
             EventBus.READ_ALOUD_PLAYBACK_STATE,
             state
@@ -1651,29 +1876,45 @@ abstract class BaseReadAloudService : BaseService(),
             )
         }
 
+        val currentChapter = ReadBook.curTextChapter
+        val exactCurrent = ReadBook.durChapterIndex == chapterIndex &&
+            currentChapter?.chapter?.url == chapterUrl && currentChapter.isCompleted
+        if (exactCurrent) {
+            startWhenReady()
+            return
+        }
+
+        // A restrictive policy must not enter the normal remote loader and
+        // then wait for its absent callback. Keep the reader position intact.
+        if (currentOfflinePolicy(atSafeBoundary = true).localOnly) {
+            if (ReadBook.durChapterIndex != chapterIndex) {
+                failPendingRequest("离线朗读：请先在阅读界面打开本地目标章节，再从选中位置朗读")
+                return
+            }
+            offlineChapterNavigation?.cancel()
+            offlineChapterNavigation = lifecycleScope.launch {
+                val ready = ReadBook.prepareOfflineReadAloudChapter(chapterIndex)
+                if (activeSessionId != pendingSessionId) return@launch
+                if (ready) startWhenReady()
+                else failPendingRequest("离线朗读：本机没有选中章节的可用正文")
+            }
+            return
+        }
+
         lifecycleScope.launch {
             delay(READ_FROM_POSITION_TIMEOUT_MILLIS)
             if (activeSessionId == pendingSessionId) {
                 failPendingRequest("从选中位置开始朗读超时")
             }
         }
-
-        val currentChapter = ReadBook.curTextChapter
-        if (ReadBook.durChapterIndex == chapterIndex &&
-            currentChapter?.chapter?.url == chapterUrl &&
-            currentChapter.isCompleted
-        ) {
-            startWhenReady()
-        } else {
-            ReadBook.openChapter(
-                index = chapterIndex,
-                durChapterPos = chapterPosition,
-                upContent = true,
-                fromReadAloud = true,
-                resumeReadAloudWhenLoaded = false,
-                success = ::startWhenReady
-            )
-        }
+        ReadBook.openChapter(
+            index = chapterIndex,
+            durChapterPos = chapterPosition,
+            upContent = true,
+            fromReadAloud = true,
+            resumeReadAloudWhenLoaded = false,
+            success = ::startWhenReady
+        )
     }
 
     private fun prevP() {
@@ -1989,7 +2230,37 @@ abstract class BaseReadAloudService : BaseService(),
 
     abstract fun aloudServicePendingIntent(actionStr: String): PendingIntent?
 
+    private fun offlineAdjacentNavigation(index: Int, continuePlayback: Boolean, forward: Boolean): Boolean {
+        val snapshot = currentOfflinePolicy(atSafeBoundary = true, notifyChange = false)
+        if (!snapshot.localOnly) return false
+        if (index !in 0 until ReadBook.chapterSize) return false
+        val bookUrl = ReadBook.book?.bookUrl
+        val source = ReadBook.durChapterIndex
+        val session = currentReadAloudSessionId
+        offlineChapterNavigation?.cancel()
+        offlineChapterNavigation = lifecycleScope.launch {
+            val ready = ReadBook.prepareOfflineReadAloudChapter(index)
+            if (bookUrl != ReadBook.book?.bookUrl || source != ReadBook.durChapterIndex ||
+                session != currentReadAloudSessionId || !isCurrentOfflinePolicy(snapshot)) return@launch
+            if (!ready) {
+                pauseReadAloud()
+                postReadAloudPlaybackPhase(ReadAloudPlaybackState.PHASE_PAUSED,
+                    message = "离线朗读：下一目标章节在本机没有可读正文，请联网或打开本地章节", playing = false)
+                return@launch
+            }
+            synchronized(nextRolePrewarmLock) { pendingNaturalNext = null; discardNextRoleWork() }
+            toLast = false
+            prepareChapterTransition(continuePlayback)
+            val moved = if (forward) ReadBook.moveToNextChapter(true, fromReadAloud = true)
+                else ReadBook.moveToPrevChapter(true, toLast = false, fromReadAloud = true)
+            if (!moved) markReadAloudStartUnavailable(pageIndex, paragraphStartPos,
+                "离线朗读：本机章节已失效，请重新打开章节")
+        }
+        return true
+    }
+
     open fun prevChapter(continuePlayback: Boolean = true) {
+        if (offlineAdjacentNavigation(ReadBook.durChapterIndex - 1, continuePlayback, false)) return
         synchronized(nextRolePrewarmLock) { pendingNaturalNext=null;discardNextRoleWork() }
         toLast = false
         prepareChapterTransition(continuePlayback)
@@ -1997,6 +2268,7 @@ abstract class BaseReadAloudService : BaseService(),
     }
 
     open fun nextChapter(continuePlayback: Boolean = true) {
+        if (offlineAdjacentNavigation(ReadBook.durChapterIndex + 1, continuePlayback, true)) return
         if (continuePlayback) captureNextHandoff()
         else synchronized(nextRolePrewarmLock) { pendingNaturalNext=null;discardNextRoleWork() }
         ReadBook.upReadTime()
@@ -2009,6 +2281,17 @@ abstract class BaseReadAloudService : BaseService(),
     }
 
     open fun selectChapter(chapterIndex: Int, continuePlayback: Boolean = true) {
+        if (currentOfflinePolicy(atSafeBoundary = true).localOnly) {
+            when (chapterIndex - ReadBook.durChapterIndex) {
+                1 -> if (offlineAdjacentNavigation(chapterIndex, continuePlayback, true)) return
+                -1 -> if (offlineAdjacentNavigation(chapterIndex, continuePlayback, false)) return
+                0 -> return
+            }
+            pauseReadAloud()
+            postReadAloudPlaybackPhase(ReadAloudPlaybackState.PHASE_PAUSED,
+                message = "离线朗读：请先在阅读界面打开本地目标章节，再开始朗读", playing = false)
+            return
+        }
         synchronized(nextRolePrewarmLock) { pendingNaturalNext=null;discardNextRoleWork() }
         if (chapterIndex !in 0 until ReadBook.chapterSize) return
         prepareChapterTransition(continuePlayback)

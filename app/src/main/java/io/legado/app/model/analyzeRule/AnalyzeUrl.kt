@@ -53,6 +53,9 @@ import io.legado.app.utils.isJsonObject
 import io.legado.app.utils.isXml
 import io.legado.app.utils.stackTraceStr
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CancellationException
+import io.legado.app.help.readaloud.speech.HttpTtsGuardUnsupportedException
+import java.io.IOException
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -105,7 +108,8 @@ class AnalyzeUrl(
     hasLoginHeader: Boolean = true,
     private val infoMap: MutableMap<String, String>? = null,
     private val webViewPoolScope: WebViewPool.Scope = WebViewPool.Scope.GLOBAL,
-    private val dnsScope: DnsScope = source?.getNetworkDnsScope() ?: DnsScope.READING
+    private val dnsScope: DnsScope = source?.getNetworkDnsScope() ?: DnsScope.READING,
+    private val readAloudRequestGuard: (() -> Unit)? = null
 ) : JsExtensions {
     constructor(mUrl: String) : this(mUrl, null)
 
@@ -139,6 +143,13 @@ class AnalyzeUrl(
         private set
 
     init {
+        readAloudRequestGuard?.invoke()
+        if (readAloudRequestGuard != null) {
+            val rawHeader = source?.header.orEmpty().trimStart()
+            if (source !is HttpTTS || !source.jsLib.isNullOrBlank() ||
+                rawHeader.startsWith("@js:", true) || rawHeader.startsWith("<js>", true) ||
+                AppPattern.JS_PATTERN.matcher(mUrl).find()) throw HttpTtsGuardUnsupportedException()
+        }
         coroutineContext = coroutineContext.minusKey(ContinuationInterceptor)
         val urlMatcher = paramPattern.matcher(baseUrl)
         if (urlMatcher.find()) baseUrl = baseUrl.substring(0, urlMatcher.start())
@@ -270,6 +281,9 @@ class AnalyzeUrl(
                 webJs = option.getWebJs()
                 bodyJs = option.getBodyJs()
                 dnsIp = option.getDnsIp()
+                if (readAloudRequestGuard != null &&
+                    (useWebView || !webJs.isNullOrBlank() || !bodyJs.isNullOrBlank() ||
+                        !option.getJs().isNullOrBlank())) throw HttpTtsGuardUnsupportedException()
                 option.getJs()?.let { jsStr ->
                     evalJS(jsStr, url)?.toString()?.let {
                         url = it
@@ -374,6 +388,21 @@ class AnalyzeUrl(
      * 执行JS
      */
     fun evalJS(jsStr: String, result: Any? = null): Any? {
+        if (readAloudRequestGuard != null) {
+            readAloudRequestGuard.invoke()
+            // Guarded AUTO permits plain template variables without executing Rhino,
+            // including no shared library, network extension or expression evaluation.
+            return when (jsStr.trim()) {
+                "speakText" -> speakText
+                "speakSpeed" -> speakSpeed
+                "currentToneID" -> currentToneID
+                "currentSpeakerName" -> currentSpeakerName
+                "currentEmotionName" -> currentEmotionName
+                "currentEmotionTag" -> currentEmotionTag
+                "currentSpeechRouteJson" -> currentSpeechRouteJson
+                else -> throw HttpTtsGuardUnsupportedException()
+            }
+        }
         val legacyVoiceRule = (source as? io.legado.app.data.entities.HttpTTS)?.let {
             io.legado.app.help.readaloud.speech.NextEdgeVoiceCatalog.adapt(
                 it, jsStr, currentToneID, currentEmotionTag
@@ -580,8 +609,13 @@ class AnalyzeUrl(
      */
     suspend fun getResponseAwait(): Response {
         concurrentRateLimiter.withLimit {
+            readAloudRequestGuard?.invoke()
+            if (readAloudRequestGuard != null &&
+                (useWebView || !url.startsWith("http://", true) && !url.startsWith("https://", true)))
+                throw HttpTtsGuardUnsupportedException()
             setCookie()
             val response = getClient().newCallResponse(retry) {
+                readAloudRequestGuard?.invoke()
                 addHeaders(headerMap)
                 when (method) {
                     RequestMethod.POST -> {
@@ -624,7 +658,7 @@ class AnalyzeUrl(
 
     private fun getClient(): OkHttpClient {
         val client = getProxyClient(proxy, dnsScope)
-        if (readTimeout == null && callTimeout == null && dnsIp == null) {
+        if (readTimeout == null && callTimeout == null && dnsIp == null && readAloudRequestGuard == null) {
             return client
         }
         return client.newBuilder().run {
@@ -640,6 +674,17 @@ class AnalyzeUrl(
                 val targetHost = url.toHttpUrl().host
                 val values = dnsIp!!.split(',').mapNotNull { DnsNames.host(it) }.distinct()
                 dns(HostOverrideDns(targetHost, values, client.dns))
+            }
+            if (readAloudRequestGuard != null) {
+                // Cronet bypasses OkHttp network interceptors. Guarded AUTO routes
+                // use the existing OkHttp client only; NORMAL remains untouched.
+                withoutCronet()
+                fun checkWire() {
+                    try { readAloudRequestGuard.invoke() }
+                    catch (cancelled: CancellationException) { throw IOException("朗读网络策略已变化", cancelled) }
+                }
+                addInterceptor { chain -> checkWire(); chain.proceed(chain.request()) }
+                addNetworkInterceptor { chain -> checkWire(); chain.proceed(chain.request()) }
             }
             build()
         }

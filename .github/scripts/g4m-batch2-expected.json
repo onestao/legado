@@ -1,0 +1,19 @@
+{
+  "app/src/androidTest/java/io/legado/app/help/readaloud/plugin/file/FileTtsAndroidGateDeviceTest.kt": "7e7b2fb76ca50757f213813ace931594da63edf3",
+  "app/src/main/java/io/legado/app/help/ai/AiChatService.kt": "5d21f37ca6d3abd6425ba73eba8fe85ae9ba4da1",
+  "app/src/main/java/io/legado/app/help/ai/AiReadAloudBgmService.kt": "d0726456b9758b0cf5f039da68ca413f727c551b",
+  "app/src/main/java/io/legado/app/help/ai/AiReadAloudRoleService.kt": "09cef80704312f738bb1658746881a68b6d1c678",
+  "app/src/main/java/io/legado/app/help/readaloud/plugin/FileTtsHostAdapter.kt": "e333e81b9e65f486bd143cc7981ddebe35753deb",
+  "app/src/main/java/io/legado/app/help/readaloud/speech/HttpTtsSingleRequestExecutor.kt": "5e3ce7804f037d4e643a2ed99c3e98fc949c85eb",
+  "app/src/main/java/io/legado/app/model/ReadAloud.kt": "c762c80f2299ca8f40d5b8f6eb275c34e2f7af98",
+  "app/src/main/java/io/legado/app/model/ReadBook.kt": "448b17859bf39e7023672768b28a7218c2ecdc78",
+  "app/src/main/java/io/legado/app/model/analyzeRule/AnalyzeUrl.kt": "e1097e681eb354e09a3e0d2ed81785f7d4e2a1ae",
+  "app/src/main/java/io/legado/app/receiver/MediaButtonReceiver.kt": "8c3b9f20e31c3a4a2fa181af0e86d8beee458ddf",
+  "app/src/main/java/io/legado/app/service/BaseReadAloudService.kt": "013500460b219db493e87698aa8657dc2d6e17f5",
+  "app/src/main/java/io/legado/app/service/HttpReadAloudService.kt": "d38fa8213cdebefaf8e9f4aa4c355a760fdce0bf",
+  "app/src/main/java/io/legado/app/service/TTSReadAloudService.kt": "cb049cdfcec082d92b866d16dda4975e8479dca8",
+  "app/src/main/java/io/legado/app/ui/book/read/ReadBookActivity.kt": "28c1493c15c6044d198693a535609b7539f1b3a6",
+  "app/src/test/java/io/legado/app/help/readaloud/plugin/FileTtsHostRegistryTest.kt": "cfea0f4c77a2a2f3758504243353b02733eb3e34",
+  "app/src/test/java/io/legado/app/help/readaloud/speech/FileTtsRouteIdentityTest.kt": "8e7b5ede158200df1cfb704a6459b83b819a9c29",
+  ".github/workflows/g4m-batch1-integration.yml": "73ff9f9ce3d113aec4c31671ba0a3ba0156749d1"
+}

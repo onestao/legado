@@ -8,8 +8,9 @@ import io.legado.app.help.character.BookCharacterProfileMeta
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.http.dns.DnsScope
 import io.legado.app.help.http.dns.withDnsScope
+import io.legado.app.help.http.dns.withoutCronet
 import io.legado.app.help.http.addHeaders
-import io.legado.app.help.http.newCallResponse
+import io.legado.app.help.http.await
 import io.legado.app.help.http.aiHttpClient as okHttpClient
 import io.legado.app.help.http.postJson
 import io.legado.app.ui.main.ai.AiChatException
@@ -25,9 +26,15 @@ import io.legado.app.ui.main.ai.AiSkillConfig
 import io.legado.app.ui.main.ai.AiWorldBookEntry
 import org.json.JSONArray
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONObject
 import java.io.InterruptedIOException
 import java.util.concurrent.TimeUnit
@@ -68,6 +75,7 @@ internal class FrozenAiToolSelection(
     val backup: AiModelConfig?,
     val backupProvider: AiProviderConfig?,
     val contextWindowTokens: Int,
+    val forceGuardedOkHttp: Boolean = false,
     private val stillAllowed: () -> Boolean
 ) {
     init {
@@ -136,10 +144,12 @@ object AiChatService {
         firstResponseTimeoutMillis: Long = 0L,
         activeSkills: List<AiSkillConfig> = emptyList(),
         includeChatContext: Boolean = true,
+        requestGuard: (() -> Unit)? = null,
+        forceGuardedOkHttp: Boolean = false,
         onUsage: (AiUsageStats) -> Unit = {}
     ): AiSingleToolCallResult = requestSingleToolCallInternal(
         messages, tool, modelConfigOverride, fallbackModelConfig, promptCacheKeyOverride,
-        firstResponseTimeoutMillis, activeSkills, includeChatContext, onUsage
+        firstResponseTimeoutMillis, activeSkills, includeChatContext, onUsage, requestGuard = requestGuard, forceGuardedOkHttp = forceGuardedOkHttp
     )
 
     internal suspend fun requestFrozenSingleToolCall(
@@ -160,12 +170,13 @@ object AiChatService {
         onUsage: (AiUsageStats) -> Unit, frozen: FrozenAiToolSelection? = null,
         clientOverride: OkHttpClient? = null,
         onDispatch: (AiModelConfig, AiProviderConfig) -> Unit = { _, _ -> },
-        onEndpointUsage: (AiModelConfig, AiProviderConfig, AiUsageStats) -> Unit = { _, _, _ -> }
+        onEndpointUsage: (AiModelConfig, AiProviderConfig, AiUsageStats) -> Unit = { _, _, _ -> },
+        requestGuard: (() -> Unit)? = null,
+        forceGuardedOkHttp: Boolean = false
     ): AiSingleToolCallResult {
-        if (frozen != null) {
-            currentCoroutineContext().ensureActive()
-            frozen.requireAllowed()
-        }
+        val effectiveGuard = frozen?.let { it::requireAllowed } ?: requestGuard
+        currentCoroutineContext().ensureActive()
+        effectiveGuard?.invoke()
 
         val systemPrompt = if (includeChatContext) {
             AppConfig.aiSystemPrompt.ifBlank { AppConfig.DEFAULT_AI_SYSTEM_PROMPT }
@@ -215,10 +226,8 @@ object AiChatService {
         }
         var lastThrowable: Throwable? = null
         endpoints.forEachIndexed { endpointIndex, endpoint ->
-            if (frozen != null) {
-                currentCoroutineContext().ensureActive()
-                frozen.requireAllowed()
-            }
+            currentCoroutineContext().ensureActive()
+            effectiveGuard?.invoke()
             val requestLog = StringBuilder().apply {
                 if (frozen != null) return@apply
                 append("url=${AiProviderEndpoints.diagnosticLabel(endpoint.chatUrl)}").append('\n')
@@ -247,12 +256,15 @@ object AiChatService {
                         onUsage(stats)
                         if (frozen != null) onEndpointUsage(checkNotNull(endpoint.modelConfig), checkNotNull(endpoint.provider), stats)
                     },
-                    requestGuard = frozen?.let { it::requireAllowed },
+                    requestGuard = effectiveGuard,
+                    forceGuardedOkHttp = frozen?.forceGuardedOkHttp ?: forceGuardedOkHttp,
                     clientOverride = clientOverride,
                     onDispatch = if (frozen != null) {
                         { onDispatch(checkNotNull(endpoint.modelConfig), checkNotNull(endpoint.provider)) }
                     } else null
                 )
+                currentCoroutineContext().ensureActive()
+                effectiveGuard?.invoke()
                 val toolCall = assistantTurn.toolCalls.firstOrNull { it.name == tool.name }
                 return AiSingleToolCallResult(
                     toolName = toolCall?.name.orEmpty(),
@@ -261,11 +273,9 @@ object AiChatService {
                     modelConfig = endpoint.modelConfig
                 )
             } catch (throwable: Throwable) {
-                if (frozen != null) {
-                    currentCoroutineContext().ensureActive()
-                    frozen.requireAllowed()
-                    if (throwable is CancellationException) throw throwable
-                }
+                if (throwable is CancellationException) throw throwable
+                currentCoroutineContext().ensureActive()
+                effectiveGuard?.invoke()
                 lastThrowable = throwable
                 val canTryFallback = endpointIndex < endpoints.lastIndex && throwable.isAiFastFallbackCandidate()
                 if (!canTryFallback) {
@@ -648,6 +658,7 @@ object AiChatService {
         onThinking: (String) -> Unit,
         onUsage: (AiUsageStats) -> Unit,
         requestGuard: (() -> Unit)? = null,
+        forceGuardedOkHttp: Boolean = false,
         clientOverride: OkHttpClient? = null,
         onDispatch: (() -> Unit)? = null
     ): AiAgentAssistantTurn {
@@ -679,7 +690,7 @@ object AiChatService {
                     firstResponseTimeoutMillis = firstResponseTimeoutMillis,
                     onPartial = onPartial,
                     onThinking = onThinking,
-                    onUsage = onUsage, requestGuard = requestGuard, clientOverride = clientOverride, onDispatch = onDispatch
+                    onUsage = onUsage, requestGuard = requestGuard, forceGuardedOkHttp = forceGuardedOkHttp, clientOverride = clientOverride, onDispatch = onDispatch
                 )
             } catch (throwable: Throwable) {
                 if (requestGuard != null) {
@@ -712,9 +723,10 @@ object AiChatService {
         onThinking: (String) -> Unit,
         onUsage: (AiUsageStats) -> Unit,
         requestGuard: (() -> Unit)? = null,
+        forceGuardedOkHttp: Boolean = false,
         clientOverride: OkHttpClient? = null,
         onDispatch: (() -> Unit)? = null
-    ): AiAgentAssistantTurn {
+    ): AiAgentAssistantTurn = coroutineScope {
         val requestBody = buildRequestBody(
             messages = messages,
             model = model,
@@ -733,9 +745,36 @@ object AiChatService {
         // Custom inference behavior remains unchanged for existing deployments.
         val knownOfficial = AiProviderEndpoints.isKnownOfficialChatUrl(chatUrl)
         val selectedClient = clientOverride ?: aiChatHttpClient(firstResponseTimeoutMillis, knownOfficial)
-        val requestClient = if (knownOfficial) selectedClient.newBuilder()
-            .followRedirects(false).followSslRedirects(false).build() else selectedClient
-        val response = requestClient.newCallResponse {
+        // OkHttp may queue calls after the builder returns. Guard on its
+        // dispatch thread before connection and again before sending headers.
+        // Convert cancellation to IOException at the interceptor boundary.
+        fun checkDispatchAllowed() {
+            try {
+                requestGuard?.invoke()
+            } catch (cancelled: CancellationException) {
+                throw InterruptedIOException("Read-aloud request revoked").apply { initCause(cancelled) }
+            }
+        }
+        val requestClient = if (knownOfficial || requestGuard != null || forceGuardedOkHttp) selectedClient.newBuilder()
+            .apply {
+                if (knownOfficial) followRedirects(false).followSslRedirects(false)
+                if (forceGuardedOkHttp) {
+                    requireNotNull(requestGuard) { "Guarded read-aloud transport needs a request guard" }
+                    withoutCronet()
+                }
+                if (requestGuard != null) {
+                    interceptors().add(0, okhttp3.Interceptor { chain ->
+                        checkDispatchAllowed()
+                        chain.proceed(chain.request())
+                    })
+                    addNetworkInterceptor { chain ->
+                        checkDispatchAllowed()
+                        chain.proceed(chain.request())
+                    }
+                }
+            }
+            .build() else selectedClient
+        val request = Request.Builder().apply {
             url(chatUrl)
             addHeader("Accept", "text/event-stream, application/json")
             addHeader("Content-Type", "application/json")
@@ -750,100 +789,113 @@ object AiChatService {
             postJson(requestBody)
             requestGuard?.invoke()
             onDispatch?.invoke()
-        }
-        response.use { rawResponse ->
-            val body = rawResponse.body ?: throw AiChatException(
-                message = "Empty response body",
-                debugLog = requestLog.append("response=<empty body>\n").toSafeDebugLog()
-            )
-            if (!rawResponse.isSuccessful) {
-                val payload = rawResponse.peekBody(16_384).string()
-                throw AiChatException(
-                    message = extractError(payload).ifBlank {
-                        "${rawResponse.code} ${rawResponse.message}"
-                    },
-                    debugLog = buildString {
-                        append(requestLog)
-                        append("status=${rawResponse.code} ${rawResponse.message}").append('\n')
-                        append("response=").append(if (requestGuard == null) safeDebugPayload(payload) else "<private>").append('\n')
-                    }.let(::safeDebugLog)
+        }.build()
+        val call = requestClient.newCall(request)
+        // Call.await's cancellation hook lives only until response headers.
+        // This watcher also closes a guarded streaming body while readUtf8Line
+        // is blocked, so cancelling playback preparation does not await timeout.
+        val watcher = if (requestGuard != null) launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+            try { awaitCancellation() } finally { call.cancel() }
+        } else null
+        try {
+            currentCoroutineContext().ensureActive()
+            requestGuard?.invoke()
+            call.await().use { rawResponse ->
+                val body = rawResponse.body ?: throw AiChatException(
+                    message = "Empty response body",
+                    debugLog = requestLog.append("response=<empty body>\n").toSafeDebugLog()
                 )
-            }
-            val rendered = StringBuilder()
-            val rawRendered = StringBuilder()
-            val reasoningRendered = StringBuilder()
-            val rawPayload = StringBuilder()
-            val toolCallBuilders = linkedMapOf<Int, ToolCallBuilder>()
-            val source = body.source()
-            var firstPayloadReceived = false
-            if (firstResponseTimeoutMillis > 0L) {
-                source.timeout().timeout(firstResponseTimeoutMillis, TimeUnit.MILLISECONDS)
-            }
-            source.use {
-                while (true) {
-                    if (requestGuard != null) {
-                        currentCoroutineContext().ensureActive()
-                        requestGuard()
-                    }
-                    val rawLine = it.readUtf8Line()?.trim() ?: break
-                    if (rawLine.isEmpty()) continue
-                    if (!firstPayloadReceived) {
-                        firstPayloadReceived = true
-                        it.timeout().timeout(300, TimeUnit.SECONDS)
-                    }
-                    rawPayload.append(rawLine).append('\n')
-                    if (rawLine.startsWith("data:")) {
-                        val payload = rawLine.removePrefix("data:").trim()
-                        if (payload == "[DONE]") break
-                        if (apiMode == AI_API_MODE_RESPONSES) {
-                            consumeResponsesStreamPayload(payload, rawRendered, rendered, reasoningRendered, toolCallBuilders, onPartial, onThinking, onUsage)
-                        } else {
-                            consumeStreamPayload(payload, rawRendered, rendered, reasoningRendered, toolCallBuilders, onPartial, onThinking, onUsage)
-                        }
-                    } else if (rawLine.startsWith("{")) {
-                        if (apiMode == AI_API_MODE_RESPONSES) {
-                            consumeResponsesStreamPayload(rawLine, rawRendered, rendered, reasoningRendered, toolCallBuilders, onPartial, onThinking, onUsage)
-                        } else {
-                            consumeStreamPayload(rawLine, rawRendered, rendered, reasoningRendered, toolCallBuilders, onPartial, onThinking, onUsage)
-                        }
-                    }
-                }
-            }
-            if (requestGuard == null) requestLog.append("response=").append(safeDebugPayload(rawPayload.toString())).append('\n')
-            val toolCalls = toolCallBuilders.map { (index, builder) ->
-                AiAgentToolCall(
-                    id = builder.id.ifBlank { "call_$index" },
-                    name = builder.name,
-                    arguments = builder.arguments.toString().ifBlank { "{}" }
-                )
-            }.filter { it.name.isValidJsonString() }
-            if (rendered.isBlank() && toolCalls.isEmpty()) {
-                val fallback = runCatching { extractContent(rawPayload.toString()) }.getOrDefault("")
-                if (fallback.isNotBlank()) {
-                    val visibleFallback = stripInlineThinking(fallback, onThinking)
-                    onPartial(visibleFallback)
-                    return AiAgentAssistantTurn(
-                        visibleFallback,
-                        emptyList(),
-                        if (apiMode == AI_API_MODE_RESPONSES) {
-                            buildResponsesRawMessage(visibleFallback, emptyList())
-                        } else {
-                            buildAssistantRawMessage(visibleFallback, emptyList(), reasoningRendered.toString())
+                if (!rawResponse.isSuccessful) {
+                    val payload = rawResponse.peekBody(16_384).string()
+                    throw AiChatException(
+                        message = extractError(payload).ifBlank {
+                            "${rawResponse.code} ${rawResponse.message}"
                         },
-                        reasoningRendered.toString()
+                        debugLog = buildString {
+                            append(requestLog)
+                            append("status=${rawResponse.code} ${rawResponse.message}").append('\n')
+                            append("response=").append(if (requestGuard == null) safeDebugPayload(payload) else "<private>").append('\n')
+                        }.let(::safeDebugLog)
                     )
                 }
+                val rendered = StringBuilder()
+                val rawRendered = StringBuilder()
+                val reasoningRendered = StringBuilder()
+                val rawPayload = StringBuilder()
+                val toolCallBuilders = linkedMapOf<Int, ToolCallBuilder>()
+                val source = body.source()
+                var firstPayloadReceived = false
+                if (firstResponseTimeoutMillis > 0L) {
+                    source.timeout().timeout(firstResponseTimeoutMillis, TimeUnit.MILLISECONDS)
+                }
+                source.use {
+                    while (true) {
+                        if (requestGuard != null) {
+                            currentCoroutineContext().ensureActive()
+                            requestGuard()
+                        }
+                        val rawLine = it.readUtf8Line()?.trim() ?: break
+                        if (rawLine.isEmpty()) continue
+                        if (!firstPayloadReceived) {
+                            firstPayloadReceived = true
+                            it.timeout().timeout(300, TimeUnit.SECONDS)
+                        }
+                        rawPayload.append(rawLine).append('\n')
+                        if (rawLine.startsWith("data:")) {
+                            val payload = rawLine.removePrefix("data:").trim()
+                            if (payload == "[DONE]") break
+                            if (apiMode == AI_API_MODE_RESPONSES) {
+                                consumeResponsesStreamPayload(payload, rawRendered, rendered, reasoningRendered, toolCallBuilders, onPartial, onThinking, onUsage)
+                            } else {
+                                consumeStreamPayload(payload, rawRendered, rendered, reasoningRendered, toolCallBuilders, onPartial, onThinking, onUsage)
+                            }
+                        } else if (rawLine.startsWith("{")) {
+                            if (apiMode == AI_API_MODE_RESPONSES) {
+                                consumeResponsesStreamPayload(rawLine, rawRendered, rendered, reasoningRendered, toolCallBuilders, onPartial, onThinking, onUsage)
+                            } else {
+                                consumeStreamPayload(rawLine, rawRendered, rendered, reasoningRendered, toolCallBuilders, onPartial, onThinking, onUsage)
+                            }
+                        }
+                    }
+                }
+                if (requestGuard == null) requestLog.append("response=").append(safeDebugPayload(rawPayload.toString())).append('\n')
+                val toolCalls = toolCallBuilders.map { (index, builder) ->
+                    AiAgentToolCall(
+                        id = builder.id.ifBlank { "call_$index" },
+                        name = builder.name,
+                        arguments = builder.arguments.toString().ifBlank { "{}" }
+                    )
+                }.filter { it.name.isValidJsonString() }
+                if (rendered.isBlank() && toolCalls.isEmpty()) {
+                    val fallback = runCatching { extractContent(rawPayload.toString()) }.getOrDefault("")
+                    if (fallback.isNotBlank()) {
+                        val visibleFallback = stripInlineThinking(fallback, onThinking)
+                        onPartial(visibleFallback)
+                        return@coroutineScope AiAgentAssistantTurn(
+                            visibleFallback,
+                            emptyList(),
+                            if (apiMode == AI_API_MODE_RESPONSES) {
+                                buildResponsesRawMessage(visibleFallback, emptyList())
+                            } else {
+                                buildAssistantRawMessage(visibleFallback, emptyList(), reasoningRendered.toString())
+                            },
+                            reasoningRendered.toString()
+                        )
+                    }
+                }
+                return@coroutineScope AiAgentAssistantTurn(
+                    content = rendered.toString(),
+                    toolCalls = toolCalls,
+                    rawMessage = if (apiMode == AI_API_MODE_RESPONSES) {
+                        buildResponsesRawMessage(rendered.toString(), toolCalls)
+                    } else {
+                        buildAssistantRawMessage(rendered.toString(), toolCalls, reasoningRendered.toString())
+                    },
+                    reasoningContent = reasoningRendered.toString()
+                )
             }
-            return AiAgentAssistantTurn(
-                content = rendered.toString(),
-                toolCalls = toolCalls,
-                rawMessage = if (apiMode == AI_API_MODE_RESPONSES) {
-                    buildResponsesRawMessage(rendered.toString(), toolCalls)
-                } else {
-                    buildAssistantRawMessage(rendered.toString(), toolCalls, reasoningRendered.toString())
-                },
-                reasoningContent = reasoningRendered.toString()
-            )
+        } finally {
+            watcher?.cancel()
         }
     }
 

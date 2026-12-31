@@ -1,8 +1,14 @@
 package io.legado.app.help.readaloud.speech
 
+import android.app.Application
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], application = Application::class, manifest = Config.NONE)
 class FileTtsRouteIdentityTest {
     private val code = "file:imported:example.http.tts/main"
 

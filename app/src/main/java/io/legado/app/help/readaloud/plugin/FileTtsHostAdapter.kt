@@ -100,6 +100,16 @@ internal open class FileTtsHostRegistry(
         if (changed) onCatalog(false)
     }
 
+    /** Positive initialization receipt, even for a recovered empty catalog.
+     * Read on an IO/test owner: the writer may be finishing a storage mutation.
+     * Does not attach a gateway, refresh the catalog, or access provider data.
+     */
+    internal data class InitializationSnapshot(val initialized: Boolean, val publishedCount: Int)
+
+    internal fun initializationSnapshot(): InitializationSnapshot = writer.withLock {
+        InitializationSnapshot(gateway != null, published.size)
+    }
+
     private fun requireGateway() = checkNotNull(gateway) { "文件插件管理尚未就绪" }
 
     private fun refreshLocked(gw: FileTtsManualHostGateway, changed: FilePluginId?) {

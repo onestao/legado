@@ -48,6 +48,32 @@ class FileTtsHostRegistryTest {
         assertFalse(FileTtsHostIdentity.exactSpeaker(code, "file:imported:other.tts/main#Narrator_A"))
     }
 
+    @Test fun initializationSnapshotDistinguishesUnopenedFromRecoveredEmptyWithoutSideEffects() = runBlocking {
+        Fixture().use { f ->
+            val unopened = FileTtsHostRegistry.InitializationSnapshot(false, 0)
+            assertEquals(unopened, f.registry.initializationSnapshot())
+            assertEquals(unopened, f.registry.initializationSnapshot())
+            assertEquals(0, f.gatewayOpens.get())
+            assertEquals(0, f.catalogNotifications.get())
+
+            f.registry.ensureReady()
+            val readyEmpty = FileTtsHostRegistry.InitializationSnapshot(true, 0)
+            assertEquals(readyEmpty, f.registry.initializationSnapshot())
+            assertEquals(readyEmpty, f.registry.initializationSnapshot())
+            assertEquals(1, f.gatewayOpens.get())
+            assertEquals(1, f.catalogNotifications.get())
+
+            f.importA()
+            val readyOne = FileTtsHostRegistry.InitializationSnapshot(true, 1)
+            assertEquals(readyOne, f.registry.initializationSnapshot())
+            assertEquals(readyOne, f.registry.initializationSnapshot())
+            assertEquals(1, f.gatewayOpens.get())
+            assertEquals(2, f.catalogNotifications.get())
+            assertEquals(1, f.docs.opens.get())
+            assertEquals(0, f.transport.calls.get())
+        }
+    }
+
     @Test fun readinessManagedConfigAndRealUpdateRollbackIdentity() = runBlocking {
         Fixture().use { f ->
             f.importA()
@@ -180,6 +206,8 @@ class FileTtsHostRegistryTest {
         val transport = NeverSend()
         val owner = Any()
         val uri = FileTtsDocumentRef("content://fixture/plugin.json")
+        val gatewayOpens = AtomicInteger()
+        val catalogNotifications = AtomicInteger()
         val mutationNotifications = AtomicInteger()
         private val keyProvider = object : FileTtsSecretKeyProvider {
             private var stored = KeyGenerator.getInstance("AES").apply { init(128) }.generateKey()
@@ -188,7 +216,13 @@ class FileTtsHostRegistryTest {
                 KeyGenerator.getInstance("AES").apply { init(128) }.generateKey().also { stored = it }
         }
         private val gateway = FileTtsManualHostGateway.openForTest(root, transport, keyProvider, docs)
-        val registry = FileTtsHostRegistry({ gateway }) { if (it) mutationNotifications.incrementAndGet() }
+        val registry = FileTtsHostRegistry({
+            gatewayOpens.incrementAndGet()
+            gateway
+        }) {
+            catalogNotifications.incrementAndGet()
+            if (it) mutationNotifications.incrementAndGet()
+        }
         suspend fun importA() {
             val session = registry.beginManualImport(owner, {true}, uri)
             registry.confirmManualImport(owner, {true}, session.token, false)

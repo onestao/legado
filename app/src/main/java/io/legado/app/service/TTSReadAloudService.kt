@@ -15,6 +15,7 @@ import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.readaloud.ReadAloudPlaybackState
 import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.readaloud.speech.ReadAloudOfflinePolicy
 import io.legado.app.help.readaloud.speech.SpeechSpeedManager
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
@@ -136,6 +137,11 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
 
     @Synchronized
     override fun play() {
+        if (currentOfflinePolicy().mode != ReadAloudOfflinePolicy.Mode.NORMAL) {
+            // New policy is exclusively owned by the mixed route service.
+            onOfflinePolicyChanged(currentOfflinePolicy())
+            return
+        }
         if (!ttsInitFinish) {
             pendingPlayOnInit = true
             return
@@ -189,6 +195,11 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
     private fun fillTtsQueue(ref: UtteranceRef): QueueFillResult {
         var addedCount = 0
         while (true) {
+            // Recheck the preference before adding every utterance; no direct default-system
+            // dispatch can slip through while the mixed service is taking ownership.
+            if (currentOfflinePolicy().mode != ReadAloudOfflinePolicy.Mode.NORMAL) {
+                return QueueFillResult(addedCount)
+            }
             val attempt = synchronized(queueStateLock) {
                 val context = activeQueueContextLocked(ref)
                     ?: return QueueFillResult(addedCount)

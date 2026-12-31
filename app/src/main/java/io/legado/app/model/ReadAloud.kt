@@ -11,6 +11,7 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.readaloud.speech.SpeechRoute
+import io.legado.app.help.readaloud.speech.ReadAloudOfflinePolicy
 import io.legado.app.help.readaloud.speech.ReadAloudOriginRegistry
 import io.legado.app.help.readaloud.speech.ReadAloudStartPosition
 import io.legado.app.help.readaloud.speech.SpeechRouteAvailability
@@ -45,6 +46,12 @@ object ReadAloud {
         val allHttp = appDb.httpTTSDao.all
         val httpById = allHttp.associateBy { it.id }
         val activeHttp = allHttp.filterNot { TtsEngineMetadataStore.isHttpArchived(it.id) }
+        if (AppConfig.readAloudOfflineMode != ReadAloudOfflinePolicy.Mode.NORMAL) {
+            httpTTS = route.takeIf { it.engineType == SpeechRoute.ENGINE_HTTP }?.engineValue
+                ?.toLongOrNull()?.takeUnless(TtsEngineMetadataStore::isHttpArchived)?.let { httpById[it] }
+                ?: activeHttp.firstOrNull()
+            return HttpReadAloudService::class.java
+        }
         if (AppConfig.aiReadAloudRoleEnabled) {
             val preferredHttp = route
                 .takeIf { it.engineType == SpeechRoute.ENGINE_HTTP }
@@ -103,6 +110,10 @@ object ReadAloud {
         pageIndex: Int = ReadBook.durPageIndex,
         startPos: Int = 0
     ) {
+        // An enabled policy cannot accidentally start the direct legacy system lane.
+        if (AppConfig.readAloudOfflineMode != ReadAloudOfflinePolicy.Mode.NORMAL) {
+            aloudClass = getReadAloudClass()
+        }
         val intent = Intent(context, aloudClass)
         intent.action = IntentAction.play
         intent.putExtra("play", play)
@@ -170,6 +181,10 @@ object ReadAloud {
         context: Context, bookUrl: String, chapterIndex: Int, chapterUrl: String,
         chapterPosition: Int, originTicket: String?
     ) {
+        // An enabled policy cannot accidentally start the direct legacy system lane.
+        if (AppConfig.readAloudOfflineMode != ReadAloudOfflinePolicy.Mode.NORMAL) {
+            aloudClass = getReadAloudClass()
+        }
         val intent = Intent(context, aloudClass)
         intent.action = IntentAction.playFromPosition
         intent.putExtra("bookUrl", bookUrl)

@@ -417,11 +417,16 @@ object AiReadAloudRoleService {
         textChapter: TextChapter?,
         paragraphs: List<String>,
         stage: String = AiReadAloudRoleState.STAGE_CURRENT,
-        allowNewRequest: Boolean = true
+        allowNewRequest: Boolean = true,
+        requestGuard: (() -> Unit)? = null,
+        forceGuardedOkHttp: Boolean = false
     ): EnsureResult {
         var lastResult = EnsureResult(AiReadAloudRoleState.STATUS_FAILED, error = "多角色分配失败")
         repeat(if (allowNewRequest) PLAYBACK_ASSIGNMENT_ATTEMPTS else 1) {
-            val result = ensureCache(book, textChapter, paragraphs, stage, allowNewRequest)
+            currentCoroutineContext().ensureActive()
+            requestGuard?.invoke()
+            val result = ensureCache(book, textChapter, paragraphs, stage, allowNewRequest, requestGuard, forceGuardedOkHttp)
+            requestGuard?.invoke()
             lastResult = result
             if (result.status == AiReadAloudRoleState.STATUS_SUCCESS ||
                 result.status == AiReadAloudRoleState.STATUS_SKIPPED && result.segmentCount > 0
@@ -431,7 +436,8 @@ object AiReadAloudRoleService {
             if (result.status == AiReadAloudRoleState.STATUS_RUNNING) {
                 val currentBook = book ?: return result
                 val currentChapter = textChapter ?: return result
-                val waited = waitForRunningCache(result.cacheKey, currentBook, currentChapter, paragraphs, stage)
+                val waited = waitForRunningCache(result.cacheKey, currentBook, currentChapter, paragraphs, stage, requestGuard)
+                requestGuard?.invoke()
                 lastResult = waited ?: result
                 if (waited != null && waited.segmentCount > 0) {
                     return waited.copy(status = AiReadAloudRoleState.STATUS_SUCCESS)
@@ -1189,7 +1195,7 @@ object AiReadAloudRoleService {
 
     internal suspend fun prepareNextCandidate(
         book: Book, chapter: TextChapter, paragraphs: List<String>,
-        onDispatch: () -> Unit = {}, owner: () -> Boolean
+        onDispatch: () -> Unit = {}, forceGuardedOkHttp: Boolean = false, owner: () -> Boolean
     ): NextRoleCandidate? {
         if (!AppConfig.aiReadAloudNextPreanalysis || !AppConfig.aiReadAloudRoleEnabled || !owner()) return null
         val clean = paragraphs.map { it.trimEnd() }.filter { it.isNotBlank() }
@@ -1242,7 +1248,7 @@ object AiReadAloudRoleService {
                     onPreview = { _, _, _ -> },
                     nextRequest = NextRequestContext(
                         FrozenAiToolSelection(primary, primaryProvider, backup, backupProvider,
-                            AppConfig.aiContextWindowTokens, ::allowed),
+                            AppConfig.aiContextWindowTokens, forceGuardedOkHttp, ::allowed),
                         AppConfig.aiReadAloudRoleFirstResponseTimeoutMillis, onDispatch))
             } finally { AiTaskKeepAlive.release(taskId) }
         }
@@ -1362,8 +1368,12 @@ object AiReadAloudRoleService {
         textChapter: TextChapter?,
         paragraphs: List<String>,
         stage: String = AiReadAloudRoleState.STAGE_CURRENT,
-        allowNewRequest: Boolean = true
+        allowNewRequest: Boolean = true,
+        requestGuard: (() -> Unit)? = null,
+        forceGuardedOkHttp: Boolean = false
     ): EnsureResult {
+        currentCoroutineContext().ensureActive()
+        requestGuard?.invoke()
         if (stage == AiReadAloudRoleState.STAGE_NEXT) {
             return EnsureResult(AiReadAloudRoleState.STATUS_SKIPPED, message = "下一章仅允许会话内预分析")
         }
@@ -1394,8 +1404,11 @@ object AiReadAloudRoleService {
         val cacheKey = roleKey.cacheKey
         val characterBookKey = roleKey.bookKey
         val job = currentCoroutineContext()[Job]
-        fun contextAllowed() = job?.isActive != false &&
-            isCurrentRoleContext(currentBook, currentChapter, roleKey, cleanParagraphs, stage)
+        fun contextAllowed(): Boolean {
+            if (job?.isActive == false) return false
+            try { requestGuard?.invoke() } catch (_: CancellationException) { return false }
+            return isCurrentRoleContext(currentBook, currentChapter, roleKey, cleanParagraphs, stage)
+        }
         if (!contextAllowed()) return EnsureResult(AiReadAloudRoleState.STATUS_SKIPPED, message = "章节或模型已变化", cacheKey = cacheKey)
         fun staleResult(): EnsureResult {
             val latest = appDb.aiReadAloudRoleCacheDao.get(cacheKey)
@@ -1542,6 +1555,12 @@ object AiReadAloudRoleService {
         val now = System.currentTimeMillis()
         val versions = snapshotManualVersions(setOf(cacheKey))
         fun ownedContext() = contextAllowed() && manualVersionsMatch(versions)
+        val ownedRequestGuard: (() -> Unit)? = requestGuard?.let {
+            {
+                it()
+                if (!ownedContext()) throw CancellationException("Current role request owner changed")
+            }
+        }
         val runningRow = AiReadAloudRoleCache(
                 cacheKey = cacheKey,
                 bookUrl = characterBookKey,
@@ -1601,6 +1620,8 @@ object AiReadAloudRoleService {
                 prompt = prompt,
                 promptCacheKey = roleKey.promptCacheKey,
                 usageTracker = usageTracker,
+                requestGuard = ownedRequestGuard,
+                forceGuardedOkHttp = forceGuardedOkHttp,
                 fullChapterMode = mode.substringBefore("|") == AppConfig.AI_READ_ALOUD_ROLE_MODE_FULL,
                 onPreview = { preview, candidateCount, source ->
                     postPreview(
@@ -1613,6 +1634,7 @@ object AiReadAloudRoleService {
                 }
             )
             currentCoroutineContext().ensureActive()
+            ownedRequestGuard?.invoke()
             val aiSegments = result.segments
                 .distinctBy { "${it.paragraphIndex}:${it.start}:${it.end}:${it.roleType}:${it.characterName}" }
                 .sortedWith(compareBy<Segment> { it.paragraphIndex }.thenBy { it.start }.thenBy { it.end })
@@ -1718,6 +1740,7 @@ object AiReadAloudRoleService {
             throw cancelled
         } catch (throwable: Throwable) {
             currentCoroutineContext().ensureActive()
+            ownedRequestGuard?.invoke()
             val failedAt = System.currentTimeMillis()
             val fallback = resolveSegmentCharacters(
                 buildDefaultSegments(cleanParagraphs),
@@ -1771,12 +1794,15 @@ object AiReadAloudRoleService {
         book: Book,
         textChapter: TextChapter,
         paragraphs: List<String>,
-        stage: String
+        stage: String,
+        requestGuard: (() -> Unit)? = null
     ): EnsureResult? {
         if (cacheKey.isBlank()) return null
         val cleanParagraphs = paragraphs.map { it.trimEnd() }.filter { it.isNotBlank() }
         val deadline = System.currentTimeMillis() + RUNNING_WAIT_TIMEOUT_MILLIS
         while (System.currentTimeMillis() < deadline) {
+            currentCoroutineContext().ensureActive()
+            requestGuard?.invoke()
             val cache = appDb.aiReadAloudRoleCacheDao.get(cacheKey)
             when {
                 cache?.status == AiReadAloudRoleCache.STATUS_SUCCESS &&
@@ -2228,8 +2254,11 @@ object AiReadAloudRoleService {
         usageTracker: RoleUsageTracker,
         fullChapterMode: Boolean,
         onPreview: (List<AiReadAloudRolePreviewSegment>, Int, String) -> Unit,
-        nextRequest: NextRequestContext? = null
+        nextRequest: NextRequestContext? = null,
+        requestGuard: (() -> Unit)? = null,
+        forceGuardedOkHttp: Boolean = false
     ): RequestResult = coroutineScope {
+        requestGuard?.invoke()
         val allTargetParagraphs = paragraphs.indices.toSet()
         val localSegments = segmentsFromUnits(preprocess.units, allTargetParagraphs)
         if (localSegments.isNotEmpty() && nextRequest == null) {
@@ -2272,10 +2301,11 @@ object AiReadAloudRoleService {
             candidates = candidates,
             resolutionMap = resolutionMap,
             usageTracker = usageTracker,
-            onPreview = onPreview, nextRequest = nextRequest
+            onPreview = onPreview, nextRequest = nextRequest, requestGuard = requestGuard, forceGuardedOkHttp = forceGuardedOkHttp
         )
 
         repeat(UNKNOWN_RETRY_ATTEMPTS) { retryIndex ->
+            requestGuard?.invoke()
             val unresolved = unresolvedUnits(uncertainUnits, resolutionMap)
             val failedUnits = failedBatches.flatMap { it.units }
             val retryUnits = (unresolved + failedUnits)
@@ -2309,10 +2339,11 @@ object AiReadAloudRoleService {
                 candidates = candidates,
                 resolutionMap = resolutionMap,
                 usageTracker = usageTracker,
-                onPreview = onPreview, nextRequest = nextRequest
+                onPreview = onPreview, nextRequest = nextRequest, requestGuard = requestGuard, forceGuardedOkHttp = forceGuardedOkHttp
             )
         }
 
+        requestGuard?.invoke()
         val stillUnresolved = unresolvedUnits(uncertainUnits, resolutionMap)
         stillUnresolved
             .map(::unknownFinalResolution)
@@ -2344,7 +2375,9 @@ object AiReadAloudRoleService {
         resolutionMap: MutableMap<String, UnitResolution>,
         usageTracker: RoleUsageTracker,
         onPreview: (List<AiReadAloudRolePreviewSegment>, Int, String) -> Unit,
-        nextRequest: NextRequestContext? = null
+        nextRequest: NextRequestContext? = null,
+        requestGuard: (() -> Unit)? = null,
+        forceGuardedOkHttp: Boolean = false
     ): List<UnitAssignmentBatch> = supervisorScope {
         if (batches.isEmpty()) return@supervisorScope emptyList()
         val semaphore = Semaphore(
@@ -2354,6 +2387,7 @@ object AiReadAloudRoleService {
         val results = batches.map { batch ->
             async {
                 semaphore.withPermit {
+                    requestGuard?.invoke()
                     runCatching {
                         UnitAssignmentBatchRunResult(
                             batch = batch,
@@ -2368,7 +2402,7 @@ object AiReadAloudRoleService {
                                 promptCacheKey = promptCacheKey,
                                 attempt = attempt,
                                 knownResolutions = knownResolutions,
-                                usageTracker = usageTracker, nextRequest = nextRequest
+                                usageTracker = usageTracker, nextRequest = nextRequest, requestGuard = requestGuard, forceGuardedOkHttp = forceGuardedOkHttp
                             ),
                             failed = false
                         )
@@ -2385,6 +2419,7 @@ object AiReadAloudRoleService {
                 }
             }
         }.awaitAll()
+        requestGuard?.invoke()
         results.forEach { batchResult ->
             val result = batchResult.result
             result.resolutions.forEach { resolution ->
@@ -2433,7 +2468,9 @@ object AiReadAloudRoleService {
         attempt: Int,
         knownResolutions: List<UnitResolution>,
         usageTracker: RoleUsageTracker,
-        nextRequest: NextRequestContext? = null
+        nextRequest: NextRequestContext? = null,
+        requestGuard: (() -> Unit)? = null,
+        forceGuardedOkHttp: Boolean = false
     ): UnitAssignmentResult {
         val requestedUnitIds = batch.units.map { it.id }.toSet()
         val collectedCandidates = mutableListOf<CharacterCandidate>()
@@ -2450,6 +2487,7 @@ object AiReadAloudRoleService {
             }.toString()
         }
         nextRequest?.frozen?.requireAllowed()
+        requestGuard?.invoke()
         val requestUsage = AiReadAloudUsageRecorder.Tracker()
         if (nextRequest == null) {
             usageTracker.onRequest()
@@ -2509,7 +2547,7 @@ object AiReadAloudRoleService {
                 fallbackModelConfig = AppConfig.aiReadAloudRoleBackupModelConfig,
                 promptCacheKeyOverride = promptCacheKey,
                 firstResponseTimeoutMillis = AppConfig.aiReadAloudRoleFirstResponseTimeoutMillis,
-                includeChatContext = false, onUsage = onUsage
+                includeChatContext = false, requestGuard = requestGuard, forceGuardedOkHttp = forceGuardedOkHttp, onUsage = onUsage
             )).also {
                 if (nextRequest != null) recordNextUsage(it.modelConfig)
                 else AiReadAloudUsageRecorder.record(

@@ -139,6 +139,51 @@ object ReadBook : CoroutineScope by MainScope() {
     val downloadFailChapters = hashMapOf<Int, Int>()
     var contentProcessor: ContentProcessor? = null
     val downloadScope = CoroutineScope(SupervisorJob() + IO)
+    // Only read-aloud initiated network work is cancelled on a restrictive audio policy.
+    private val readAloudDownloadScope = CoroutineScope(SupervisorJob() + IO)
+    @Volatile private var preDownloadOwnedByReadAloud = false
+    fun cancelReadAloudOwnedNetworkWork() {
+        if (preDownloadOwnedByReadAloud) preDownloadTask?.cancel()
+        readAloudDownloadScope.coroutineContext.cancelChildren()
+    }
+
+    private fun readAloudAllowsNetwork(fromReadAloud: Boolean): Boolean =
+        !fromReadAloud || BaseReadAloudService.readAloudNetworkAllowed()
+
+    private fun completeOfflineChapter(chapter: TextChapter?, index: Int, bookUrl: String?): Boolean =
+        chapter != null && chapter.isCompleted && chapter.chapter.index == index &&
+            chapter.chapter.bookUrl == bookUrl &&
+            hasRealReadAloudContent(chapter.buildReadAloudCues(false).map { it.text })
+
+    /** Only transformations whose implementation cannot invoke custom network-capable JS. */
+    private fun offlineTextProcessingAllowed(book: Book): Boolean {
+        if (book.isEpub || book.usesDirectReader) return false
+        if (appDb.paragraphRuleDao.enabledRulesForBook(book.bookUrl).isNotEmpty()) return false
+        val processor = ContentProcessor.get(book)
+        return (processor.getTitleReplaceRules() + processor.getContentReplaceRules())
+            .none { it.replacement.trimStart().startsWith("@js:", ignoreCase = true) }
+    }
+
+    /** Preflight exact adjacent loaded/cached text without moving the reading cursor. */
+    internal suspend fun prepareOfflineReadAloudChapter(index: Int): Boolean = withContext(IO) {
+        val current = book ?: return@withContext false
+        val source = durChapterIndex
+        val offset = index - source
+        if (offset !in -1..1 || index !in 0 until chapterSize) return@withContext false
+        if (completeOfflineChapter(textChapter(offset), index, current.bookUrl)) return@withContext true
+        if (!offlineTextProcessingAllowed(current)) return@withContext false
+        val chapter = appDb.bookChapterDao.getChapter(current.bookUrl, index) ?: return@withContext false
+        val cached = BookHelp.getContent(current, chapter) ?: return@withContext false
+        // Image/HTML layout may call a remote image source. This offline lane admits only
+        // complete text, not unverified image-heavy caches. No download fallback on a miss.
+        if (isReadAloudContentFailure(cached) || AppPattern.imgPattern.matcher(cached).find() ||
+            !hasRealReadAloudContent(listOf(cached))) return@withContext false
+        if (book?.bookUrl != current.bookUrl || durChapterIndex != source) return@withContext false
+        loadContentAwait(index, upContent = false, resetPageOffset = false, cachedOnly = true,
+            readAloudOwned = true)
+        book?.bookUrl == current.bookUrl && durChapterIndex == source &&
+            completeOfflineChapter(textChapter(offset), index, current.bookUrl)
+    }
     val preDownloadSemaphore = Semaphore(2)
     val executor = globalExecutor
 
@@ -424,9 +469,11 @@ object ReadBook : CoroutineScope by MainScope() {
         nextTextChapter?.clearSearchResult()
     }
 
-    fun uploadProgress(toast: Boolean = false, successAction: (() -> Unit)? = null) {
+    fun uploadProgress(toast: Boolean = false, readAloudOwned: Boolean = false, successAction: (() -> Unit)? = null) {
+        if (!readAloudAllowsNetwork(readAloudOwned)) return
         book?.let {
-            launch(IO) {
+            (if (readAloudOwned) readAloudDownloadScope else this).launch(IO) {
+                if (!readAloudAllowsNetwork(readAloudOwned)) return@launch
                 AppCloudStorage.uploadBookProgress(it, toast) {
                     successAction?.invoke()
                 }
@@ -507,7 +554,7 @@ object ReadBook : CoroutineScope by MainScope() {
                 if (!fromReadAloud || !isDirectEpubCoreBook()) {
                     callBack?.upContent()
                 }
-                saveRead(true)
+                saveRead(true, fromReadAloud = fromReadAloud)
             }
         }
         return hasNextPage
@@ -524,7 +571,7 @@ object ReadBook : CoroutineScope by MainScope() {
                 if (!fromReadAloud || !isDirectEpubCoreBook()) {
                     callBack?.upContent()
                 }
-                saveRead(true)
+                saveRead(true, fromReadAloud = fromReadAloud)
             }
         }
         return hasPrevPage
@@ -540,6 +587,7 @@ object ReadBook : CoroutineScope by MainScope() {
             val suppressVisualContent = suppressDirectReadAloudContent(fromReadAloud)
             val targetIndex = durChapterIndex + 1
             val loadedNextChapter = nextTextChapter?.takeIf { it.isCompleted }
+            if (!readAloudAllowsNetwork(fromReadAloud) && !completeOfflineChapter(loadedNextChapter, targetIndex, book?.bookUrl)) return false
             if (loadedNextChapter == null) cancelChapterLoading(targetIndex)
             durChapterPos = 0
             durChapterIndex++
@@ -559,14 +607,15 @@ object ReadBook : CoroutineScope by MainScope() {
                 loadContent(
                     durChapterIndex,
                     upContent = upContent && !suppressVisualContent,
-                    resetPageOffset = false
+                    resetPageOffset = false,
+                    readAloudOwned = fromReadAloud
                 )
             } else if (upContent && upContentInPlace && !suppressVisualContent) {
                 AppLog.putDebug("moveToNextChapter-章节已加载,刷新视图")
                 callBack?.upContent()
             }
-            loadContent(durChapterIndex.plus(1), upContent = false, resetPageOffset = false)
-            saveRead()
+            if (readAloudAllowsNetwork(fromReadAloud)) loadContent(durChapterIndex.plus(1), upContent = false, resetPageOffset = false, readAloudOwned = fromReadAloud)
+            saveRead(fromReadAloud = fromReadAloud)
             callBack?.upMenuView()
             AppLog.putDebug("moveToNextChapter-curPageChanged()")
             curPageChanged(fromReadAloud = fromReadAloud)
@@ -587,6 +636,7 @@ object ReadBook : CoroutineScope by MainScope() {
             val suppressVisualContent = suppressDirectReadAloudContent(fromReadAloud)
             val targetIndex = durChapterIndex + 1
             val loadedNextChapter = nextTextChapter?.takeIf { it.isCompleted }
+            if (!readAloudAllowsNetwork(fromReadAloud) && !completeOfflineChapter(loadedNextChapter, targetIndex, book?.bookUrl)) return false
             if (loadedNextChapter == null) cancelChapterLoading(targetIndex)
             durChapterPos = 0
             durChapterIndex++
@@ -606,14 +656,15 @@ object ReadBook : CoroutineScope by MainScope() {
                 loadContentAwait(
                     durChapterIndex,
                     upContent = upContent && !suppressVisualContent,
-                    resetPageOffset = false
+                    resetPageOffset = false,
+                    readAloudOwned = fromReadAloud
                 )
             } else if (upContent && upContentInPlace && !suppressVisualContent) {
                 AppLog.putDebug("moveToNextChapter-章节已加载,刷新视图")
                 callBack?.upContentAwait()
             }
-            loadContent(durChapterIndex.plus(1), upContent = false, resetPageOffset = false)
-            saveRead()
+            if (readAloudAllowsNetwork(fromReadAloud)) loadContent(durChapterIndex.plus(1), upContent = false, resetPageOffset = false, readAloudOwned = fromReadAloud)
+            saveRead(fromReadAloud = fromReadAloud)
             callBack?.upMenuView()
             AppLog.putDebug("moveToNextChapter-curPageChanged()")
             curPageChanged(fromReadAloud = fromReadAloud)
@@ -635,6 +686,7 @@ object ReadBook : CoroutineScope by MainScope() {
             val suppressVisualContent = suppressDirectReadAloudContent(fromReadAloud)
             val targetIndex = durChapterIndex - 1
             val loadedPrevChapter = prevTextChapter?.takeIf { it.isCompleted }
+            if (!readAloudAllowsNetwork(fromReadAloud) && !completeOfflineChapter(loadedPrevChapter, targetIndex, book?.bookUrl)) return false
             if (loadedPrevChapter == null) cancelChapterLoading(targetIndex)
             durChapterPos = if (toLast) loadedPrevChapter?.lastReadLength ?: Int.MAX_VALUE else 0
             durChapterIndex--
@@ -653,13 +705,14 @@ object ReadBook : CoroutineScope by MainScope() {
                 loadContent(
                     durChapterIndex,
                     upContent = upContent && !suppressVisualContent,
-                    resetPageOffset = false
+                    resetPageOffset = false,
+                    readAloudOwned = fromReadAloud
                 )
             } else if (upContent && upContentInPlace && !suppressVisualContent) {
                 callBack?.upContent()
             }
-            loadContent(durChapterIndex.minus(1), upContent = false, resetPageOffset = false)
-            saveRead()
+            if (readAloudAllowsNetwork(fromReadAloud)) loadContent(durChapterIndex.minus(1), upContent = false, resetPageOffset = false, readAloudOwned = fromReadAloud)
+            saveRead(fromReadAloud = fromReadAloud)
             callBack?.upMenuView()
             curPageChanged(fromReadAloud = fromReadAloud)
             return true
@@ -677,14 +730,14 @@ object ReadBook : CoroutineScope by MainScope() {
             callBack?.upContent { success?.invoke() }
         }
         curPageChanged(fromReadAloud = fromReadAloud)
-        saveRead(true)
+        saveRead(true, fromReadAloud = fromReadAloud)
     }
 
     fun setPageIndex(index: Int, fromReadAloud: Boolean = false) {
         markReadAloudUserNavigation(fromReadAloud)
         recycleRecorders(durPageIndex, index)
         durChapterPos = curTextChapter?.getReadLength(index) ?: index
-        saveRead(true)
+        saveRead(true, fromReadAloud = fromReadAloud)
         curPageChanged(pageChanged = true, fromReadAloud = fromReadAloud)
     }
 
@@ -711,6 +764,7 @@ object ReadBook : CoroutineScope by MainScope() {
         resumeReadAloudWhenLoaded: Boolean = fromReadAloud,
         success: (() -> Unit)? = null
     ) {
+        if (!readAloudAllowsNetwork(fromReadAloud)) return
         if (ReadBookChapterIndexPolicy.canSelect(index, chapterSize)) {
             val callback = callBack
             if (upContent && !fromReadAloud && callback != null &&
@@ -735,10 +789,11 @@ object ReadBook : CoroutineScope by MainScope() {
                 if (resumeReadAloudWhenLoaded) readAloudPendingLoadChapterIndex = index
             }
             if (upContent && !suppressVisualContent) callBack?.upContent()
-            saveRead()
+            saveRead(fromReadAloud = fromReadAloud)
             loadContent(
                 resetPageOffset = true,
                 upContent = upContent && !suppressVisualContent,
+                readAloudOwned = fromReadAloud,
                 success = { success?.invoke() }
             )
         }
@@ -762,7 +817,7 @@ object ReadBook : CoroutineScope by MainScope() {
             }
         }
         upReadTime()
-        preDownload()
+        preDownload(fromReadAloud)
     }
 
     /**
@@ -813,19 +868,20 @@ object ReadBook : CoroutineScope by MainScope() {
     fun loadContent(
         resetPageOffset: Boolean,
         upContent: Boolean = true,
+        readAloudOwned: Boolean = false,
         success: (() -> Unit)? = null
     ) {
         val isEpub = book?.isEpub == true
-        loadContent(durChapterIndex, upContent = upContent, resetPageOffset = resetPageOffset) {
+        loadContent(durChapterIndex, upContent = upContent, resetPageOffset = resetPageOffset, readAloudOwned = readAloudOwned) {
             success?.invoke()
-            if (isEpub) {
-                loadContent(durChapterIndex + 1, upContent = false, resetPageOffset = false)
-                loadContent(durChapterIndex - 1, upContent = false, resetPageOffset = false)
+            if (isEpub && readAloudAllowsNetwork(readAloudOwned)) {
+                loadContent(durChapterIndex + 1, upContent = false, resetPageOffset = false, readAloudOwned = readAloudOwned)
+                loadContent(durChapterIndex - 1, upContent = false, resetPageOffset = false, readAloudOwned = readAloudOwned)
             }
         }
-        if (!isEpub) {
-            loadContent(durChapterIndex + 1, resetPageOffset = resetPageOffset)
-            loadContent(durChapterIndex - 1, resetPageOffset = resetPageOffset)
+        if (!isEpub && readAloudAllowsNetwork(readAloudOwned)) {
+            loadContent(durChapterIndex + 1, resetPageOffset = resetPageOffset, readAloudOwned = readAloudOwned)
+            loadContent(durChapterIndex - 1, resetPageOffset = resetPageOffset, readAloudOwned = readAloudOwned)
         }
     }
 
@@ -921,6 +977,7 @@ object ReadBook : CoroutineScope by MainScope() {
         upContent: Boolean = true,
         resetPageOffset: Boolean = false,
         forceReload: Boolean = false,
+        readAloudOwned: Boolean = false,
         success: (() -> Unit)? = null
     ) {
         if (!ReadBookChapterIndexPolicy.canLoad(index, chapterSize)) {
@@ -946,7 +1003,8 @@ object ReadBook : CoroutineScope by MainScope() {
             success?.invoke()
             return
         }
-        Coroutine.async {
+        // Read-aloud owned jobs must be revocable independently of manual reader jobs.
+        Coroutine.async(scope = if (readAloudOwned) readAloudDownloadScope else this) {
             val book = book
             if (book == null) {
                 logContentLoadSkip("book_null", index)
@@ -964,28 +1022,37 @@ object ReadBook : CoroutineScope by MainScope() {
             val generation = beginChapterLoad(index, requestedLayoutKey)
             if (generation != null) {
                 requestGeneration = generation
-                BookHelp.getContent(book, chapter)?.let {
-                    contentLoadFinish(
-                        book,
-                        chapter,
-                        it,
-                        upContent,
-                        resetPageOffset,
-                        requestGeneration = generation,
-                        success = success
+                BookHelp.getContent(book, chapter)?.let { cachedText ->
+                    if (readAloudOwned) {
+                        try {
+                            if (!readAloudAllowsNetwork(true) &&
+                                (!offlineTextProcessingAllowed(book) || isReadAloudContentFailure(cachedText) ||
+                                    AppPattern.imgPattern.matcher(cachedText).find())) return@async
+                            val applied = contentLoadFinishAwait(book, chapter, cachedText,
+                                upContent, resetPageOffset, requestGeneration = generation, readAloudOwned = true)
+                            if (applied) success?.invoke()
+                        } finally {
+                            finishChapterLoad(index, generation)
+                        }
+                    } else contentLoadFinish(
+                        book, chapter, cachedText, upContent, resetPageOffset,
+                        requestGeneration = generation, success = success
                     )
-                } ?: download(
-                    downloadScope,
-                    book,
-                    chapter,
-                    resetPageOffset,
-                    requestGeneration = generation,
-                    upContent = upContent,
-                    success = success
-                )
+                } ?: if (readAloudAllowsNetwork(readAloudOwned)) {
+                    download(
+                        if (readAloudOwned) readAloudDownloadScope else downloadScope,
+                        book, chapter, resetPageOffset, requestGeneration = generation,
+                        upContent = upContent, readAloudOwned = readAloudOwned, success = success
+                    )
+                } else {
+                    finishChapterLoad(index, generation)
+                    showCurrentChapterLoadError(index, "离线朗读：本机没有可用章节正文")
+                }
             } else {
                 logContentLoadSkip("already_loading", index, book)
             }
+        }.onCancel {
+            requestGeneration?.let { generation -> finishChapterLoad(index, generation) }
         }.onError {
             requestGeneration?.let { generation -> finishChapterLoad(index, generation) }
             val message = it.localizedMessage ?: it.toString()
@@ -998,13 +1065,13 @@ object ReadBook : CoroutineScope by MainScope() {
 
     /** Only retry the actual adjacent chapter. Never invalidate the entire book or change progress. */
     internal suspend fun retryNextReadAloudChapter(bookUrl: String, sourceIndex: Int, targetIndex: Int) {
-        if (book?.bookUrl != bookUrl || durChapterIndex != sourceIndex ||
+        if (!BaseReadAloudService.readAloudNetworkAllowed() || book?.bookUrl != bookUrl || durChapterIndex != sourceIndex ||
             targetIndex != sourceIndex + 1 || targetIndex !in 0 until chapterSize) return
         val ready = nextTextChapter?.takeIf { it.isCompleted && it.chapter.index == targetIndex }
         if (ready != null && hasRealReadAloudContent(ready.buildReadAloudCues(false).map { it.text })) return
         // loadContentAwait's generation gate refuses an existing in-flight load.
         loadContentAwait(targetIndex, upContent = false, resetPageOffset = false,
-            expectedNextSource = sourceIndex, expectedNextBook = bookUrl)
+            expectedNextSource = sourceIndex, expectedNextBook = bookUrl, readAloudOwned = true)
     }
 
     suspend fun loadContentAwait(
@@ -1013,7 +1080,9 @@ object ReadBook : CoroutineScope by MainScope() {
         resetPageOffset: Boolean = false,
         success: (() -> Unit)? = null,
         expectedNextSource: Int? = null,
-        expectedNextBook: String? = null
+        expectedNextBook: String? = null,
+        cachedOnly: Boolean = false,
+        readAloudOwned: Boolean = false
     ) = withContext(IO) {
         fun stillAdjacent() = expectedNextSource == null ||
             (book?.bookUrl == expectedNextBook && durChapterIndex == expectedNextSource &&
@@ -1051,11 +1120,15 @@ object ReadBook : CoroutineScope by MainScope() {
                     return@withContext
                 }
                 val cached = BookHelp.getContent(book, chapter)
-                val content = if (expectedNextSource != null) {
+                val content = if (cachedOnly || !readAloudAllowsNetwork(readAloudOwned)) {
+                    if (!offlineTextProcessingAllowed(book)) return@withContext
+                    cached?.takeUnless(::isReadAloudContentFailure)?.takeUnless { AppPattern.imgPattern.matcher(it).find() }
+                        ?: return@withContext
+                } else if (expectedNextSource != null) {
                     if (!stillAdjacent()) return@withContext
                     cached?.takeUnless(::isReadAloudContentFailure)
-                        ?: downloadAwait(book, chapter, failOnError = true)
-                } else cached ?: downloadAwait(book, chapter)
+                        ?: if (readAloudAllowsNetwork(readAloudOwned)) downloadAwait(book, chapter, failOnError = true) else return@withContext
+                } else cached ?: if (readAloudAllowsNetwork(readAloudOwned)) downloadAwait(book, chapter) else return@withContext
                 if (!stillAdjacent() || expectedNextSource != null && isReadAloudContentFailure(content)) return@withContext
                 val applied = contentLoadFinishAwait(
                     book,
@@ -1063,7 +1136,7 @@ object ReadBook : CoroutineScope by MainScope() {
                     content,
                     upContent,
                     resetPageOffset,
-                    requestGeneration = generation
+                    requestGeneration = generation, readAloudOwned = readAloudOwned
                 )
                 if (applied) success?.invoke()
             } catch (e: CancellationException) {
@@ -1086,10 +1159,11 @@ object ReadBook : CoroutineScope by MainScope() {
     /**
      * 下载正文
      */
-    private suspend fun downloadIndex(index: Int) {
+    private suspend fun downloadIndex(index: Int, readAloudOwned: Boolean = false) {
+        if (!readAloudAllowsNetwork(readAloudOwned)) return
         if (index < 0) return
         if (index > chapterSize - 1) {
-            upToc()
+            upToc(readAloudOwned)
             return
         }
         val book = book ?: return
@@ -1099,16 +1173,18 @@ object ReadBook : CoroutineScope by MainScope() {
         } else {
             delay(1000)
             if (this@ReadBook.book?.bookUrl != book.bookUrl || chapter.bookUrl != book.bookUrl) return
+            if (!readAloudAllowsNetwork(readAloudOwned)) return
             val generation = beginChapterLoad(index, currentChapterLayoutKey())
             if (generation != null) {
                 download(
-                    downloadScope,
+                    if (readAloudOwned) readAloudDownloadScope else downloadScope,
                     book,
                     chapter,
                     false,
                     preDownloadSemaphore,
                     requestGeneration = generation,
-                    upContent = false
+                    upContent = false,
+                    readAloudOwned = readAloudOwned
                 )
             }
         }
@@ -1125,8 +1201,13 @@ object ReadBook : CoroutineScope by MainScope() {
         semaphore: Semaphore? = null,
         requestGeneration: Long? = null,
         upContent: Boolean = true,
+        readAloudOwned: Boolean = false,
         success: (() -> Unit)? = null
     ) {
+        if (!readAloudAllowsNetwork(readAloudOwned)) {
+            requestGeneration?.let { finishChapterLoad(chapter.index, it) }
+            return
+        }
         val book = expectedBook
         if (this.book?.bookUrl != book.bookUrl || chapter.bookUrl != book.bookUrl) {
             logContentLoadSkip("book_changed_download", chapter.index, book)
@@ -1606,7 +1687,8 @@ object ReadBook : CoroutineScope by MainScope() {
         content: String,
         upContent: Boolean = true,
         resetPageOffset: Boolean,
-        requestGeneration: Long
+        requestGeneration: Long,
+        readAloudOwned: Boolean = false
     ): Boolean {
         if (chapter.bookUrl != book.bookUrl) return false
         val requestedLayoutKey = chapterLoadingLayoutKeys[chapter.index] ?: return false
@@ -1620,6 +1702,8 @@ object ReadBook : CoroutineScope by MainScope() {
         var textChapter: TextChapter? = null
         var applied = false
         try {
+            if (!readAloudAllowsNetwork(readAloudOwned) &&
+                (!offlineTextProcessingAllowed(book) || AppPattern.imgPattern.matcher(content).find())) return false
             val contentProcessor = ContentProcessor.get(book.name, book.origin)
             val fallbackDisplayTitle = if (book.usesDirectReader) chapter.title.trim() else chapter.getDisplayTitle(
                 contentProcessor.getTitleReplaceRules(),
@@ -1634,6 +1718,9 @@ object ReadBook : CoroutineScope by MainScope() {
                 )
             }
             val displayTitle = contents.displayTitle ?: fallbackDisplayTitle
+            if (!readAloudAllowsNetwork(readAloudOwned) &&
+                (!offlineTextProcessingAllowed(book) || AppPattern.imgPattern.matcher(displayTitle).find() ||
+                    contents.textList.any { AppPattern.imgPattern.matcher(it).find() })) return false
             ensureActive()
             if (!isChapterLoadRequestCurrent(
                     book.bookUrl,
@@ -1643,7 +1730,8 @@ object ReadBook : CoroutineScope by MainScope() {
                 )
             ) return false
             val createdChapter = ChapterProvider.getTextChapterAsync(
-                this@ReadBook, book, chapter, displayTitle, contents, simulatedChapterSize
+                if (readAloudOwned) readAloudDownloadScope else this@ReadBook,
+                book, chapter, displayTitle, contents, simulatedChapterSize
             )
             textChapter = createdChapter
             applied = when (val offset = chapter.index - durChapterIndex) {
@@ -1836,7 +1924,8 @@ object ReadBook : CoroutineScope by MainScope() {
      * 预下载时，章节已完，更新目录
      */
     @Synchronized
-    fun upToc() {
+    fun upToc(readAloudOwned: Boolean = false) {
+        if (!readAloudAllowsNetwork(readAloudOwned)) return
         val bookSource = bookSource ?: return
         val book = book ?: return
         if (!book.canUpdate) return
@@ -1844,8 +1933,12 @@ object ReadBook : CoroutineScope by MainScope() {
         if (System.currentTimeMillis() - book.lastCheckTime < 600000) return
         book.lastCheckTime = System.currentTimeMillis()
         val oldBook = book.copy()
-        WebBook.getChapterList(this, bookSource, book).onSuccess(IO) { cList ->
+        val scope = if (readAloudOwned) readAloudDownloadScope else this
+        scope.launch(IO) {
+            if (!readAloudAllowsNetwork(readAloudOwned)) return@launch
+            val cList = WebBook.getChapterListAwait(bookSource, book).getOrNull() ?: return@launch
             ensureActive()
+            if (!readAloudAllowsNetwork(readAloudOwned)) return@launch
             if (cList.size > chapterSize) {
                 val oldChapterList = appDb.bookChapterDao.getChapterList(oldBook.bookUrl)
                 BookHelp.remapContentCache(oldBook, oldChapterList, cList)
@@ -1860,7 +1953,7 @@ object ReadBook : CoroutineScope by MainScope() {
                     appDb.bookChapterDao.insert(*cList.toTypedArray())
                 }
                 onChapterListUpdated(book, false)
-                nextTextChapter ?: loadContent(durChapterIndex + 1)
+                nextTextChapter ?: loadContent(durChapterIndex + 1, readAloudOwned = readAloudOwned)
             }
         }
     }
@@ -1882,7 +1975,8 @@ object ReadBook : CoroutineScope by MainScope() {
         saveRead(fullUpdate = true)
     }
 
-    fun saveRead(pageChanged: Boolean = false, fullUpdate: Boolean = false) {
+    fun saveRead(pageChanged: Boolean = false, fullUpdate: Boolean = false, fromReadAloud: Boolean = false) {
+        val allowSourceCallbackAtSave = readAloudAllowsNetwork(fromReadAloud)
         val targetBook = book ?: return
         val targetChapterIndex = durChapterIndex
         val targetChapterPos = durChapterPos
@@ -1923,15 +2017,16 @@ object ReadBook : CoroutineScope by MainScope() {
                         bookSnapshot.bookUrl,
                         targetChapterIndex
                     )?.let {
-                        bookSnapshot.durChapterTitle = it.getDisplayTitle(
+                        // Persist local reader position without evaluating network-capable title replacement.
+                        bookSnapshot.durChapterTitle = if (allowSourceCallbackAtSave && readAloudAllowsNetwork(fromReadAloud)) it.getDisplayTitle(
                             ContentProcessor.get(
                                 bookSnapshot.name,
                                 bookSnapshot.origin
                             ).getTitleReplaceRules(),
                             bookSnapshot.getUseReplaceRule(),
                             replaceBook = bookSnapshot.toReplaceBook()
-                        )
-                        SourceCallBack.callBackBook(
+                        ) else bookSnapshot.durChapterTitle.ifBlank { it.title }
+                        if (allowSourceCallbackAtSave && readAloudAllowsNetwork(fromReadAloud)) SourceCallBack.callBackBook(
                             SourceCallBack.SAVE_READ,
                             targetBookSource,
                             bookSnapshot,
@@ -1963,14 +2058,16 @@ object ReadBook : CoroutineScope by MainScope() {
     /**
      * 预下载
      */
-    private fun preDownload() {
-        if (book?.isLocal == true) return
+    private fun preDownload(fromReadAloud: Boolean = false) {
+        if (book?.isLocal == true || !readAloudAllowsNetwork(fromReadAloud)) return
         executor.execute {
+            if (!readAloudAllowsNetwork(fromReadAloud)) return@execute
             if (AppConfig.preDownloadNum < 2) {
-                upToc()
+                upToc(fromReadAloud)
                 return@execute
             }
             preDownloadTask?.cancel()
+            preDownloadOwnedByReadAloud = fromReadAloud
             preDownloadTask = launch(IO) {
                 //预下载
                 launch {
@@ -1979,7 +2076,8 @@ object ReadBook : CoroutineScope by MainScope() {
                     for (i in durChapterIndex.plus(2)..maxChapterIndex) {
                         if (downloadedChapters.contains(i)) continue
                         if ((downloadFailChapters[i] ?: 0) >= 3) continue
-                        downloadIndex(i)
+                        if (!readAloudAllowsNetwork(fromReadAloud)) break
+                        downloadIndex(i, fromReadAloud)
                     }
                 }
                 launch {
@@ -1987,7 +2085,8 @@ object ReadBook : CoroutineScope by MainScope() {
                     for (i in durChapterIndex.minus(2) downTo minChapterIndex) {
                         if (downloadedChapters.contains(i)) continue
                         if ((downloadFailChapters[i] ?: 0) >= 3) continue
-                        downloadIndex(i)
+                        if (!readAloudAllowsNetwork(fromReadAloud)) break
+                        downloadIndex(i, fromReadAloud)
                     }
                 }
             }
@@ -2060,6 +2159,7 @@ object ReadBook : CoroutineScope by MainScope() {
         msg = null
         preDownloadTask?.cancel()
         downloadScope.coroutineContext.cancelChildren()
+        readAloudDownloadScope.coroutineContext.cancelChildren()
         coroutineContext.cancelChildren()
         ImageProvider.clear()
         clearExpiredChapterLoadingJob(true)
