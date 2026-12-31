@@ -71,7 +71,8 @@ internal data class RouteHeaderAction(
     val visible: Boolean = true,
     val enabled: Boolean = true,
     val checked: Boolean? = null,
-    val onClick: () -> Unit,
+    val children: List<RouteHeaderAction> = emptyList(),
+    val onClick: () -> Unit = {},
 )
 
 /** Native route-owned header. Caller owns navigation and action callbacks; no
@@ -119,11 +120,17 @@ internal fun RouteHeader(
             }, available, iconPx)
             // Explicit IDs retain authority through visibility/order changes. The
             // legacy About/BookInfo actions have fixed order and no dynamic IDs.
-            val ids = actions.mapIndexed { index, action ->
-                if (action.id != null) true to action.id else false to index
+            val ids = routeHeaderKeys(actions.map { it.id })
+            val childIds = actions.map { parent ->
+                require(parent.children.none { it.children.isNotEmpty() }) { "Nested route header submenu depth exceeds one" }
+                routeHeaderKeys(parent.children.map { it.id })
             }
-            require(ids.distinct().size == ids.size) { "Duplicate route header action ID" }
             val currentActions by rememberUpdatedState(ids.zip(actions).toMap())
+            val currentStates by rememberUpdatedState(ids.zip(actions.mapIndexed { index, action ->
+                RouteHeaderActionState(action.visible, action.enabled, childIds[index].zip(
+                    action.children.map { RouteHeaderActionState(it.visible, it.enabled) }
+                ).toMap())
+            }).toMap())
             val currentInline by rememberUpdatedState(layout.inline.mapTo(hashSetOf()) { ids[it] })
             val currentOverflow by rememberUpdatedState(layout.overflow.mapTo(hashSetOf()) { ids[it] })
             var ownerActive by remember { mutableStateOf(false) }
@@ -131,15 +138,49 @@ internal fun RouteHeader(
                 ownerActive = true
                 onDispose { ownerActive = false }
             }
-            val dispatch: (Pair<Boolean, Int>, Boolean) -> Unit = { id, fromOverflow ->
-                if (ownerActive && id in (if (fromOverflow) currentOverflow else currentInline)) {
-                    currentActions[id]?.takeIf { it.visible && it.enabled }?.onClick?.invoke()
+            // A change of menu membership or placement invalidates the old popup
+            // and stale click closures. Check-state updates alone keep it open.
+            val menuEpoch = remember(layout.inline.map { ids[it] }, layout.overflow.map { ids[it] },
+                ids.zip(childIds), actions.map { Triple(it.visible, it.enabled, it.children.map { child -> child.visible to child.enabled }) }) { Any() }
+            val currentEpoch by rememberUpdatedState(menuEpoch)
+            var popup by remember(menuEpoch) { mutableStateOf<RouteHeaderPopup?>(null) }
+            fun rootKeys(fromOverflow: Boolean) = if (fromOverflow) currentOverflow else currentInline
+            fun choose(id: RouteHeaderKey, fromOverflow: Boolean, expectedPopup: RouteHeaderPopup? = null) {
+                if (menuEpoch !== currentEpoch || popup !== expectedPopup) return
+                val state = routeHeaderActionAt(ownerActive, rootKeys(fromOverflow), currentStates, id) ?: return
+                if (state.children.isNotEmpty()) {
+                    if (state.children.values.any { it.visible }) popup = RouteHeaderPopup(fromOverflow, id)
+                } else {
+                    popup = null
+                    if (routeHeaderCanDispatch(ownerActive, rootKeys(fromOverflow), currentStates, id)) {
+                        currentActions[id]?.onClick?.invoke()
+                    }
                 }
             }
-            // No saveable popup state, no second owner. Changing visible action
-            // membership/placement closes the stale popup.
-            var expanded by remember(layout.inline.map { ids[it] }, layout.overflow.map { ids[it] }) {
-                mutableStateOf(false)
+            fun chooseChild(parent: RouteHeaderKey, child: RouteHeaderKey, expected: RouteHeaderPopup) {
+                if (menuEpoch !== currentEpoch || popup !== expected || expected.parent != parent) return
+                if (!routeHeaderCanDispatch(ownerActive, rootKeys(expected.fromOverflow), currentStates, parent, child)) return
+                val action = currentActions[parent] ?: return
+                val index = routeHeaderKeys(action.children.map { it.id }).indexOf(child)
+                if (index < 0) return
+                popup = null
+                action.children[index].onClick()
+            }
+            val submenuContent: @Composable (RouteHeaderKey, RouteHeaderPopup) -> Unit = { parentId, opened ->
+                val parentIndex = ids.indexOf(parentId)
+                if (parentIndex >= 0) {
+                    val parent = actions[parentIndex]
+                    if (parent.visible && parent.enabled) {
+                        parent.children.forEachIndexed { index, action ->
+                            if (action.visible) {
+                                val id = childIds[parentIndex][index]
+                                key(id) {
+                                    RouteHeaderMenuItem(action, overflowColors) { chooseChild(parentId, id, opened) }
+                                }
+                            }
+                        }
+                    }
+                }
             }
             val titleContent: @Composable () -> Unit = {
                 Text(
@@ -156,47 +197,44 @@ internal fun RouteHeader(
                     val action = actions[index]
                     val id = ids[index]
                     key(id) {
-                        val icon = action.icon
-                        if (icon != null) RouteHeaderIcon(action.label, icon, iconColors,
-                            enabled = action.enabled, checked = action.checked) { dispatch(id, false) }
-                        else RouteHeaderText(action, with(density) { widths[index].toDp() }, foreground) {
-                            dispatch(id, false)
+                        Box {
+                            val icon = action.icon
+                            if (icon != null) RouteHeaderIcon(action.label, icon, iconColors,
+                                enabled = action.enabled, checked = action.checked) { choose(id, false) }
+                            else RouteHeaderText(action, with(density) { widths[index].toDp() }, foreground) {
+                                choose(id, false)
+                            }
+                            val opened = popup?.takeIf { !it.fromOverflow && it.parent == id }
+                            DropdownMenu(expanded = opened != null && action.visible && action.enabled,
+                                onDismissRequest = { if (popup === opened) popup = null }) {
+                                if (opened != null) submenuContent(id, opened)
+                            }
                         }
                     }
                 }
                 if (layout.overflow.isNotEmpty()) {
                     Box {
                         RouteHeaderIcon(overflowLabel, painterResource(R.drawable.ic_more_vert), iconColors) {
-                            expanded = true
+                            if (ownerActive && menuEpoch === currentEpoch && popup == null) {
+                                popup = RouteHeaderPopup(fromOverflow = true)
+                            }
                         }
-                        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                            layout.overflow.forEach { index ->
-                                val action = actions[index]
-                                val id = ids[index]
-                                key(id) {
-                                    val icon = action.icon
-                                    DropdownMenuItem(
-                                        text = { Text(action.label) },
-                                        modifier = Modifier.semantics {
-                                            action.checked?.let { selected = it }
-                                        },
-                                        enabled = action.enabled,
-                                        leadingIcon = if (icon != null) ({
-                                            MenuIconView(MenuIcon.Painted(icon), colors = overflowColors, enabled = action.enabled)
-                                        }) else null,
-                                        trailingIcon = if (action.checked != null) ({
-                                            if (action.checked) MenuIconView(
-                                                MenuIcon.Painted(painterResource(R.drawable.ic_check)),
-                                                colors = overflowColors, enabled = action.enabled,
-                                            ) else Box(Modifier.size(24.dp))
-                                        }) else null,
-                                        onClick = {
-                                            if (expanded) {
-                                                expanded = false
-                                                dispatch(id, true)
-                                            }
-                                        },
-                                    )
+                        val opened = popup?.takeIf { it.fromOverflow }
+                        DropdownMenu(expanded = opened != null, onDismissRequest = {
+                            if (popup === opened) popup = null
+                        }) {
+                            if (opened != null) {
+                                val parent = opened.parent
+                                if (parent == null) {
+                                    layout.overflow.forEach { index ->
+                                        val action = actions[index]
+                                        val id = ids[index]
+                                        key(id) {
+                                            RouteHeaderMenuItem(action, overflowColors) { choose(id, true, opened) }
+                                        }
+                                    }
+                                } else {
+                                    submenuContent(parent, opened)
                                 }
                             }
                         }
@@ -229,6 +267,28 @@ internal fun RouteHeader(
         }
         if (eInk) Box(Modifier.fillMaxWidth().height(1.dp).background(colorResource(R.color.divider)))
     }
+}
+
+private class RouteHeaderPopup(val fromOverflow: Boolean, val parent: RouteHeaderKey? = null)
+
+@Composable
+private fun RouteHeaderMenuItem(action: RouteHeaderAction, colors: MenuIconColors, onClick: () -> Unit) {
+    val icon = action.icon
+    val checked = action.checked
+    DropdownMenuItem(
+        text = { Text(action.label) },
+        modifier = Modifier.semantics { checked?.let { selected = it } },
+        enabled = action.enabled,
+        leadingIcon = if (icon != null) ({
+            MenuIconView(MenuIcon.Painted(icon), colors = colors, enabled = action.enabled)
+        }) else null,
+        trailingIcon = if (checked != null) ({
+            if (checked) MenuIconView(
+                MenuIcon.Painted(painterResource(R.drawable.ic_check)), colors = colors, enabled = action.enabled,
+            ) else Box(Modifier.size(24.dp))
+        }) else null,
+        onClick = onClick,
+    )
 }
 
 @Composable

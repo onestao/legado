@@ -12,17 +12,20 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
 import androidx.activity.ComponentActivity
+import androidx.test.platform.app.InstrumentationRegistry
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.ComposeView
 import io.legado.app.R
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Before
+import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowWindowManagerGlobal
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
@@ -35,11 +38,28 @@ import java.time.Duration
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class MainTopBarGlyphNativeTest {
+    private var previousTouchMode: Boolean? = null
+
+    private fun configureKeyboardWindow() {
+        // Robolectric's NATIVE GraphicsMode starts newly attached windows in
+        // touch mode. A raw local View.dispatchTouchEvent does not model the
+        // input dispatcher keyboard-mode transition. Configure the actual window
+        // before activity setup, not the production View's focusable flags.
+        previousTouchMode = ShadowWindowManagerGlobal.getInTouchMode()
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+    }
+
+    @After fun restoreWindowInputMode() {
+        previousTouchMode?.let { InstrumentationRegistry.getInstrumentation().setInTouchMode(it) }
+        previousTouchMode = null
+    }
+
     @Before fun requireCompiledResources() {
         assumeTrue(System.getProperty("native.qa.resources.enabled") == "true")
     }
 
     @Test fun originalAnchorOwnsOneClickAndTintedComposeArtworkTracksNativePadding() {
+        configureKeyboardWindow()
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()
         val root = FrameLayout(activity)
@@ -96,6 +116,9 @@ class MainTopBarGlyphNativeTest {
             } finally { bitmap.recycle() }
             tap()
             assertEquals(1, clicks)
+            assertTrue(action.isFocusable)
+            assertFalse(action.isFocusableInTouchMode)
+            assertFalse("Fixture window must be in keyboard focus mode", action.isInTouchMode)
             assertTrue(action.requestFocus())
             assertTrue(action.hasFocus())
             fun confirmKey() {

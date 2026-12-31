@@ -688,6 +688,12 @@ fun LegadoMiuixChoiceRow(
                 role = Role.RadioButton
                 disabled()
             }
+            // The passive Miuix card does not merge descendants. A disabled
+            // ordinary menu row must expose its label and Disabled on the
+            // same actual accessibility node, without any click action.
+            miuix && !enabled -> Modifier.semantics(mergeDescendants = true) {
+                disabled()
+            }
             else -> Modifier
         }
         Row(
@@ -745,7 +751,7 @@ fun LegadoMiuixChoiceRow(
                 insideMargin = PaddingValues(0.dp), colors = cardColors) { rowContent() }
         } else if (enabled) MiuixCard(modifier = rowModifier, cornerRadius = actionRadius,
             insideMargin = PaddingValues(0.dp), colors = cardColors, onClick = onClick) { rowContent() }
-        else MiuixCard(modifier = rowModifier.semantics { disabled() }, cornerRadius = actionRadius,
+        else MiuixCard(modifier = rowModifier, cornerRadius = actionRadius,
             insideMargin = PaddingValues(0.dp), colors = cardColors) { rowContent() }
     } else if (showSelectedMark) {
         Surface(selected = selected, onClick = onClick, enabled = enabled, modifier = rowModifier,

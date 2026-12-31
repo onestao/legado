@@ -4,7 +4,6 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.ColorDrawable
-import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -20,7 +19,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.Alignment
@@ -37,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.graphics.toArgb
 import io.legado.app.lib.theme.UiGlassBlurStrength
+import io.legado.app.ui.main.NativeChromeRuntimeClock
 import io.legado.app.ui.widget.StableLiquidGlassView
 import io.legado.app.R
 import io.legado.app.help.config.AppConfig
@@ -50,13 +49,11 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
 import splitties.init.injectAsAppCtx
 import java.io.File
-import java.time.Duration
 import kotlin.math.abs
 
 @RunWith(RobolectricTestRunner::class)
@@ -81,6 +78,7 @@ class NativeReaderFloatingChromeTest {
             root.addView(source,FrameLayout.LayoutParams(width,height))
         }
         root.addView(host,FrameLayout.LayoutParams(width,height));activity.setContentView(root)
+        val runtime=NativeChromeRuntimeClock(activity,host)
         val oldInk=AppConfig.isEInkMode
         val actions=mutableListOf<String>()
         var bounds:Rect?=null
@@ -88,7 +86,7 @@ class NativeReaderFloatingChromeTest {
         try {
             AppConfig.isEInkMode=false
             val buttons=listOf("search","autoPage","replaceRule","nightTheme","characters").map(ReadMenuButtonConfig::builtin)
-            host.setContent{ LegadoComposeTheme {
+            runtime.setContent{ LegadoComposeTheme {
                 val style=rememberAppDialogStyle()
                 expectedOpaque=style.surface.copy(alpha=1f).toArgb()
                 val controller=remember { ReaderMenuGlassController() }
@@ -121,13 +119,13 @@ class NativeReaderFloatingChromeTest {
                 }
             }}}
             fun pumpFrame() {
-                Snapshot.sendApplyNotifications()
-                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                runtime.advanceFrame()
                 root.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY))
                 root.layout(0,0,width,height)
             }
             fun settle(){ repeat(30) { pumpFrame() } }
             settle()
+            runtime.verifySentinel(::pumpFrame)
             if(glassFallback) {
                 val glass=checkNotNull(findGlass(host)) { "Missing actual passive native backdrop" }
                 assertFalse(glass.glassReady)
@@ -178,7 +176,7 @@ class NativeReaderFloatingChromeTest {
                 }
                 return "vertical=${axis("reader-menu-scroll", true)} scrollBounds=${scroll?.boundsInRoot} " +
                     "horizontal=${axis("reader-menu-pager", false)} page=${page()} pagerBounds=${pager?.boundsInRoot} " +
-                    "actionBounds=$configured density=${activity.resources.displayMetrics.density}"
+                    "actionBounds=$configured density=${activity.resources.displayMetrics.density} ${runtime.diagnostic()}"
             }
             fun awaitScroll(t: String, vertical: Boolean, reason: String, reached: (Axis) -> Boolean) {
                 var previous: Axis? = null
@@ -252,7 +250,7 @@ class NativeReaderFloatingChromeTest {
                 val bmp=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888)
                 try{root.draw(Canvas(bmp));File(out,if(glassFallback)"reader-menu-glass-software-fallback.png" else "reader-floating-chrome-$width-$height.png").outputStream().use{assertTrue(bmp.compress(Bitmap.CompressFormat.PNG,100,it))}}finally{bmp.recycle()}
             }
-        }finally{AppConfig.isEInkMode=oldInk;host.disposeComposition();owner.pause().stop().destroy()}
+        }finally{AppConfig.isEInkMode=oldInk;try { runtime.close() } finally { owner.pause().stop().destroy() }}
     }
     private fun findGlass(v:View):StableLiquidGlassView? {
         if(v is StableLiquidGlassView)return v

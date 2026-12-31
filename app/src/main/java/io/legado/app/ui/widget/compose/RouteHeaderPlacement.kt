@@ -52,3 +52,40 @@ internal fun routeHeaderLayout(
     availableActionSlots,
     overflowWidth = 1,
 )
+
+/** Explicit Android menu IDs and fixed legacy indices are separate namespaces. */
+internal typealias RouteHeaderKey = Pair<Boolean, Int>
+
+internal fun routeHeaderKeys(ids: List<Int?>): List<RouteHeaderKey> =
+    ids.mapIndexed { index, id -> if (id != null) true to id else false to index }
+        .also { require(it.distinct().size == it.size) { "Duplicate route header action ID" } }
+
+internal data class RouteHeaderActionState(
+    val visible: Boolean,
+    val enabled: Boolean,
+    val children: Map<RouteHeaderKey, RouteHeaderActionState> = emptyMap(),
+)
+
+/** Pure guard used at the actual dispatch boundary; an enabled/visible parent
+ * never dispatches as a leaf and hidden or disabled ancestors block children. */
+internal fun routeHeaderActionAt(
+    ownerActive: Boolean,
+    rootKeys: Set<RouteHeaderKey>,
+    actions: Map<RouteHeaderKey, RouteHeaderActionState>,
+    root: RouteHeaderKey,
+    child: RouteHeaderKey? = null,
+): RouteHeaderActionState? {
+    if (!ownerActive || root !in rootKeys) return null
+    val parent = actions[root]?.takeIf { it.visible && it.enabled } ?: return null
+    if (child == null) return parent
+    return parent.children[child]?.takeIf { it.visible && it.enabled }
+}
+
+internal fun routeHeaderCanDispatch(
+    ownerActive: Boolean,
+    rootKeys: Set<RouteHeaderKey>,
+    actions: Map<RouteHeaderKey, RouteHeaderActionState>,
+    root: RouteHeaderKey,
+    child: RouteHeaderKey? = null,
+): Boolean =
+    routeHeaderActionAt(ownerActive, rootKeys, actions, root, child)?.children?.isEmpty() == true

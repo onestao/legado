@@ -3,11 +3,14 @@ package io.legado.app.ui.book.import.remote
 import android.annotation.SuppressLint
 import android.net.Uri
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
-import android.view.SubMenu
 import androidx.activity.addCallback
 import androidx.activity.viewModels
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.core.view.isGone
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -21,6 +24,9 @@ import io.legado.app.model.remote.RemoteBook
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.book.import.BaseImportBookActivity
 import io.legado.app.ui.widget.SelectActionBar
+import io.legado.app.ui.widget.compose.RouteHeader
+import io.legado.app.ui.widget.compose.RouteHeaderAction
+import io.legado.app.ui.widget.compose.RouteHeaderPlacement
 import io.legado.app.utils.ArchiveUtils
 import io.legado.app.utils.FileDoc
 import io.legado.app.utils.find
@@ -41,7 +47,7 @@ class RemoteBookActivity : BaseImportBookActivity<RemoteBookViewModel>(),
 
     override val viewModel by viewModels<RemoteBookViewModel>()
     private val adapter by lazy { RemoteBookAdapter(this, this) }
-    private var groupMenu: SubMenu? = null
+    private var menuSortRevision by mutableIntStateOf(0)
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         searchView.queryHint = getString(R.string.screen) + " • " + getString(R.string.remote_book)
@@ -97,6 +103,7 @@ class RemoteBookActivity : BaseImportBookActivity<RemoteBookViewModel>(),
             viewModel.sortAscending = true
             viewModel.sortKey = sortKey
         }
+        menuSortRevision++
     }
 
     private fun initEvent() {
@@ -106,39 +113,68 @@ class RemoteBookActivity : BaseImportBookActivity<RemoteBookViewModel>(),
     }
 
 
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.book_remote, menu)
-        return super.onCompatCreateOptionsMenu(menu)
-    }
-
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
-            R.id.menu_refresh -> upPath()
-            R.id.menu_server_config -> showDialogFragment<ServersDialog>()
-            R.id.menu_log -> showDialogFragment<AppLogDialog>()
-            R.id.menu_help -> showHelp("webDavBookHelp")
-            R.id.menu_sort_name -> {
-                item.isChecked = true
-                sortCheck(RemoteBookSort.Name)
-                upPath()
-            }
-            R.id.menu_sort_time -> {
-                item.isChecked = true
-                sortCheck(RemoteBookSort.Default)
-                upPath()
-            }
-        }
-        return super.onCompatOptionsItemSelected(item)
-    }
-
-    override fun onPrepareOptionsMenu(menu: Menu): Boolean {
-        groupMenu = menu.findItem(R.id.menu_sort)?.subMenu
-        groupMenu?.setGroupCheckable(R.id.menu_group_sort, true, true)
-        groupMenu?.findItem(R.id.menu_sort_name)?.isChecked =
-            viewModel.sortKey == RemoteBookSort.Name
-        groupMenu?.findItem(R.id.menu_sort_time)?.isChecked =
-            viewModel.sortKey == RemoteBookSort.Default
-        return super.onPrepareOptionsMenu(menu)
+    @Composable
+    override fun RenderImportHeader() {
+        menuSortRevision
+        val sort = viewModel.sortKey
+        RouteHeader(
+            title = stringResource(R.string.remote_book),
+            onBack = { supportFinishAfterTransition() },
+            actions = listOf(
+                RouteHeaderAction(
+                    id = R.id.menu_refresh,
+                    label = stringResource(R.string.refresh),
+                    icon = painterResource(R.drawable.ic_refresh_black_24dp),
+                    onClick = { upPath() },
+                ),
+                RouteHeaderAction(
+                    id = R.id.menu_sort,
+                    label = stringResource(R.string.sort),
+                    icon = painterResource(R.drawable.ic_baseline_sort_24),
+                    children = listOf(
+                        RouteHeaderAction(
+                            id = R.id.menu_sort_name,
+                            label = stringResource(R.string.sort_by_name),
+                            checked = sort == RemoteBookSort.Name,
+                            onClick = {
+                                sortCheck(RemoteBookSort.Name)
+                                upPath()
+                            },
+                        ),
+                        RouteHeaderAction(
+                            id = R.id.menu_sort_time,
+                            label = stringResource(R.string.sort_by_lastUpdateTime),
+                            checked = sort == RemoteBookSort.Default,
+                            onClick = {
+                                sortCheck(RemoteBookSort.Default)
+                                upPath()
+                            },
+                        ),
+                    ),
+                ),
+                RouteHeaderAction(
+                    id = R.id.menu_server_config,
+                    label = stringResource(R.string.server_config),
+                    icon = painterResource(R.drawable.ic_cfg_other),
+                    placement = RouteHeaderPlacement.NEVER,
+                    onClick = { showDialogFragment<ServersDialog>() },
+                ),
+                RouteHeaderAction(
+                    id = R.id.menu_help,
+                    label = stringResource(R.string.help),
+                    icon = painterResource(R.drawable.ic_help),
+                    placement = RouteHeaderPlacement.NEVER,
+                    onClick = { showHelp("webDavBookHelp") },
+                ),
+                RouteHeaderAction(
+                    id = R.id.menu_log,
+                    label = stringResource(R.string.log),
+                    icon = painterResource(R.drawable.ic_cfg_about),
+                    placement = RouteHeaderPlacement.NEVER,
+                    onClick = { showDialogFragment<AppLogDialog>() },
+                ),
+            ),
+        )
     }
 
     override fun revertSelection() {

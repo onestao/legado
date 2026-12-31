@@ -11,6 +11,9 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.DisposableEffect
@@ -25,6 +28,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import io.legado.app.ui.widget.compose.safeBackdropTint
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
 import io.legado.app.lib.theme.rememberUiDesignSettings
+import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
@@ -33,6 +37,8 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import kotlinx.coroutines.Dispatchers
 import io.legado.app.R
 import io.legado.app.constant.PreferKey
 import io.legado.app.lib.theme.UiDesignColorMode
@@ -44,7 +50,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.Before
-import org.junit.After
 import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
 import org.junit.runner.RunWith
@@ -57,7 +62,6 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
-import org.robolectric.shadows.ShadowChoreographer
 import java.io.File
 import java.time.Duration
 
@@ -67,23 +71,9 @@ import java.time.Duration
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class NativeMainChromeInteractionTest {
-    private var priorFramePaused: Boolean? = null
-    private var priorFrameDelay: Duration? = null
-
     @Before fun requireRealNativeResources() {
         assumeTrue("Native QA requires -PnativeQaResources=true",
             System.getProperty("native.qa.resources.enabled") == "true")
-        // PAUSED Looper alone does not pause the Choreographer frame clock.
-        // Use an explicitly stepped native vsync, restoring the fixture afterward.
-        priorFramePaused = ShadowChoreographer.isPaused()
-        priorFrameDelay = ShadowChoreographer.getFrameDelay()
-        ShadowChoreographer.setPaused(true)
-        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
-    }
-
-    @After fun restoreFrameClock() {
-        priorFrameDelay?.let { ShadowChoreographer.setFrameDelay(it) }
-        priorFramePaused?.let { ShadowChoreographer.setPaused(it) }
     }
     @Test fun miuixCompactNavigationDispatchesRealMenuIds() = verifyNavigation(UiDesignEngine.MIUIX, false, false)
     @Test fun miuixStandardNavigationDispatchesRealMenuIds() = verifyNavigation(UiDesignEngine.MIUIX, true, false)
@@ -109,10 +99,10 @@ class NativeMainChromeInteractionTest {
         var mounts=0
         var disposals=0
         var live=0
-        val frames = NativeFrames(root, host, 360, 160)
+        val frames = NativeFrames(activity, root, host, 360, 160)
         try {
             UiDesignPreferences.write(activity,originalDesign.copy(engine=UiDesignEngine.MIUIX))
-            host.setContent {
+            frames.setContent {
                 val serial=tick.intValue
                 // A nested real root, as occurs when a native surface hosts themed controls.
                 LegadoComposeTheme {
@@ -141,6 +131,7 @@ class NativeMainChromeInteractionTest {
                 assertEquals(mounts-disposals,live)
             }
             settle(UiDesignEngine.MIUIX)
+            frames.verifyRuntimeClock()
             checkCommitted(UiDesignEngine.MIUIX)
             for(engine in listOf(UiDesignEngine.MIUIX,UiDesignEngine.MATERIAL_EXPRESSIVE,UiDesignEngine.MIUIX)) {
                 UiDesignPreferences.write(activity,originalDesign.copy(engine=engine))
@@ -156,9 +147,7 @@ class NativeMainChromeInteractionTest {
             }
             println("native theme stress updates=72 mounts=$mounts disposals=$disposals live=$live")
         } finally {
-            frames.close()
-            host.disposeComposition()
-            owner.pause().stop().destroy()
+            try { frames.close() } finally { owner.pause().stop().destroy() }
             prefs.edit().also { editor ->
                 UiDesignPreferences.keys.forEach { editor.remove(it) }
                 oldPrefs.forEach { (key,value) -> when(value) {
@@ -227,27 +216,28 @@ class NativeMainChromeInteractionTest {
         activity.setContentView(root)
         var actualRoles: List<ComposeColor>? = null
         var committedSelection: Int? = null
-        bar.setContent {
-            // Same real preference-derived theme as MainNativeChrome. This
-            // computes a safety policy, not proof of hardware framebuffer pixels.
-            LegadoComposeTheme {
-                val miuix = engine == UiDesignEngine.MIUIX
-                val surface = if (miuix) MiuixTheme.colorScheme.surfaceContainer
-                    else MaterialTheme.colorScheme.surfaceContainer
-                val ink = if (miuix) MiuixTheme.colorScheme.onSurfaceContainer
-                    else MaterialTheme.colorScheme.onSurface
-                val active = mainChromeReadableAccent(if (miuix) MiuixTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.primary, surface)
-                val inactive = if (miuix) ink.copy(alpha = .70f) else MaterialTheme.colorScheme.onSurfaceVariant
-                SideEffect { actualRoles = listOf(surface,active,ink,inactive) }
-            }
-            val selectedInput = selected.value
-            MainNativeChrome(MainChromeSnapshot(tabs, selectedInput, standard, animate = false),
-                onClick = { clicked += it; selected.value = it }, onLongClick = { longPressed += it })
-            SideEffect { committedSelection = selectedInput }
-        }
-        val frames = NativeFrames(root, bar, width, height)
+        val frames = NativeFrames(activity, root, bar, width, height)
         try {
+            frames.setContent {
+                // Same real preference-derived theme as MainNativeChrome. This
+                // computes a safety policy, not proof of hardware framebuffer pixels.
+                LegadoComposeTheme {
+                    val miuix = engine == UiDesignEngine.MIUIX
+                    val surface = if (miuix) MiuixTheme.colorScheme.surfaceContainer
+                        else MaterialTheme.colorScheme.surfaceContainer
+                    val ink = if (miuix) MiuixTheme.colorScheme.onSurfaceContainer
+                        else MaterialTheme.colorScheme.onSurface
+                    val active = mainChromeReadableAccent(if (miuix) MiuixTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.primary, surface)
+                    val inactive = if (miuix) ink.copy(alpha = .70f) else MaterialTheme.colorScheme.onSurfaceVariant
+                    SideEffect { actualRoles = listOf(surface,active,ink,inactive) }
+                }
+                val selectedInput = selected.value
+                MainNativeChrome(MainChromeSnapshot(tabs, selectedInput, standard, animate = false),
+                    onClick = { clicked += it; selected.value = it }, onLongClick = { longPressed += it })
+                SideEffect { committedSelection = selectedInput }
+            }
+
             // A route callback is not yet proof the native composition committed
             // the input or updated its selected accessibility semantics.
             fun settle(index: Int, minimumFrames: Int = 1) {
@@ -272,6 +262,7 @@ class NativeMainChromeInteractionTest {
                     })
             }
             settle(0)
+            frames.verifyRuntimeClock()
             val (surface,active,ink,inactive)=checkNotNull(actualRoles)
             val tint=checkNotNull(safeBackdropTint(surface,listOf(active,ink),.35f,listOf(active,inactive))) {
                 "Actual theme foreground roles must admit a contrast-safe selected material"
@@ -358,7 +349,6 @@ class NativeMainChromeInteractionTest {
             } finally { before.recycle() }
         } finally {
             frames.close()
-            bar.disposeComposition()
         }
         } finally {
             prefs.edit().also { editor ->
@@ -406,36 +396,42 @@ class NativeMainChromeInteractionTest {
      * The deadline is a finite number of native frames; failing to commit remains
      * a failure with the actual selected/serial/tree and frame-clock diagnostics. */
     private class NativeFrames(
-        private val root: FrameLayout, private val host: ComposeView,
+        activity: ComponentActivity, private val root: FrameLayout, private val host: ComposeView,
         private val width: Int, private val height: Int
     ) {
         private val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         private val canvas = Canvas(bitmap)
+        private val runtime = NativeChromeRuntimeClock(activity, host)
+
+        fun setContent(content: @Composable () -> Unit) = runtime.setContent(content)
+        fun verifyRuntimeClock() = runtime.verifySentinel(::pump)
+
+        private fun pump() {
+            runtime.advanceFrame()
+            host.forceLayout()
+            root.forceLayout()
+            root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+            root.layout(0, 0, width, height)
+            if (root.isAttachedToWindow) {
+                bitmap.eraseColor(Color.TRANSPARENT)
+                root.draw(canvas)
+            }
+        }
 
         fun await(
             what: String, minimumFrames: Int = 1,
             ready: () -> Boolean, detail: () -> String
         ) {
             repeat(120) { frame ->
-                Snapshot.sendApplyNotifications()
-                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
-                host.forceLayout()
-                root.forceLayout()
-                root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
-                root.layout(0, 0, width, height)
-                if (root.isAttachedToWindow) {
-                    bitmap.eraseColor(Color.TRANSPARENT)
-                    root.draw(canvas)
-                }
+                pump()
                 if (frame + 1 >= minimumFrames && ready()) return
             }
             fail("Native frame deadline exhausted waiting for $what; ${detail()}; " +
-                "uptime=${SystemClock.uptimeMillis()}, nextVsync=${ShadowChoreographer.getNextVsyncTime()}, " +
-                "attached=${host.isAttachedToWindow}, composition=${host.hasComposition}")
+                runtime.diagnostic())
         }
 
-        fun close() { bitmap.recycle() }
+        fun close() { try { runtime.close() } finally { bitmap.recycle() } }
     }
 
     private fun saveFrame(bitmap: Bitmap, name: String) {
@@ -464,5 +460,102 @@ class NativeMainChromeInteractionTest {
         val bg = if (night) Color.BLACK else Color.WHITE
         for (y in 0 until height step 2) for (x in 0 until width step 2) if (getPixel(x, y) != bg) return true
         return false
+    }
+}
+
+
+/**
+ * A deterministic parent frame source for actual Android Compose runtime QA.
+ * The product still runs in a real ComposeView through the stock lifecycle
+ * aware Recomposer. Only its test frame source is explicit, like a Compose UI
+ * test clock; native View input, semantics, drawing and actual state stay real.
+ *
+ * The previous fixture's native shadow vsync reached zero while accepted
+ * route input and even a plain mutable theme serial never recomposed.
+ * Advancing additional ShadowLooper time alone is not a frame witness.
+ */
+internal class NativeChromeRuntimeClock(
+    private val activity: ComponentActivity,
+    private val host: ComposeView
+) : AutoCloseable {
+    private val clock = BroadcastFrameClock()
+    private val recomposer: Recomposer
+    private val sentinel = mutableIntStateOf(0)
+    private var committedSentinel = -1
+    private var frameCount = 0
+    private var deliveredFrames = 0
+    private var lastFrameNanos = Long.MIN_VALUE
+
+    init {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        check(activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+        // The genuine lifecycle observer starts the recomposer and resumes its
+        // pausable frame clock at STARTED. Don't override the Activity lifecycle.
+        recomposer = host.createLifecycleAwareWindowRecomposer(
+            Dispatchers.Main.immediate + clock, activity.lifecycle)
+        host.setParentCompositionContext(recomposer)
+    }
+
+    fun setContent(content: @Composable () -> Unit) {
+        host.setContent {
+            val serial = sentinel.intValue
+            content()
+            SideEffect { committedSentinel = serial }
+        }
+    }
+
+    fun advanceFrame() {
+        val looper = shadowOf(Looper.getMainLooper())
+        Snapshot.sendApplyNotifications()
+        looper.idleFor(Duration.ofMillis(16))
+        // Drain actual input/timer changes before supplying the next frame.
+        Snapshot.sendApplyNotifications()
+        looper.idle()
+        val time = SystemClock.uptimeMillis() * 1_000_000L
+        check(time > lastFrameNanos) { "Non-monotonic QA frame timestamp: $time <= $lastFrameNanos" }
+        lastFrameNanos = time
+        frameCount++
+        if (clock.hasAwaiters) deliveredFrames++
+        clock.sendFrame(time)
+        looper.idle()
+    }
+
+    // Independent runtime witness: cannot succeed merely because the initial
+    // composition was synchronously installed or the test pumped a View.
+    // The sentinel is outside product actions and never changes product state.
+    fun verifySentinel(pump: () -> Unit) {
+        assertTrue("Actual lifecycle/recomposer not active: ${diagnostic()}",
+            activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                (recomposer.currentState.value == Recomposer.State.Idle ||
+                    recomposer.currentState.value == Recomposer.State.PendingWork))
+        assertTrue("Initial actual composition not committed: ${diagnostic()}",
+            committedSentinel == sentinel.intValue)
+        val before = deliveredFrames
+        val beforeChanges = recomposer.changeCount
+        sentinel.intValue++
+        repeat(16) {
+            pump()
+            if (committedSentinel == sentinel.intValue &&
+                deliveredFrames > before && recomposer.changeCount > beforeChanges) {
+                println("Real Compose runtime clock verified: ${diagnostic()}")
+                return
+            }
+        }
+        fail("Actual runtime sentinel did not recompose on supplied clock: ${diagnostic()}")
+    }
+
+    fun diagnostic(): String =
+        "lifecycle=${activity.lifecycle.currentState}, recomposer=${recomposer.currentState.value}, " +
+            "changes=${recomposer.changeCount}, frames=$frameCount, delivered=$deliveredFrames, " +
+            "waiters=${clock.hasAwaiters}, sentinel=${sentinel.intValue}/$committedSentinel, " +
+            "uptime=${SystemClock.uptimeMillis()}, attached=${host.isAttachedToWindow}, composition=${host.hasComposition}"
+
+    override fun close() {
+        try { host.disposeComposition() }
+        finally {
+            recomposer.cancel()
+            clock.cancel()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
     }
 }

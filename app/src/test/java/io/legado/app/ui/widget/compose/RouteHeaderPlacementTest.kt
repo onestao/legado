@@ -1,6 +1,9 @@
 package io.legado.app.ui.widget.compose
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class RouteHeaderPlacementTest {
@@ -48,4 +51,61 @@ class RouteHeaderPlacementTest {
         val items = listOf(RouteHeaderMeasure(always, 420), RouteHeaderMeasure(always, 48))
         assertEquals(RouteHeaderLayout(listOf(0, 1), emptyList()), routeHeaderMeasuredLayout(items, 10, 48))
     }
+
+    @Test fun importParentAndRefreshStayInlineNeverItemsOnlyOverflow() {
+        val source = listOf(always, always, RouteHeaderPlacement.NEVER, RouteHeaderPlacement.NEVER)
+        for (slots in 0..7) {
+            assertEquals(RouteHeaderLayout(listOf(0, 1), listOf(2, 3)), routeHeaderLayout(source, slots))
+        }
+    }
+
+    @Test fun parentOpensButNeverDispatchesAndOnlyExactLeafCanDispatch() {
+        val parent = true to 100
+        val name = true to 101
+        val size = true to 102
+        val time = true to 103
+        val items = mapOf(parent to RouteHeaderActionState(true, true, mapOf(
+            name to RouteHeaderActionState(true, true),
+            size to RouteHeaderActionState(false, true),
+            time to RouteHeaderActionState(true, false)
+        )))
+        val roots = setOf(parent)
+        assertTrue(routeHeaderActionAt(true, roots, items, parent) != null)
+        assertFalse(routeHeaderCanDispatch(true, roots, items, parent))
+        assertTrue(routeHeaderCanDispatch(true, roots, items, parent, name))
+        assertFalse(routeHeaderCanDispatch(true, roots, items, parent, size))
+        assertFalse(routeHeaderCanDispatch(true, roots, items, parent, time))
+        assertFalse(routeHeaderCanDispatch(true, roots, items, parent, true to 999))
+    }
+
+    @Test fun staleOwnerOrPlacementAndDisabledParentRejectLeaf() {
+        val parent = true to 100
+        val child = true to 101
+        val state = RouteHeaderActionState(true, true, mapOf(child to RouteHeaderActionState(true, true)))
+        val items = mapOf(parent to state)
+        val roots = setOf(parent)
+        assertNull(routeHeaderActionAt(false, roots, items, parent, child))
+        assertNull(routeHeaderActionAt(true, emptySet(), items, parent, child))
+        assertFalse(routeHeaderCanDispatch(true, roots, mapOf(parent to state.copy(enabled = false)), parent, child))
+        assertFalse(routeHeaderCanDispatch(true, roots, mapOf(parent to state.copy(visible = false)), parent, child))
+        assertTrue(routeHeaderCanDispatch(true, roots, items, parent, child))
+    }
+
+    @Test fun identityNamespacesAndSiblingScopeAreStable() {
+        assertEquals(listOf(false to 0, true to 0, true to 42), routeHeaderKeys(listOf(null, 0, 42)))
+        assertEquals(listOf(true to 42, true to 0), routeHeaderKeys(listOf(42, 0)))
+        val parentA = true to 10
+        val parentB = true to 20
+        val child = true to 30
+        val map = mapOf(parentA to RouteHeaderActionState(true, true, mapOf(child to RouteHeaderActionState(true, false))),
+            parentB to RouteHeaderActionState(true, true, mapOf(child to RouteHeaderActionState(true, true))))
+        assertFalse(routeHeaderCanDispatch(true, setOf(parentA, parentB), map, parentA, child))
+        assertTrue(routeHeaderCanDispatch(true, setOf(parentA, parentB), map, parentB, child))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun duplicateExplicitSiblingIdsAreRejected() {
+        routeHeaderKeys(listOf(3, 3))
+    }
+
 }

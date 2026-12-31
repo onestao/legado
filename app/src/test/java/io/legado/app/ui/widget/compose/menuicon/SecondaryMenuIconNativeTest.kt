@@ -192,9 +192,18 @@ class SecondaryMenuIconNativeTest {
             assertNotNull(action("actual disabled"))
             assertEquals(1, leases.size)
             assertTrue(leases.single().second)
-            val disabled = checkNotNull(action("actual disabled"))
+            // The real merged accessibility row must carry both its label
+            // and disabled marker on one owner; an unlabeled disabled outer
+            // card plus a separately exposed text child is not sufficient.
+            val disabledRows = nodes().filter {
+                it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text == "actual disabled" } == true &&
+                    SemanticsProperties.Disabled in it.config
+            }
+            assertEquals("one actual labeled disabled row; semantics=${nodes().map { it.config.toString() }}",
+                1, disabledRows.size)
+            val disabled = disabledRows.single()
             assertNotNull("actual disabled row semantics", disabled.config.getOrNull(SemanticsProperties.Disabled))
-            disabled.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
+            assertNull("disabled row must not expose a click action", disabled.config.getOrNull(SemanticsActions.OnClick))
             assertEquals(0, disabledChosen)
             val firstClick = checkNotNull(checkNotNull(action("actual checked")).config.getOrNull(SemanticsActions.OnClick)?.action)
             // Claim before Back: the still-queued strict action must be cancelled.
