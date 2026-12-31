@@ -1,9 +1,3 @@
 {
-  "app/src/debug/AndroidManifest.xml": "6ba309c55f4ddb204639852fa75d5cc1f5943302",
-  "app/src/debug/java/io/legado/app/ui/book/read/config/NativeSpeakerOperatorWitnessActivity.kt": "ea634a3e6f74b8b8922c5635d26c1730ea8a8fb1",
-  "app/src/main/java/io/legado/app/ui/book/read/ReadMenu.kt": "05f89e6c9cb3168221085033c56aafedd68f675f",
-  "app/src/main/java/io/legado/app/ui/book/read/ReadMenuComposeComponents.kt": "985759991a61c642edb1f07975a46f78ef51912d",
-  "app/src/main/java/io/legado/app/ui/book/read/ReaderMenuOpeningStageSummary.kt": "4775d1dddab8b99eba8c58eae30a5cb3d8104c1c",
-  "app/src/test/java/io/legado/app/ui/book/read/ReaderMenuOpeningStageSummaryTest.kt": "212dacf887da44deb4b7c5d5f3476e5b202283d9",
-  ".github/workflows/g4m-batch1-integration.yml": "90c1384e198f79c4bd8d9014513f00b710c2401c"
+  ".github/workflows/g4m-batch1-integration.yml": "db20bc94cdd8b982f27b80e9527a41260095bf2f"
 }

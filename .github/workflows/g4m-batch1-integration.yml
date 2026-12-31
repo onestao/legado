@@ -23,12 +23,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = b9cff80e49f404e661461f2bb9440d5dda2cb1b7
+          test "$(git rev-parse HEAD^)" = 990e3b3f21d849130dc69b57b7da29f65aebb98c
 
           mkdir -p m3d-integration-results
           git rev-parse HEAD HEAD^{tree} > m3d-integration-results/identity.txt
-          git diff --name-status b9cff80e49f404e661461f2bb9440d5dda2cb1b7 HEAD > m3d-integration-results/scope.txt
-          git diff --check b9cff80e49f404e661461f2bb9440d5dda2cb1b7 HEAD
+          git diff --name-status 990e3b3f21d849130dc69b57b7da29f65aebb98c HEAD > m3d-integration-results/scope.txt
+          git diff --check 990e3b3f21d849130dc69b57b7da29f65aebb98c HEAD
           # Before publishing candidate, root replaces this marker with exact reviewed
           # path + blob identities. Fail closed until the scope is fully sealed.
           test -f .github/scripts/legado-bc-expected.json
@@ -36,7 +36,7 @@ jobs:
           import json, subprocess, pathlib
           path = pathlib.Path('.github/scripts/legado-bc-expected.json')
           expected = json.loads(path.read_text())
-          actual = subprocess.check_output(['git','diff','--name-only','b9cff80e49f404e661461f2bb9440d5dda2cb1b7','HEAD'],text=True).splitlines()
+          actual = subprocess.check_output(['git','diff','--name-only','990e3b3f21d849130dc69b57b7da29f65aebb98c','HEAD'],text=True).splitlines()
           assert set(actual) == set(expected) | {str(path)}
           for f, sha in expected.items():
               got = subprocess.check_output(['git','rev-parse','HEAD:'+f],text=True).strip()
@@ -70,7 +70,7 @@ jobs:
           set -euo pipefail
           bash ./gradlew :app:dependencies --configuration appDebugRuntimeClasspath --console=plain > m3d-integration-results/runtime-graph.txt
           ! grep -q 'FAILED' m3d-integration-results/runtime-graph.txt
-      - name: Compile debug operator witness and reader opening summary regression
+      - name: Compile same sources after Kotlin JVM heap exhaustion
         shell: bash
         env:
           NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
@@ -82,9 +82,37 @@ jobs:
           # Additional theme tests are added after peer source review.
           IDENTITY=(-Pabi=x86_64 -PRELEASE_STORE_FILE=ci-debug.keystore -PRELEASE_STORE_PASSWORD=legado-ci-debug -PRELEASE_KEY_ALIAS=legado-ci-debug -PRELEASE_KEY_PASSWORD=legado-ci-debug)
           NATIVE=(-PnativeQaResources=true "-Porg.gradle.java.installations.paths=$NATIVE_QA_JAVA_HOME")
-          COMMON=(--continue --console=plain --no-daemon --max-workers=2 --build-cache --stacktrace '-Dorg.gradle.jvmargs=-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8')
+          # Prior exact source failed at JVM backend GC overhead limit in unchanged theme.
+          # One bounded retry: one worker, compiler in-process, budget total JVM heap from
+          # actual available host/cgroup memory. No source or compiler optimization changes.
+          free -m | tee m3d-integration-results/runner-memory.txt
+          HEAP_MIB=$(python3 - <<'PY'
+          import pathlib
+          mem = dict((l.split(':', 1)[0], int(l.split()[1])) for l in pathlib.Path('/proc/meminfo').read_text().splitlines() if l.startswith(('MemTotal:', 'MemAvailable:')))
+          available = min(mem['MemAvailable'], mem['MemTotal']) // 1024
+          root=pathlib.Path('/sys/fs/cgroup')
+          limit=root/'memory.max'
+          used=root/'memory.current'
+          if limit.exists() and used.exists() and limit.read_text().strip().isdigit():
+              available=min(available, (int(limit.read_text())-int(used.read_text()))//1048576)
+          print(min(8192, ((available-2048)//512)*512))
+          PY
+          )
+          test "$HEAP_MIB" -ge 4096 || { printf '%s\n' "Insufficient available memory for bounded retry: $HEAP_MIB MiB" >&2; exit 1; }
+          printf '%s\n' "kotlin-in-process heapMiB=$HEAP_MIB workerCount=1" | tee -a m3d-integration-results/runner-memory.txt
+          COMMON=(--continue --console=plain --no-daemon --max-workers=1 --build-cache --stacktrace -Pkotlin.compiler.execution.strategy=in-process)
+          COMPILE_JVM="-Dorg.gradle.jvmargs=-XX:+UseParallelGC -Xmx${HEAP_MIB}m -Xms256m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"
+          TEST_HEAP_MIB=$(( HEAP_MIB > 4096 ? HEAP_MIB-512 : HEAP_MIB ))
+          TEST_JVM="-Dorg.gradle.jvmargs=-XX:+UseParallelGC -Xmx${TEST_HEAP_MIB}m -Xms256m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"
           set +e
-          bash ./gradlew :app:checkAppDebugAarMetadata :app:checkAppDebugDuplicateClasses :app:processAppDebugMainManifest :app:compileAppDebugKotlin :app:compileAppDebugJavaWithJavac :app:compileAppDebugAndroidTestKotlin :app:compileAppDebugAndroidTestJavaWithJavac :app:assembleAppDebug :app:assembleAppDebugAndroidTest :app:testAppDebugUnitTest --tests "*ReaderMenuOpeningStageSummaryTest" "${IDENTITY[@]}" "${NATIVE[@]}" "${COMMON[@]}" 2>&1 | tee m3d-integration-results/compile.log
+          bash ./gradlew :app:checkAppDebugAarMetadata :app:checkAppDebugDuplicateClasses :app:processAppDebugMainManifest :app:compileAppDebugKotlin :app:compileAppDebugJavaWithJavac :app:compileAppDebugAndroidTestKotlin :app:compileAppDebugAndroidTestJavaWithJavac :app:assembleAppDebug :app:assembleAppDebugAndroidTest "${IDENTITY[@]}" "${NATIVE[@]}" "${COMMON[@]}" "$COMPILE_JVM" 2>&1 | tee m3d-integration-results/compile.log
+          status=${PIPESTATUS[0]}
+          set -e
+          if (( status != 0 )); then exit "$status"; fi
+          # Sequential focused unit phase after the large single-use compiler JVM exits;
+          # Gradle reuses up-to-date compiled outputs. Test fork has its own heap.
+          set +e
+          bash ./gradlew :app:testAppDebugUnitTest --tests "*ReaderMenuOpeningStageSummaryTest" "${IDENTITY[@]}" "${NATIVE[@]}" "${COMMON[@]}" "$TEST_JVM" 2>&1 | tee m3d-integration-results/unit.log
           status=${PIPESTATUS[0]}
           set -e
           if (( status != 0 )); then exit "$status"; fi
