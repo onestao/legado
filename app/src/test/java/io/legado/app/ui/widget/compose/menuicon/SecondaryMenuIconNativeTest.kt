@@ -29,11 +29,14 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import io.legado.app.R
 import io.legado.app.help.config.AppConfig
+import io.legado.app.ui.widget.ModernActionPopup
+import io.legado.app.ui.widget.StrictPopupCloseReason
 import io.legado.app.ui.widget.compose.AppManagementMenuAction
 import io.legado.app.ui.widget.compose.AppManagementMoreActionButton
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
@@ -205,7 +208,8 @@ class SecondaryMenuIconNativeTest {
             assertNotNull("actual disabled row semantics", disabled.config.getOrNull(SemanticsProperties.Disabled))
             assertNull("disabled row must not expose a click action", disabled.config.getOrNull(SemanticsActions.OnClick))
             assertEquals(0, disabledChosen)
-            val firstClick = checkNotNull(checkNotNull(action("actual checked")).config.getOrNull(SemanticsActions.OnClick)?.action)
+            val firstNode = checkNotNull(action("actual checked"))
+            val firstClick = checkNotNull(firstNode.config.getOrNull(SemanticsActions.OnClick)?.action)
             // Claim before Back: the still-queued strict action must be cancelled.
             assertTrue(firstClick())
             checkNotNull(anchor.findViewTreeOnBackPressedDispatcherOwner()).onBackPressedDispatcher.onBackPressed()
@@ -219,7 +223,12 @@ class SecondaryMenuIconNativeTest {
             assertTrue(checkNotNull(button().config.getOrNull(SemanticsActions.OnClick)?.action)())
             pump(root, 320, 480)
             assertEquals(2, providerReads)
-            firstClick() // Old popup callback cannot dispatch or retire the fresh lease.
+            // Compose owns the stale semantics closure, which is not callable
+            // after its Modifier node detaches. The actual strict dispatcher
+            // is exercised separately below, without a detached framework node.
+            assertFalse("old accessibility owner must be detached", firstNode.layoutInfo.isAttached)
+            assertTrue(nodes().none { it.layoutInfo === firstNode.layoutInfo })
+            assertNotSame(leases[0].first, leases.last().first)
             assertEquals(0, chosen)
             assertTrue(leases.last().second)
             val checked = checkNotNull(action("actual checked"))
@@ -240,7 +249,8 @@ class SecondaryMenuIconNativeTest {
             if (!nested) {
                 assertTrue(checkNotNull(button().config.getOrNull(SemanticsActions.OnClick)?.action)())
                 pump(root, 320, 480)
-                val detachClick = checkNotNull(checkNotNull(action("actual checked")).config.getOrNull(SemanticsActions.OnClick)?.action)
+                val detachNode = checkNotNull(action("actual checked"))
+                val detachClick = checkNotNull(detachNode.config.getOrNull(SemanticsActions.OnClick)?.action)
                 assertTrue(detachClick())
                 root.removeView(host)
                 pump(root, 320, 480)
@@ -252,7 +262,9 @@ class SecondaryMenuIconNativeTest {
                 pump(root, 320, 480)
                 assertTrue(checkNotNull(button().config.getOrNull(SemanticsActions.OnClick)?.action)())
                 pump(root, 320, 480)
-                detachClick()
+                assertFalse("detached accessibility owner must not survive reattach", detachNode.layoutInfo.isAttached)
+                assertTrue(nodes().none { it.layoutInfo === detachNode.layoutInfo })
+                assertNotSame(leases[4].first, leases.last().first)
                 pump(root, 320, 480)
                 assertEquals(1, chosen)
                 assertTrue(leases.last().second)
@@ -263,6 +275,117 @@ class SecondaryMenuIconNativeTest {
                 assertSame(leases[6].first, leases[7].first)
                 assertFalse(leases[7].second)
             }
+        } finally {
+            AppConfig.isEInkMode = oldInk
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test fun actualStrictHandleRejectsLateActionsAcrossBackAndDetach() {
+        assumeTrue(System.getProperty("native.qa.resources.enabled") == "true")
+        RuntimeEnvironment.getApplication().injectAsAppCtx()
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = controller.get()
+        val root = FrameLayout(activity)
+        val host = ComposeView(activity)
+        root.addView(host, FrameLayout.LayoutParams(320, 480))
+        activity.setContentView(root)
+        var anchor: View? = null
+        var currentOwner: Any? = null
+        var chosen = 0
+        val closures = mutableListOf<Pair<Any, StrictPopupCloseReason>>()
+        data class Opened(val token: Any, val action: ModernActionPopup.Action, val handle: ModernActionPopup.Handle)
+        val oldInk = AppConfig.isEInkMode
+        try {
+            AppConfig.isEInkMode = true
+            host.setContent {
+                LegadoComposeTheme {
+                    val actualView = LocalView.current
+                    SideEffect { anchor = actualView }
+                    Box(Modifier.size(240.dp, 180.dp))
+                }
+            }
+            pump(root, 320, 480)
+            fun open(): Opened {
+                assertNull(currentOwner)
+                val attached = checkNotNull(anchor)
+                assertTrue(attached.isAttachedToWindow)
+                val location = IntArray(2).also(attached::getLocationInWindow)
+                val token = Any()
+                currentOwner = token
+                val action = ModernActionPopup.Action("strict action", invoke = {
+                    assertSame("exact lease held through the real callback", token, currentOwner)
+                    chosen++
+                })
+                val handle = checkNotNull(ModernActionPopup.show(
+                    anchorHost = attached,
+                    anchorBoundsInWindow = IntRect(location[0] + 8, location[1] + 8,
+                        location[0] + 56, location[1] + 56),
+                    actions = listOf(action),
+                    onClosed = { reason ->
+                        assertSame("only current lease can close", token, currentOwner)
+                        currentOwner = null
+                        closures.add(token to reason)
+                    },
+                    canDispatch = { currentOwner === token },
+                ))
+                pump(root, 320, 480)
+                assertTrue(handle.isShowing)
+                assertTrue(handle.hasAttachedOverlay)
+                return Opened(token, action, handle)
+            }
+
+            val oldBack = open()
+            oldBack.handle.dispatchStrict(oldBack.action)
+            checkNotNull(checkNotNull(anchor).findViewTreeOnBackPressedDispatcherOwner())
+                .onBackPressedDispatcher.onBackPressed()
+            pump(root, 320, 480)
+            assertEquals(0, chosen)
+            assertEquals(listOf(oldBack.token to StrictPopupCloseReason.Cancelled), closures)
+            assertFalse(oldBack.handle.hasAttachedOverlay)
+
+            val freshBack = open()
+            oldBack.handle.dispatchStrict(oldBack.action)
+            pump(root, 320, 480)
+            assertEquals(0, chosen)
+            assertEquals(1, closures.size)
+            assertSame(freshBack.token, currentOwner)
+            assertTrue(freshBack.handle.isShowing)
+            freshBack.handle.dispatchStrict(freshBack.action)
+            freshBack.handle.dispatchStrict(freshBack.action)
+            pump(root, 320, 480)
+            assertEquals(1, chosen)
+            assertEquals(listOf(oldBack.token to StrictPopupCloseReason.Cancelled,
+                freshBack.token to StrictPopupCloseReason.Selected), closures)
+            assertNull(currentOwner)
+
+            val oldDetach = open()
+            oldDetach.handle.dispatchStrict(oldDetach.action)
+            root.removeView(host)
+            pump(root, 320, 480)
+            assertEquals(1, chosen)
+            assertEquals(3, closures.size)
+            assertEquals(oldDetach.token to StrictPopupCloseReason.Detached, closures.last())
+            assertFalse(oldDetach.handle.hasAttachedOverlay)
+            assertNull(currentOwner)
+            root.addView(host, FrameLayout.LayoutParams(320, 480))
+            pump(root, 320, 480)
+
+            val freshDetach = open()
+            oldDetach.handle.dispatchStrict(oldDetach.action)
+            pump(root, 320, 480)
+            assertEquals(1, chosen)
+            assertEquals(3, closures.size)
+            assertSame(freshDetach.token, currentOwner)
+            assertTrue(freshDetach.handle.isShowing)
+            freshDetach.handle.dispatchStrict(freshDetach.action)
+            freshDetach.handle.dispatchStrict(freshDetach.action)
+            pump(root, 320, 480)
+            assertEquals(2, chosen)
+            assertEquals(4, closures.size)
+            assertEquals(freshDetach.token to StrictPopupCloseReason.Selected, closures.last())
+            assertFalse(freshDetach.handle.hasAttachedOverlay)
+            assertNull(currentOwner)
         } finally {
             AppConfig.isEInkMode = oldInk
             controller.pause().stop().destroy()

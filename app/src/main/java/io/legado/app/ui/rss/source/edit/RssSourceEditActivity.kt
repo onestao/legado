@@ -4,19 +4,26 @@ import android.content.Intent
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
 import android.view.View
 import android.widget.EditText
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import io.legado.app.ui.ruleedit.RuleEditChrome
 import io.legado.app.ui.ruleedit.RuleEditorTabs
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.widget.compose.RouteHeader
+import io.legado.app.ui.widget.compose.RouteHeaderAction
+import io.legado.app.ui.widget.compose.RouteHeaderPlacement
+import io.legado.app.ui.widget.compose.setLegadoContent
 import androidx.annotation.RequiresApi
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
@@ -130,18 +137,62 @@ class RssSourceEditActivity :
         softKeyboardTool.dismiss()
     }
 
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.source_edit, menu)
-        // Save remains visible; the existing operations remain available in overflow on small screens.
-        menu.findItem(R.id.menu_fullscreen_edit)?.setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
-        menu.findItem(R.id.menu_debug_source)?.setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
-        return super.onCompatCreateOptionsMenu(menu)
+    private var menuLoginVisible by mutableStateOf(false)
+    private var menuAutoCompleteChecked by mutableStateOf(false)
+
+    private fun refreshRouteMenu() {
+        // The old onMenuOpened checked saved source, not the unsaved form's login URL.
+        menuLoginVisible = !viewModel.rssSource?.loginUrl.isNullOrBlank()
+        menuAutoCompleteChecked = viewModel.autoComplete
     }
 
-    override fun onMenuOpened(featureId: Int, menu: Menu): Boolean {
-        menu.findItem(R.id.menu_login)?.isVisible = !viewModel.rssSource?.loginUrl.isNullOrBlank()
-        menu.findItem(R.id.menu_auto_complete)?.isChecked = viewModel.autoComplete
-        return super.onMenuOpened(featureId, menu)
+    @Composable
+    private fun sourceAction(
+        id: Int,
+        title: Int,
+        placement: RouteHeaderPlacement = RouteHeaderPlacement.NEVER,
+        icon: Int? = null,
+        visible: Boolean = true,
+        checked: Boolean? = null,
+    ) = RouteHeaderAction(
+        id = id,
+        label = stringResource(title),
+        icon = icon?.let { painterResource(it) },
+        placement = placement,
+        visible = visible,
+        checked = checked,
+        onClick = { onRouteAction(id) },
+    )
+
+    private fun initComposeHeader() {
+        refreshRouteMenu()
+        // The editor and keyboard tool still receive their original View insets.
+        binding.routeHeader.consumeWindowInsets = false
+        binding.routeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.routeHeader.setLegadoContent {
+            RouteHeader(
+                title = stringResource(R.string.rss_source_edit),
+                onBack = { supportFinishAfterTransition() },
+                onOverflowOpening = { refreshRouteMenu() },
+                actions = listOf(
+                    sourceAction(R.id.menu_fullscreen_edit, R.string.edit_content, RouteHeaderPlacement.IF_ROOM, R.drawable.ic_code),
+                    sourceAction(R.id.menu_save, R.string.action_save, RouteHeaderPlacement.ALWAYS, R.drawable.ic_save),
+                    sourceAction(R.id.menu_debug_source, R.string.debug_source, RouteHeaderPlacement.IF_ROOM, R.drawable.ic_bug_report),
+                    sourceAction(R.id.menu_login, R.string.login, visible = menuLoginVisible),
+                    sourceAction(R.id.menu_search, R.string.search),
+                    sourceAction(R.id.menu_clear_cookie, R.string.cookie),
+                    sourceAction(R.id.menu_auto_complete, R.string.auto_complete, checked = menuAutoCompleteChecked),
+                    sourceAction(R.id.menu_copy_source, R.string.copy_source),
+                    sourceAction(R.id.menu_paste_source, R.string.paste_source),
+                    sourceAction(R.id.menu_set_source_variable, R.string.set_source_variable),
+                    sourceAction(R.id.menu_qr_code_camera, R.string.import_by_qr_code),
+                    sourceAction(R.id.menu_share_qr, R.string.qr_share),
+                    sourceAction(R.id.menu_share_str, R.string.str_share),
+                    sourceAction(R.id.menu_log, R.string.log),
+                    sourceAction(R.id.menu_help, R.string.help),
+                )
+            )
+        }
     }
 
     private val textEditLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -176,8 +227,8 @@ class RssSourceEditActivity :
         }
     }
 
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
+    private fun onRouteAction(itemId: Int) {
+        when (itemId) {
             R.id.menu_fullscreen_edit -> onFullEditClicked()
 
             R.id.menu_save -> viewModel.save(getRssSource()) {
@@ -200,7 +251,10 @@ class RssSourceEditActivity :
 
             R.id.menu_set_source_variable -> setSourceVariable()
             R.id.menu_clear_cookie -> viewModel.clearCookie(getRssSource().sourceUrl)
-            R.id.menu_auto_complete -> viewModel.autoComplete = !viewModel.autoComplete
+            R.id.menu_auto_complete -> {
+                viewModel.autoComplete = !viewModel.autoComplete
+                menuAutoCompleteChecked = viewModel.autoComplete
+            }
             R.id.menu_copy_source -> sendToClip(GSON.toJson(getRssSource()))
             R.id.menu_qr_code_camera -> qrCodeResult.launch()
             R.id.menu_paste_source -> viewModel.pasteSource { upSourceView(it) }
@@ -213,11 +267,13 @@ class RssSourceEditActivity :
 
             R.id.menu_log -> showDialogFragment<AppLogDialog>()
             R.id.menu_help -> showHelp("rssRuleHelp")
+            // The shared source_edit menu contains Search, but RSS had no handler.
+            R.id.menu_search -> Unit
         }
-        return super.onCompatOptionsItemSelected(item)
     }
 
     private fun initView() {
+        initComposeHeader()
         binding.tabLayout.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
         binding.tabLayout.setContent {
             LegadoComposeTheme {

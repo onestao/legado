@@ -23,10 +23,11 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = f4b9a1a091559c2f0e8ac7fe282084e0f0af3419
-          test "$(git rev-parse HEAD^^)" = 07af31a4cada07c9863fd510c74a70a40cd9a86b
-          test "$(git rev-parse HEAD^^^)" = dc638b2e218e07e13db62d73eb85362647a7063a
-          # Exact accepted fixture / accessibility / remaining shared import-route increment.
+          test "$(git rev-parse HEAD^)" = 6c1567f9de2ea7e62aa6dea72b1d64973d44f77f
+          test "$(git rev-parse HEAD^^)" = f4b9a1a091559c2f0e8ac7fe282084e0f0af3419
+          test "$(git rev-parse HEAD^^^)" = 07af31a4cada07c9863fd510c74a70a40cd9a86b
+          test "$(git rev-parse HEAD^^^^)" = dc638b2e218e07e13db62d73eb85362647a7063a
+          # Stale detached semantics regression fixture + accepted peer057 source edit owners.
           python3 - <<'PYFIX'
           import subprocess
           actual=set(subprocess.check_output(['git','diff','--name-only','HEAD^','HEAD'],text=True).splitlines())
@@ -34,18 +35,13 @@ jobs:
               '.github/scripts/menu-icon-render-expected.json',
               '.github/scripts/menu-icon-render-suites.json',
               '.github/workflows/menu-icon-render.yml',
-              'app/src/main/java/io/legado/app/ui/book/import/BaseImportBookActivity.kt',
-              'app/src/main/java/io/legado/app/ui/book/import/local/ImportBookActivity.kt',
-              'app/src/main/java/io/legado/app/ui/book/import/remote/RemoteBookActivity.kt',
-              'app/src/main/java/io/legado/app/ui/widget/compose/LegadoMiuixComponents.kt',
+              'app/src/main/java/io/legado/app/ui/book/source/edit/BookSourceEditActivity.kt',
+              'app/src/main/java/io/legado/app/ui/rss/source/edit/RssSourceEditActivity.kt',
               'app/src/main/java/io/legado/app/ui/widget/compose/RouteHeader.kt',
               'app/src/main/java/io/legado/app/ui/widget/compose/RouteHeaderPlacement.kt',
-              'app/src/main/res/layout/activity_import_book.xml',
-              'app/src/test/java/io/legado/app/ui/book/read/NativeReaderFloatingChromeTest.kt',
-              'app/src/test/java/io/legado/app/ui/main/NativeMainChromeInteractionTest.kt',
-              'app/src/test/java/io/legado/app/ui/widget/MainTopBarGlyphNativeTest.kt',
+              'app/src/main/res/layout/activity_book_source_edit.xml',
+              'app/src/main/res/layout/activity_rss_source_edit.xml',
               'app/src/test/java/io/legado/app/ui/widget/compose/RouteHeaderPlacementTest.kt',
-              'app/src/test/java/io/legado/app/ui/widget/compose/menuicon/NativeMenuIconHostTest.kt',
               'app/src/test/java/io/legado/app/ui/widget/compose/menuicon/SecondaryMenuIconNativeTest.kt',
           }, actual
           PYFIX

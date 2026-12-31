@@ -3,12 +3,17 @@ package io.legado.app.ui.book.source.edit
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
 import android.widget.EditText
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.annotation.RequiresApi
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.tabs.TabLayout
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
@@ -37,6 +42,10 @@ import io.legado.app.ui.code.CodeEditActivity
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.login.SourceLoginActivity
 import io.legado.app.ui.qrcode.QrCodeResult
+import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.widget.compose.RouteHeader
+import io.legado.app.ui.widget.compose.RouteHeaderAction
+import io.legado.app.ui.widget.compose.RouteHeaderPlacement
 import io.legado.app.ui.widget.dialog.UrlOptionDialog
 import io.legado.app.ui.widget.dialog.VariableDialog
 import io.legado.app.ui.widget.keyboard.KeyboardToolPop
@@ -70,6 +79,11 @@ class BookSourceEditActivity :
     override val binding by viewBinding(ActivityBookSourceEditBinding::inflate)
     override val viewModel by viewModels<BookSourceEditViewModel>()
 
+    // Native editor entities remain authoritative. Snapshot only on the same
+    // actual overflow-open event as the old onMenuOpened callback.
+    private var menuLoginVisible by mutableStateOf(false)
+    private var menuAutoCompleteChecked by mutableStateOf(false)
+
     private val adapter by lazy { BookSourceEditAdapter() }
     private val sourceEntities: ArrayList<EditEntity> = ArrayList()
     private val searchEntities: ArrayList<EditEntity> = ArrayList()
@@ -102,6 +116,7 @@ class BookSourceEditActivity :
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         softKeyboardTool.attachToWindow(window)
         initView()
+        initComposeHeader()
         viewModel.initData(intent) {
             upSourceView(viewModel.bookSource)
         }
@@ -114,15 +129,121 @@ class BookSourceEditActivity :
         }
     }
 
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.source_edit, menu)
-        return super.onCompatCreateOptionsMenu(menu)
+    private fun refreshMenuSnapshot() {
+        // getSource() normalizes the draft; do not execute it in composition.
+        menuLoginVisible = !getSource().loginUrl.isNullOrBlank()
+        menuAutoCompleteChecked = viewModel.autoComplete
     }
 
-    override fun onMenuOpened(featureId: Int, menu: Menu): Boolean {
-        menu.findItem(R.id.menu_login)?.isVisible = !getSource().loginUrl.isNullOrBlank()
-        menu.findItem(R.id.menu_auto_complete)?.isChecked = viewModel.autoComplete
-        return super.onMenuOpened(featureId, menu)
+    private fun initComposeHeader() {
+        binding.composeHeader.apply {
+            consumeWindowInsets = false
+            // KeyboardToolPop and the native editor keep their original inset owners.
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                LegadoComposeTheme {
+                    RouteHeader(
+                        title = stringResource(R.string.edit_book_source),
+                        onBack = { supportFinishAfterTransition() },
+                        onOverflowOpening = { refreshMenuSnapshot() },
+                        actions = listOf(
+                            RouteHeaderAction(
+                                id = R.id.menu_fullscreen_edit,
+                                label = stringResource(R.string.edit_content),
+                                icon = painterResource(R.drawable.ic_code),
+                                onClick = { onHeaderAction(R.id.menu_fullscreen_edit) },
+                            ),
+                            RouteHeaderAction(
+                                id = R.id.menu_save,
+                                label = stringResource(R.string.action_save),
+                                icon = painterResource(R.drawable.ic_save),
+                                onClick = { onHeaderAction(R.id.menu_save) },
+                            ),
+                            RouteHeaderAction(
+                                id = R.id.menu_debug_source,
+                                label = stringResource(R.string.debug_source),
+                                icon = painterResource(R.drawable.ic_bug_report),
+                                onClick = { onHeaderAction(R.id.menu_debug_source) },
+                            ),
+                            RouteHeaderAction(
+                                id = R.id.menu_login,
+                                label = stringResource(R.string.login),
+                                placement = RouteHeaderPlacement.NEVER,
+                                visible = menuLoginVisible,
+                                onClick = { onHeaderAction(R.id.menu_login) },
+                            ),
+                            RouteHeaderAction(
+                                id = R.id.menu_search,
+                                label = stringResource(R.string.search),
+                                placement = RouteHeaderPlacement.NEVER,
+                                onClick = { onHeaderAction(R.id.menu_search) },
+                            ),
+                            RouteHeaderAction(
+                                id = R.id.menu_clear_cookie,
+                                label = stringResource(R.string.cookie),
+                                placement = RouteHeaderPlacement.NEVER,
+                                onClick = { onHeaderAction(R.id.menu_clear_cookie) },
+                            ),
+                            RouteHeaderAction(
+                                id = R.id.menu_auto_complete,
+                                label = stringResource(R.string.auto_complete),
+                                placement = RouteHeaderPlacement.NEVER,
+                                checked = menuAutoCompleteChecked,
+                                onClick = { onHeaderAction(R.id.menu_auto_complete) },
+                            ),
+                            RouteHeaderAction(
+                                id = R.id.menu_copy_source,
+                                label = stringResource(R.string.copy_source),
+                                placement = RouteHeaderPlacement.NEVER,
+                                onClick = { onHeaderAction(R.id.menu_copy_source) },
+                            ),
+                            RouteHeaderAction(
+                                id = R.id.menu_paste_source,
+                                label = stringResource(R.string.paste_source),
+                                placement = RouteHeaderPlacement.NEVER,
+                                onClick = { onHeaderAction(R.id.menu_paste_source) },
+                            ),
+                            RouteHeaderAction(
+                                id = R.id.menu_set_source_variable,
+                                label = stringResource(R.string.set_source_variable),
+                                placement = RouteHeaderPlacement.NEVER,
+                                onClick = { onHeaderAction(R.id.menu_set_source_variable) },
+                            ),
+                            RouteHeaderAction(
+                                id = R.id.menu_qr_code_camera,
+                                label = stringResource(R.string.import_by_qr_code),
+                                placement = RouteHeaderPlacement.NEVER,
+                                onClick = { onHeaderAction(R.id.menu_qr_code_camera) },
+                            ),
+                            RouteHeaderAction(
+                                id = R.id.menu_share_qr,
+                                label = stringResource(R.string.qr_share),
+                                placement = RouteHeaderPlacement.NEVER,
+                                onClick = { onHeaderAction(R.id.menu_share_qr) },
+                            ),
+                            RouteHeaderAction(
+                                id = R.id.menu_share_str,
+                                label = stringResource(R.string.str_share),
+                                placement = RouteHeaderPlacement.NEVER,
+                                onClick = { onHeaderAction(R.id.menu_share_str) },
+                            ),
+                            RouteHeaderAction(
+                                id = R.id.menu_log,
+                                label = stringResource(R.string.log),
+                                placement = RouteHeaderPlacement.NEVER,
+                                onClick = { onHeaderAction(R.id.menu_log) },
+                            ),
+                            RouteHeaderAction(
+                                id = R.id.menu_help,
+                                label = stringResource(R.string.help),
+                                placement = RouteHeaderPlacement.NEVER,
+                                onClick = { onHeaderAction(R.id.menu_help) },
+                            ),
+                        ),
+                    )
+                }
+            }
+        }
     }
 
     private val textEditLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -158,8 +279,8 @@ class BookSourceEditActivity :
         }
     }
 
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
+    private fun onHeaderAction(id: Int) {
+        when (id) {
             R.id.menu_fullscreen_edit -> onFullEditClicked()
 
             R.id.menu_save -> viewModel.save(getSource()) {
@@ -174,7 +295,10 @@ class BookSourceEditActivity :
             }
 
             R.id.menu_clear_cookie -> viewModel.clearCookie(getSource().bookSourceUrl)
-            R.id.menu_auto_complete -> viewModel.autoComplete = !viewModel.autoComplete
+            R.id.menu_auto_complete -> {
+                viewModel.autoComplete = !viewModel.autoComplete
+                menuAutoCompleteChecked = viewModel.autoComplete
+            }
             R.id.menu_copy_source -> sendToClip(GSON.toJson(getSource()))
             R.id.menu_paste_source -> viewModel.pasteSource { upSourceView(it) }
             R.id.menu_qr_code_camera -> qrCodeResult.launch()
@@ -200,7 +324,6 @@ class BookSourceEditActivity :
             }
 
         }
-        return super.onCompatOptionsItemSelected(item)
     }
 
     private fun initView() {

@@ -108,4 +108,36 @@ class RouteHeaderPlacementTest {
         routeHeaderKeys(listOf(3, 3))
     }
 
+    @Test fun overflowOpeningRequiresCurrentActiveOwnerAndActualOverflow() {
+        for (active in listOf(false, true)) {
+            for (hasOverflow in listOf(false, true)) {
+                for (popupOpen in listOf(false, true)) {
+                    for (current in listOf(false, true)) {
+                        assertEquals(active && hasOverflow && !popupOpen && current,
+                            routeHeaderCanFinishOverflowOpening(active, hasOverflow, popupOpen, current))
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun preparedLoginVisibilityRecomputesPlacementBeforeOverflowDispatch() {
+        val actions = listOf(
+            RouteHeaderMeasure(always, 48),
+            RouteHeaderMeasure(always, 48),
+            RouteHeaderMeasure(always, 48),
+            RouteHeaderMeasure(RouteHeaderPlacement.NEVER, 48, false),
+            RouteHeaderMeasure(RouteHeaderPlacement.NEVER, 48),
+        )
+        val closed = routeHeaderMeasuredLayout(actions, 144, 48)
+        val opened = routeHeaderMeasuredLayout(actions.mapIndexed { i, a ->
+            if (i == 3) a.copy(visible = true) else a
+        }, 144, 48)
+        assertEquals(listOf(4), closed.overflow)
+        assertEquals(listOf(3, 4), opened.overflow)
+        assertEquals(listOf(0, 1, 2), opened.inline)
+        assertFalse(routeHeaderCanFinishOverflowOpening(true, true, false, false))
+        assertTrue(routeHeaderCanFinishOverflowOpening(true, true, false, true))
+    }
+
 }

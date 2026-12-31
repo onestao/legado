@@ -89,3 +89,12 @@ internal fun routeHeaderCanDispatch(
     child: RouteHeaderKey? = null,
 ): Boolean =
     routeHeaderActionAt(ownerActive, rootKeys, actions, root, child)?.children?.isEmpty() == true
+
+/** Shared guard for a new or just-prepared overflow request. A displaced,
+ * inactive, or already-open owner must not create another popup. */
+internal fun routeHeaderCanFinishOverflowOpening(
+    ownerActive: Boolean,
+    hasOverflow: Boolean,
+    popupOpen: Boolean,
+    epochCurrent: Boolean,
+): Boolean = ownerActive && hasOverflow && !popupOpen && epochCurrent

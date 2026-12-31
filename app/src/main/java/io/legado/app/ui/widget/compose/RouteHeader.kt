@@ -26,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberUpdatedState
@@ -83,6 +84,7 @@ internal fun RouteHeader(
     onBack: () -> Unit,
     actions: List<RouteHeaderAction> = emptyList(),
     modifier: Modifier = Modifier,
+    onOverflowOpening: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val eInk = AppConfig.isEInkMode
@@ -144,9 +146,28 @@ internal fun RouteHeader(
                 ids.zip(childIds), actions.map { Triple(it.visible, it.enabled, it.children.map { child -> child.visible to child.enabled }) }) { Any() }
             val currentEpoch by rememberUpdatedState(menuEpoch)
             var popup by remember(menuEpoch) { mutableStateOf<RouteHeaderPopup?>(null) }
+            // Editor owners prepare their real menu state synchronously on the
+            // user event. Keep a request outside menuEpoch so changes caused by
+            // that preparation cannot erase the newly requested overflow.
+            var openingRequest by remember { mutableStateOf<Any?>(null) }
+            val requested = openingRequest
+            if (requested != null) {
+                SideEffect {
+                    if (openingRequest === requested) {
+                        openingRequest = null
+                        if (routeHeaderCanFinishOverflowOpening(
+                                ownerActive, currentOverflow.isNotEmpty(),
+                                popup != null, menuEpoch === currentEpoch,
+                            )
+                        ) {
+                            popup = RouteHeaderPopup(fromOverflow = true)
+                        }
+                    }
+                }
+            }
             fun rootKeys(fromOverflow: Boolean) = if (fromOverflow) currentOverflow else currentInline
             fun choose(id: RouteHeaderKey, fromOverflow: Boolean, expectedPopup: RouteHeaderPopup? = null) {
-                if (menuEpoch !== currentEpoch || popup !== expectedPopup) return
+                if (openingRequest != null || menuEpoch !== currentEpoch || popup !== expectedPopup) return
                 val state = routeHeaderActionAt(ownerActive, rootKeys(fromOverflow), currentStates, id) ?: return
                 if (state.children.isNotEmpty()) {
                     if (state.children.values.any { it.visible }) popup = RouteHeaderPopup(fromOverflow, id)
@@ -182,6 +203,10 @@ internal fun RouteHeader(
                     }
                 }
             }
+            val backAction: () -> Unit = {
+                openingRequest = null
+                onBack()
+            }
             val titleContent: @Composable () -> Unit = {
                 Text(
                     text = title,
@@ -215,8 +240,18 @@ internal fun RouteHeader(
                 if (layout.overflow.isNotEmpty()) {
                     Box {
                         RouteHeaderIcon(overflowLabel, painterResource(R.drawable.ic_more_vert), iconColors) {
-                            if (ownerActive && menuEpoch === currentEpoch && popup == null) {
-                                popup = RouteHeaderPopup(fromOverflow = true)
+                            if (routeHeaderCanFinishOverflowOpening(
+                                    ownerActive, currentOverflow.isNotEmpty(),
+                                    popup != null || openingRequest != null, menuEpoch === currentEpoch,
+                                )
+                            ) {
+                                if (onOverflowOpening == null) {
+                                    // Unchanged immediate path for existing route owners.
+                                    popup = RouteHeaderPopup(fromOverflow = true)
+                                } else {
+                                    onOverflowOpening()
+                                    openingRequest = Any()
+                                }
                             }
                         }
                         val opened = popup?.takeIf { it.fromOverflow }
@@ -249,7 +284,7 @@ internal fun RouteHeader(
                 // mandatory icon targets. Scroll only the action row if needed.
                 Column(Modifier.fillMaxWidth()) {
                     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
-                        RouteHeaderIcon(backLabel, painterResource(R.drawable.ic_arrow_back), iconColors, onClick = onBack)
+                        RouteHeaderIcon(backLabel, painterResource(R.drawable.ic_arrow_back), iconColors, onClick = backAction)
                         Box(Modifier.weight(1f)) { titleContent() }
                     }
                     Row(
@@ -259,7 +294,7 @@ internal fun RouteHeader(
                 }
             } else {
                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
-                    RouteHeaderIcon(backLabel, painterResource(R.drawable.ic_arrow_back), iconColors, onClick = onBack)
+                    RouteHeaderIcon(backLabel, painterResource(R.drawable.ic_arrow_back), iconColors, onClick = backAction)
                     Box(Modifier.weight(1f)) { titleContent() }
                     actionContent()
                 }
