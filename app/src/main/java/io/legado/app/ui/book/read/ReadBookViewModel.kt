@@ -30,6 +30,7 @@ import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.model.ImageProvider
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
+import io.legado.app.model.ReadBookOrdinaryLocalSession
 import io.legado.app.model.inheritNotShelfStateFrom
 import io.legado.app.model.resolveStoredBookshelfState
 import io.legado.app.model.SourceCallBack
@@ -88,6 +89,7 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
      * 初始化
      */
     fun initData(intent: Intent, success: (() -> Unit)? = null) {
+        val initialEpoch = java.util.concurrent.atomic.AtomicReference<ReadBookOrdinaryLocalSession.Epoch?>()
         execute {
             ReadBook.chapterChanged = intent.getBooleanExtra("chapterChanged", false)
             val bookUrl = intent.getStringExtra("bookUrl")
@@ -112,8 +114,7 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
             ReadBook.inBookshelf = storedSaysShelved && intentSaysShelved
             when {
                 book != null -> {
-                    ReadBook.markRecentRead(book)
-                    initBook(book)
+                    initBook(book) { initialEpoch.set(it) }
                 }
                 else -> {
                     ReadBook.upMsg(context.getString(R.string.no_book))
@@ -133,11 +134,12 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
             ReadBook.upMsg(msg)
             AppLog.put(msg, it)
         }.onFinally {
-            ReadBook.saveRead()
+            // Old asynchronous init must not sample the newer global reader.
+            initialEpoch.get()?.let { ReadBook.saveReadForEpoch(it) }
         }
     }
 
-    private suspend fun initBook(book: Book) {
+    private suspend fun initBook(book: Book, onOpened: (ReadBookOrdinaryLocalSession.Epoch?) -> Unit) {
         val isSameBook = ReadBook.book?.bookUrl == book.bookUrl
         val startup = ReadBookStartupPolicy.decide(
             isEpub = book.isEpub,
@@ -155,6 +157,8 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
         } else {
             ReadBook.resetData(book, notifyContent = startup.notifyContentDuringReset)
         }
+        onOpened(ReadBook.currentOrdinaryEpoch(book))
+        ReadBook.markRecentRead(book)
         AppLog.put(
             "read-init: after data, chapterSize=${ReadBook.chapterSize}, " +
                 "simulatedChapterSize=${ReadBook.simulatedChapterSize}, " +

@@ -9,6 +9,8 @@ import io.legado.app.constant.AppPattern
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.PageAnim.scrollPageAnim
 import io.legado.app.data.appDb
+import io.legado.app.data.dao.BookProgressLocalPosition
+import io.legado.app.data.dao.OrdinaryProgressIdentity
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.ReadRecentBook
@@ -73,9 +75,41 @@ import kotlin.math.min
 
 @Suppress("MemberVisibilityCanBePrivate")
 object ReadBook : CoroutineScope by MainScope() {
+    private val ordinaryProgress = ReadBookOrdinaryLocalSession()
+
+    private fun Book.ordinaryIdentity() = OrdinaryProgressIdentity(
+        bookUrl, origin, originName, tocUrl, name, author
+    )
+
+    // Until old DEFAULT upload/whole-row callers are replaced as a group,
+    // those active runtime paths remain explicit local-only compatibility.
+    // No new cloud publication can capture this private writer.
+    private fun openScopedOrdinaryProgress(book: Book) {
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper() ||
+            AppConfig.syncBookProgress || AppConfig.syncBookProgressPlus) return
+        val epoch = ordinaryProgress.epoch(book, book.ordinaryIdentity()) ?: return
+        val expected = try {
+            appDb.bookDao.getBookProgressSnapshot(book.bookUrl)
+        } catch (_: Exception) {
+            null
+        } ?: return
+        if (!epoch.identity.matches(expected) || expected.durChapterIndex != book.durChapterIndex ||
+            expected.durChapterPos != book.durChapterPos || expected.durChapterTitle != book.durChapterTitle ||
+            expected.durChapterTime != book.durChapterTime || expected.syncTime != book.syncTime
+        ) return
+        ordinaryProgress.attachDurable(epoch, expected)
+    }
+
+    internal fun currentOrdinaryEpoch(target: Book): ReadBookOrdinaryLocalSession.Epoch? =
+        if (book === target) ordinaryProgress.epoch(target, target.ordinaryIdentity()) else null
+
+    internal fun isOrdinaryEpochCurrent(epoch: ReadBookOrdinaryLocalSession.Epoch): Boolean =
+        ordinaryProgress.isCurrent(epoch)
+
     @Volatile
     var book: Book? = null
         set(value) {
+            ordinaryProgress.replace(value, value?.ordinaryIdentity())
             field = value
             if (ReadBookConfig.selectLayout(value?.usesDirectReader == true)) {
                 clearTextChapter()
@@ -212,19 +246,48 @@ object ReadBook : CoroutineScope by MainScope() {
     }
 
     fun markRecentRead(book: Book, readTime: Long = System.currentTimeMillis()) {
+        val epoch = ordinaryProgress.epoch(book, book.ordinaryIdentity()) ?: return
+        val pos = BookProgressLocalPosition(
+            book.durChapterTitle, book.durChapterIndex, book.durChapterPos, readTime
+        )
+        val intent = ordinaryProgress.capture(epoch, pos, book.lastCheckCount) ?: return
+        val snapshot = book.copy(durChapterTime = readTime, readConfig = book.readConfig?.copy())
+        if (!ordinaryProgress.isLatest(intent)) return
+        book.durChapterTime = readTime
         executor.execute {
             kotlin.runCatching {
-                book.durChapterTime = readTime
-                // Only the timestamp belongs here. A whole-row write would also carry this
-                // instance's `type`, which the init path is concurrently rewriting, and
-                // could drop the notShelf flag that marks a book as merely being sampled.
-                appDb.bookDao.updateReadTime(book.bookUrl, readTime)
-                appDb.readRecentBookDao.insert(ReadRecentBook(book.bookUrl, readTime))
-                ReadRecordWidgetStore.updateRecentSnapshot(book, readTime)
+                val reserved = ordinaryProgress.reserve(intent, pos.title) ?: return@execute
+                if (ordinaryProgress.commit(reserved, appDb.bookDao) {
+                        persistLegacyLocalPosition(reserved)
+                    }) {
+                    appDb.readRecentBookDao.insert(ReadRecentBook(snapshot.bookUrl, readTime))
+                    ReadRecordWidgetStore.updateRecentSnapshot(snapshot, readTime)
+                }
             }.onFailure {
                 AppLog.put("更新最近在读出错\n$it", it)
             }
         }
+    }
+
+    /** Old local-only compatibility path, no durable/cloud receipt. Exact
+     * runtime admitted before this short transaction; verify actual current
+     * identity, write only position fields and never insert/recreate a row.
+     * Without allocator proof this does not certify cross-process identical ABA. */
+    private fun persistLegacyLocalPosition(r: ReadBookOrdinaryLocalSession.Reservation): Boolean {
+        val epoch = r.intent.epoch
+        var written = false
+        appDb.runInTransaction {
+            if (!ordinaryProgress.isCurrent(epoch)) return@runInTransaction
+            val stored = appDb.bookDao.getBook(epoch.identity.bookUrl) ?: return@runInTransaction
+            if (stored.ordinaryIdentity() != epoch.identity || !ordinaryProgress.isCurrent(epoch)) return@runInTransaction
+            val p = r.resolved
+            appDb.bookDao.updateReadProgress(
+                epoch.identity.bookUrl, r.intent.lastCheckCount, p.title,
+                p.chapterIndex, p.chapterPos, p.chapterTime
+            )
+            written = true // same existing row under this transaction, NOT a cloud/durable receipt.
+        }
+        return written
     }
 
     fun resetData(book: Book, notifyContent: Boolean = true) {
@@ -245,6 +308,7 @@ object ReadBook : CoroutineScope by MainScope() {
         }
         durChapterIndex = book.durChapterIndex
         durChapterPos = book.durChapterPos
+        openScopedOrdinaryProgress(book)
         isLocalBook = book.isLocal
         clearTextChapter()
         if (notifyContent) {
@@ -282,6 +346,7 @@ object ReadBook : CoroutineScope by MainScope() {
             durChapterPos = book.durChapterPos
             clearTextChapter()
         }
+        openScopedOrdinaryProgress(book)
         if (curTextChapter?.isCompleted == false) {
             curTextChapter = null
         }
@@ -1968,21 +2033,80 @@ object ReadBook : CoroutineScope by MainScope() {
         return book?.getPageAnim() ?: ReadBookConfig.pageAnim
     }
 
-    fun setCharset(charset: String) {
-        book?.let {
-            it.charset = charset
-            callBack?.loadChapterList(it)
-        }
-        saveRead(fullUpdate = true)
+    /** Only explicitly changed reader setting; no retained whole config or Book. */
+    internal sealed interface ReaderSettingChange {
+        data class ReSegment(val value: Boolean) : ReaderSettingChange
+        data class DeleteTag(val tag: Long, val enabled: Boolean) : ReaderSettingChange
+        data class ReplaceRule(val value: Boolean) : ReaderSettingChange
+        data class ImageStyle(val style: String, val setCoverAnimation: Boolean) : ReaderSettingChange
     }
 
-    fun saveRead(pageChanged: Boolean = false, fullUpdate: Boolean = false, fromReadAloud: Boolean = false) {
+    internal fun saveReaderSetting(target: Book, change: ReaderSettingChange) {
+        if (book !== target) return
+        val epoch = ordinaryProgress.epoch(target, target.ordinaryIdentity()) ?: return
+        executor.execute {
+            kotlin.runCatching {
+                ReadBookSettingsPersistence.commitConfig(appDb, epoch.identity, change) {
+                    ordinaryProgress.isCurrent(epoch)
+                }
+            }.onFailure { AppLog.put("保存阅读设置出错\n$it", it) }
+        }
+        saveReadForEpoch(epoch)
+    }
+
+    fun setCharset(charset: String) {
+        val target = book ?: return
+        val epoch = ordinaryProgress.epoch(target, target.ordinaryIdentity()) ?: return
+        // Preserve the last genuine current cursor before changing edition
+        // decoding. The charset transaction itself never rewrites progress.
+        saveReadForEpoch(epoch)
+        target.charset = charset
+        executor.execute {
+            kotlin.runCatching {
+                val updated = ReadBookSettingsPersistence.commitCharset(appDb, epoch.identity, charset) {
+                    ordinaryProgress.isCurrent(epoch) && target.charset == charset
+                }
+                if (!updated) return@execute
+                val next = ordinaryProgress.renewAfterIntentionalChange(epoch) ?: return@execute
+                launch(Main) {
+                    if (ordinaryProgress.isCurrent(next) && book === target && target.charset == charset) {
+                        callBack?.loadChapterList(target)
+                    }
+                }
+            }.onFailure { AppLog.put("保存阅读编码出错\n$it", it) }
+        }
+    }
+
+    fun saveRead(pageChanged: Boolean = false, fromReadAloud: Boolean = false) =
+        saveReadOwned(pageChanged, fromReadAloud, expectedEpoch = null)
+
+    internal fun saveReadForEpoch(epoch: ReadBookOrdinaryLocalSession.Epoch, pageChanged: Boolean = false) =
+        saveReadOwned(pageChanged = pageChanged, fromReadAloud = false, expectedEpoch = epoch)
+
+    /** Local seek/save only. New cloud Apply must use an independently
+     * validated render-only adoption path, never this persistence method. */
+    private fun saveReadOwned(pageChanged: Boolean, fromReadAloud: Boolean,
+                              expectedEpoch: ReadBookOrdinaryLocalSession.Epoch?) {
         val allowSourceCallbackAtSave = readAloudAllowsNetwork(fromReadAloud)
         val targetBook = book ?: return
+        val epoch = ordinaryProgress.epoch(targetBook, targetBook.ordinaryIdentity()) ?: return
+        if (expectedEpoch != null && epoch !== expectedEpoch) return
         val targetChapterIndex = durChapterIndex
         val targetChapterPos = durChapterPos
+        val targetBookSource = bookSource
+        val durTime = System.currentTimeMillis()
+        val chapterChanged = targetBook.durChapterIndex != targetChapterIndex
+        val title = curTextChapter?.takeIf {
+            it.chapter.bookUrl == epoch.identity.bookUrl && it.chapter.index == targetChapterIndex
+        }?.title?.takeIf(String::isNotBlank) ?: targetBook.durChapterTitle
+        val intent = ordinaryProgress.capture(epoch, BookProgressLocalPosition(
+            title, targetChapterIndex, targetChapterPos, durTime
+        ), 0) ?: return
+        if (!ordinaryProgress.isLatest(intent)) return
         if (!targetBook.isEpub && !ReadBookConfig.usingEpubLayout) {
-            curTextChapter?.takeIf { it.chapter.index == targetChapterIndex }?.let { chapter ->
+            curTextChapter?.takeIf {
+                it.chapter.bookUrl == epoch.identity.bookUrl && it.chapter.index == targetChapterIndex
+            }?.let { chapter ->
                 if (!ReaderTextPositionStore.needsNativeRestore(targetBook.bookUrl, chapter.chapter.url, targetChapterPos)) {
                     chapter.getPageByReadPos(targetChapterPos)?.let { page ->
                         ReaderTextPositionStore.remember(targetBook.bookUrl, chapter.chapter.url, "native",
@@ -1991,28 +2115,23 @@ object ReadBook : CoroutineScope by MainScope() {
                 }
             }
         }
-        val targetBookSource = bookSource
-        val durTime = System.currentTimeMillis()
-        val chapterChanged = targetBook.durChapterIndex != targetChapterIndex
+        if (!ordinaryProgress.isLatest(intent)) return
         targetBook.lastCheckCount = 0
         targetBook.durChapterIndex = targetChapterIndex
         targetBook.durChapterPos = targetChapterPos
         targetBook.durChapterTime = durTime
-        curTextChapter
-            ?.takeIf {
-                it.chapter.bookUrl == targetBook.bookUrl &&
-                        it.chapter.index == targetChapterIndex
-            }
-            ?.title
-            ?.takeIf(String::isNotBlank)
-            ?.let { targetBook.durChapterTitle = it }
-        val bookSnapshot = targetBook.copy().also {
+        targetBook.durChapterTitle = title
+        val bookSnapshot = targetBook.copy(
+            lastCheckCount = 0, durChapterIndex = targetChapterIndex, durChapterPos = targetChapterPos,
+            durChapterTime = durTime, durChapterTitle = title, readConfig = targetBook.readConfig?.copy()
+        ).also {
             it.infoHtml = targetBook.infoHtml
             it.tocHtml = targetBook.tocHtml
             it.downloadUrls = targetBook.downloadUrls
         }
         executor.execute {
             kotlin.runCatching {
+                if (!ordinaryProgress.isLatest(intent)) return@execute
                 if (!pageChanged || chapterChanged) {
                     appDb.bookChapterDao.getChapter(
                         bookSnapshot.bookUrl,
@@ -2027,7 +2146,8 @@ object ReadBook : CoroutineScope by MainScope() {
                             bookSnapshot.getUseReplaceRule(),
                             replaceBook = bookSnapshot.toReplaceBook()
                         ) else bookSnapshot.durChapterTitle?.takeIf(String::isNotBlank) ?: it.title
-                        if (allowSourceCallbackAtSave && readAloudAllowsNetwork(fromReadAloud)) SourceCallBack.callBackBook(
+                        if (ordinaryProgress.isLatest(intent) && allowSourceCallbackAtSave &&
+                            readAloudAllowsNetwork(fromReadAloud)) SourceCallBack.callBackBook(
                             SourceCallBack.SAVE_READ,
                             targetBookSource,
                             bookSnapshot,
@@ -2036,20 +2156,13 @@ object ReadBook : CoroutineScope by MainScope() {
                         )
                     }
                 }
-                if (fullUpdate) {
-                    bookSnapshot.update()
-                } else {
-                    appDb.bookDao.updateReadProgress(
-                        bookUrl = bookSnapshot.bookUrl,
-                        lastCheckCount = bookSnapshot.lastCheckCount,
-                        durChapterTitle = bookSnapshot.durChapterTitle,
-                        durChapterIndex = bookSnapshot.durChapterIndex,
-                        durChapterPos = bookSnapshot.durChapterPos,
-                        durChapterTime = bookSnapshot.durChapterTime
-                    )
+                val reserved = ordinaryProgress.reserve(intent, bookSnapshot.durChapterTitle) ?: return@execute
+                if (ordinaryProgress.commit(reserved, appDb.bookDao) {
+                        persistLegacyLocalPosition(reserved)
+                    }) {
+                    appDb.readRecentBookDao.insert(ReadRecentBook(bookSnapshot.bookUrl, durTime))
+                    ReadRecordWidgetStore.updateRecentSnapshot(bookSnapshot, durTime)
                 }
-                appDb.readRecentBookDao.insert(ReadRecentBook(bookSnapshot.bookUrl, durTime))
-                ReadRecordWidgetStore.updateRecentSnapshot(bookSnapshot, durTime)
             }.onFailure {
                 AppLog.put("保存书籍阅读进度信息出错\n$it", it)
             }
@@ -2110,6 +2223,7 @@ object ReadBook : CoroutineScope by MainScope() {
             if (simulatedChapterSize > 0 && durChapterIndex > simulatedChapterSize - 1) {
                 durChapterIndex = simulatedChapterSize - 1
             }
+            openScopedOrdinaryProgress(newBook)
             callBack?.upMenuView()
             if (callBack == null) {
                 clearTextChapter()

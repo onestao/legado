@@ -1335,7 +1335,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         } else {
             ImageProvider.trimMemory()
         }
-        ReadBook.saveRead()
+        saveOwnedReaderPosition()
         ReadBook.cancelPreDownloadTask()
         unregisterReceiver(timeBatteryReceiver)
         upSystemUiVisibility()
@@ -1534,7 +1534,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             R.id.menu_re_segment -> ReadBook.book?.let {
                 it.setReSegment(!it.getReSegment())
                 item.isChecked = it.getReSegment()
-                ReadBook.saveRead(fullUpdate = true)
+                ReadBook.saveReaderSetting(it, ReadBook.ReaderSettingChange.ReSegment(it.getReSegment()))
                 ReadBook.reloadCurrentContent("re-segment")
             }
 
@@ -1551,7 +1551,7 @@ class ReadBookActivity : BaseReadBookActivity(),
                 } else {
                     it.removeDelTag(Book.rubyTag)
                 }
-                ReadBook.saveRead(fullUpdate = true)
+                ReadBook.saveReaderSetting(it, ReadBook.ReaderSettingChange.DeleteTag(Book.rubyTag, item.isChecked))
                 ReadBook.reloadCurrentContent("delete-ruby-tag")
             }
 
@@ -1562,7 +1562,7 @@ class ReadBookActivity : BaseReadBookActivity(),
                 } else {
                     it.removeDelTag(Book.hTag)
                 }
-                ReadBook.saveRead(fullUpdate = true)
+                ReadBook.saveReaderSetting(it, ReadBook.ReaderSettingChange.DeleteTag(Book.hTag, item.isChecked))
                 ReadBook.reloadCurrentContent("delete-h-tag")
             }
 
@@ -1582,6 +1582,8 @@ class ReadBookActivity : BaseReadBookActivity(),
 
             R.id.menu_set_charset -> showCharsetConfig()
             R.id.menu_image_style -> {
+                val target = ReadBook.book
+                val epoch = target?.let(ReadBook::currentOrdinaryEpoch)
                 val imgStyles =
                     arrayListOf(
                         Book.imgStyleDefault, Book.imgStyleFull, Book.imgStyleText,
@@ -1591,13 +1593,15 @@ class ReadBookActivity : BaseReadBookActivity(),
                     R.string.image_style,
                     imgStyles
                 ) { _, index ->
+                    if (target == null || epoch == null || !ReadBook.isOrdinaryEpochCurrent(epoch) ||
+                        ReadBook.book !== target) return@selector
                     val imageStyle = imgStyles[index]
-                    ReadBook.book?.setImageStyle(imageStyle)
+                    target.setImageStyle(imageStyle)
                     if (imageStyle == Book.imgStyleSingle) {
-                        ReadBook.book?.setPageAnim(0)  // 切换图片样式single后，自动切换为覆盖
+                        target.setPageAnim(0)  // 切换图片样式single后，自动切换为覆盖
                         binding.readView.upPageAnim()
                     }
-                    ReadBook.saveRead(fullUpdate = true)
+                    ReadBook.saveReaderSetting(target, ReadBook.ReaderSettingChange.ImageStyle(imageStyle, imageStyle == Book.imgStyleSingle))
                     ReadBook.reloadCurrentContent("image-style")
                 }
             }
@@ -3380,6 +3384,14 @@ class ReadBookActivity : BaseReadBookActivity(),
         binding.epubReadView.showLoading(getString(R.string.loading))
     }
 
+    /** A retiring Activity cannot save the next registered reader's cursor. */
+    private fun saveOwnedReaderPosition(pageChanged: Boolean = false) {
+        if (ReadBook.callBack !== this) return
+        val target = ReadBook.book ?: return
+        val epoch = ReadBook.currentOrdinaryEpoch(target) ?: return
+        if (ReadBook.callBack === this) ReadBook.saveReadForEpoch(epoch, pageChanged)
+    }
+
     private fun syncEpubCoreProgress(pageIndex: Int, pageCount: Int) {
         val page = binding.epubReadView.currentPage()
         val oldChapterIndex = ReadBook.durChapterIndex
@@ -3398,7 +3410,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             return
         }
         updateDirectStoredPosition(chapterIndex, chapterPageIndex)
-        ReadBook.saveRead(true)
+        saveOwnedReaderPosition(true)
         if (chapterIndex != oldChapterIndex) {
             upMenuView()
             scheduleDirectEpubPrefetch(chapterIndex, epubCoreRequestSeq)
@@ -3462,7 +3474,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             updateDirectStoredPosition(chapterIndex, chapterPageIndex)
         }
         epubCoreCommittedChapterIndex = chapterIndex
-        if (!preserveReadAloudPosition) ReadBook.saveRead(true)
+        if (!preserveReadAloudPosition) saveOwnedReaderPosition(true)
         binding.readMenu.upBookView()
         upSeekBarProgress()
         pageChanged()
@@ -3561,7 +3573,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         if (epubCoreActive) {
             binding.epubReadView.currentPage()?.let { updateDirectStoredPosition(it.chapterIndex, it.pageIndex) }
         }
-        ReadBook.saveRead()
+        saveOwnedReaderPosition()
         if (BaseReadAloudService.isRun) ReadAloud.stopForBookSwitch(this)
         deactivateEpubCore()
         if (book.isEpub) {
@@ -4172,7 +4184,7 @@ class ReadBookActivity : BaseReadBookActivity(),
             updateDirectStoredPosition(chapterIndex, binding.epubReadView.currentChapterPageIndex())
         }
         epubCoreCommittedChapterIndex = chapterIndex
-        if (!preserveReadAloudPosition) ReadBook.saveRead(true)
+        if (!preserveReadAloudPosition) saveOwnedReaderPosition(true)
         binding.readMenu.upBookView()
         upSeekBarProgress()
         consumePendingDirectReadAloudProgress(chapterIndex)
@@ -4340,7 +4352,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         updateDirectStoredPosition(position.chapterIndex, position.pageIndex)
         epubCoreCommittedChapterIndex = position.chapterIndex
         epubCorePageCount = position.totalPagesInChapter
-        ReadBook.saveRead(true)
+        saveOwnedReaderPosition(true)
         binding.readMenu.upBookView()
         upSeekBarProgress()
     }
@@ -6296,7 +6308,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         if (!changed) {
             if (!BaseReadAloudService.isRun) {
                 updateDirectStoredPosition(displayedChapterIndex, pageIndex)
-                ReadBook.saveRead(true)
+                saveOwnedReaderPosition(true)
             }
             upSeekBarProgress()
         }
@@ -6432,7 +6444,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         if (!supportsReplaceRules()) return
         ReadBook.book?.let {
             it.setUseReplaceRule(!it.getUseReplaceRule())
-            ReadBook.saveRead(fullUpdate = true)
+            ReadBook.saveReaderSetting(it, ReadBook.ReaderSettingChange.ReplaceRule(it.getUseReplaceRule()))
             menu?.findItem(R.id.menu_enable_replace)?.isChecked = it.getUseReplaceRule()
             viewModel.replaceRuleChanged()
         }
@@ -6551,7 +6563,7 @@ class ReadBookActivity : BaseReadBookActivity(),
         if (isEpubCoreMode()) return
         ReadBook.book?.let {
             it.setReSegment(!it.getReSegment())
-            ReadBook.saveRead(fullUpdate = true)
+            ReadBook.saveReaderSetting(it, ReadBook.ReaderSettingChange.ReSegment(it.getReSegment()))
             ReadBook.reloadCurrentContent("re-segment")
         }
     }
@@ -6572,6 +6584,8 @@ class ReadBookActivity : BaseReadBookActivity(),
     }
 
     override fun showImageStyle() {
+        val target = ReadBook.book ?: return
+        val epoch = ReadBook.currentOrdinaryEpoch(target) ?: return
         val imgStyles = arrayListOf(
             Book.imgStyleDefault,
             Book.imgStyleFull,
@@ -6579,13 +6593,14 @@ class ReadBookActivity : BaseReadBookActivity(),
             Book.imgStyleSingle
         )
         selector(R.string.image_style, imgStyles) { _, index ->
+            if (!ReadBook.isOrdinaryEpochCurrent(epoch) || ReadBook.book !== target) return@selector
             val imageStyle = imgStyles[index]
-            ReadBook.book?.setImageStyle(imageStyle)
+            target.setImageStyle(imageStyle)
             if (imageStyle == Book.imgStyleSingle) {
-                ReadBook.book?.setPageAnim(0)
+                target.setPageAnim(0)
                 binding.readView.upPageAnim()
             }
-            ReadBook.saveRead(fullUpdate = true)
+            ReadBook.saveReaderSetting(target, ReadBook.ReaderSettingChange.ImageStyle(imageStyle, imageStyle == Book.imgStyleSingle))
             ReadBook.reloadCurrentContent("image-style")
         }
     }
@@ -6841,7 +6856,7 @@ class ReadBookActivity : BaseReadBookActivity(),
                         directReadAloudTargetChapterIndex = null
                     } else {
                         // While paused, durChapterPos remains the speech character offset.
-                        ReadBook.saveRead(true)
+                        saveOwnedReaderPosition(true)
                     }
                     return@observeEvent
                 }

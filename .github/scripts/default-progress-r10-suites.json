@@ -13,5 +13,7 @@
   "io.legado.app.lib.cloud.S3DefaultProgressTransportTest": 7,
   "io.legado.app.lib.cloud.S3SignerStreamingTest": 3,
   "io.legado.app.lib.cloud.WebDavDefaultProgressTransportTest": 8,
-  "io.legado.app.lib.cloud.WebDavDefaultProgressWireTest": 7
+  "io.legado.app.lib.cloud.WebDavDefaultProgressWireTest": 7,
+  "io.legado.app.model.ReadBookOrdinaryLocalSessionTest": 6,
+  "io.legado.app.model.ReadBookSettingsPersistenceRoomTest": 3
 }
