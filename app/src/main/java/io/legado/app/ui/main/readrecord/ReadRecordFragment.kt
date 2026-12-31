@@ -59,6 +59,9 @@ import io.legado.app.ui.about.showReadRecordGoalDialog
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.image.ImageCropContract
 import io.legado.app.ui.main.MainFragmentInterface
+import io.legado.app.ui.main.MainActivity
+import io.legado.app.ui.main.MainPageForegroundSlot
+import io.legado.app.ui.main.foreground.setPageForegroundVisible
 import io.legado.app.ui.main.MainPageHeaderLease
 import io.legado.app.ui.widget.MainTopBarView
 import io.legado.app.ui.widget.RoundedTagBarView
@@ -125,6 +128,7 @@ class ReadRecordFragment() : BaseFragment(R.layout.activity_read_record), MainFr
     private var currentTotalTime: Long = 0L
     private var currentReadBookCount: Int = 0
     private var currentDashboard: ReadRecordDashboard? = null
+    private var foregroundRegistration: AutoCloseable? = null
     private var headerLease: MainPageHeaderLease? = null
     private fun headerCanRender() = headerLease?.canRender() == true
     private fun headerCanInteract() = headerLease?.canInteract() == true
@@ -316,10 +320,21 @@ class ReadRecordFragment() : BaseFragment(R.layout.activity_read_record), MainFr
         }
         applyComponentLayout()
         preloadData()
+        foregroundRegistration = (activity as? MainActivity)?.registerMainPageForegroundSlots(
+            view, viewLifecycleOwner, listOf(
+                MainPageForegroundSlot(binding.recordTopAnchor, binding.topBar,
+                    binding.topBar::setRouteMaterialOwned),
+                // The actual compact date/menu row scrolls with content and has
+                // no incumbent backdrop. Its measured anchor retains that geometry.
+                MainPageForegroundSlot(binding.recordCompactAnchor, binding.llRecordHeader, {}),
+            )
+        )
         headerLease?.connect()
     }
 
     override fun onDestroyView() {
+        foregroundRegistration?.close()
+        foregroundRegistration = null
         headerLease?.close()
         headerLease = null
         super.onDestroyView()
@@ -515,8 +530,8 @@ class ReadRecordFragment() : BaseFragment(R.layout.activity_read_record), MainFr
     private fun renderDateTopBar(dashboard: ReadRecordDashboard) {
         if (!headerCanRender()) return
         val regular = isRegularReadRecordTopBar()
-        binding.topBar.isVisible = regular
-        binding.llRecordHeader.isVisible = !regular
+        setPageForegroundVisible(binding.recordTopAnchor, binding.topBar, regular)
+        setPageForegroundVisible(binding.recordCompactAnchor, binding.llRecordHeader, !regular)
         if (!regular) {
             binding.llRecordHeader.background = null
             binding.tvRecordDate.textSize = 28f

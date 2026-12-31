@@ -49,6 +49,7 @@ import io.legado.app.ui.book.info.BookInfoNavigator
 import io.legado.app.ui.book.search.SearchActivity
 import io.legado.app.ui.main.MainActivity
 import io.legado.app.ui.main.MainPageRenderLease
+import io.legado.app.ui.main.MainPageForegroundSlot
 import io.legado.app.ui.main.bookshelf.BaseBookshelfFragment
 import io.legado.app.ui.main.bookshelf.compose.BookshelfBookItemUi
 import io.legado.app.ui.main.bookshelf.compose.BookshelfFolderItemUi
@@ -129,6 +130,7 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
     private var pageViewGeneration = 0L
     private var pageReceipt: MainPageRenderLease? = null
     private var pageSubscription: AutoCloseable? = null
+    private var foregroundRegistration: AutoCloseable? = null
     private var bodyMount: ShelfBodyMount? = null
     private val bodyMounted get() = bodyMount?.mounted == true
     private var bodyPresentationGeneration = 0L
@@ -196,6 +198,10 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
         // Keep the exact XML body and layout params; never allocate a hidden
         // composition merely because ViewPager retains the root.
         bodyMount = ShelfBodyMount(binding.composeBookshelf)
+        // The original TitleBar is elevated above its native body. Anchor
+        // preserves that sibling drawing order, but adds no second shadow.
+        binding.bookshelfHeaderAnchor.outlineProvider = null
+        binding.bookshelfHeaderAnchor.translationZ = binding.titleBar.z
         setSupportToolbar(binding.titleBar.toolbar)
         initRecyclerView()
         initBookGroupData()
@@ -231,7 +237,20 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
                 }
             }
             if (pageRoot !== view || pageViewGeneration != generation) handle.close()
-            else pageSubscription = handle
+            else {
+                pageSubscription = handle
+                val titleBar = binding.titleBar
+                val incumbent = ShelfTitleMaterialOwnership(titleBar)
+                foregroundRegistration = host.registerMainPageForegroundSlots(
+                    view, viewLifecycleOwner, listOf(
+                        MainPageForegroundSlot(
+                            anchor = binding.bookshelfHeaderAnchor,
+                            foreground = titleBar,
+                            setMaterialOwned = incumbent::setMaterialOwned
+                        )
+                    )
+                )
+            }
         }
     }
 
@@ -249,6 +268,8 @@ class BookshelfFragment2() : BaseBookshelfFragment(R.layout.fragment_bookshelf2)
     }
 
     override fun onDestroyView() {
+        foregroundRegistration?.close()
+        foregroundRegistration = null
         rootBackViewReady = false
         queryOwner.invalidate()
         booksFlowJob?.cancel()

@@ -97,17 +97,13 @@ private val DiscoverySuiteEmphasizedEasing = CubicBezierEasing(0.20f, 0.00f, 0.0
 @Composable
 internal fun DiscoverySuiteHomeScreen(
     selectedSuite: DiscoverySuite?,
-    suites: List<DiscoverySuite>,
-    selectedSuiteId: String,
     widgetBooks: Map<String, List<SearchBook>>,
     rankedWidgetBooks: Map<String, Map<String, List<SearchBook>>>,
     loadingWidgetIds: Set<String>,
     scrollToTopSignal: Int,
-    onSearchClick: () -> Unit,
     onSuiteClick: () -> Unit,
-    onSuiteSelect: (DiscoverySuite) -> Unit,
     onBookClick: (SearchBook) -> Unit,
-    onBookPreviewOpen: (SearchBook) -> Unit,
+    onBookPreview: (SearchBook, Rect?) -> Unit,
     onTagClick: (DiscoverySuiteWidgetTarget) -> Unit,
     onRefreshWidget: (DiscoverySuiteWidget) -> Unit,
     onHorizontalLoadMore: (DiscoverySuiteWidget) -> Unit,
@@ -133,9 +129,7 @@ internal fun DiscoverySuiteHomeScreen(
         remember(selectedSuite) { selectedSuite?.widgets.orEmpty().map { it.id } })
     val listState = positions.state
     fun allowed() = interactive && canInteract()
-    val guardedSearch: () -> Unit = { if (allowed()) onSearchClick() }
     val guardedManage: () -> Unit = { if (allowed()) onSuiteClick() }
-    val guardedSuite: (DiscoverySuite) -> Unit = { if (allowed()) onSuiteSelect(it) }
     val guardedBook: (SearchBook) -> Unit = { if (allowed()) onBookClick(it) }
     val guardedTag: (DiscoverySuiteWidgetTarget) -> Unit = { if (allowed()) onTagClick(it) }
     val guardedRefresh: (DiscoverySuiteWidget) -> Unit = { if (allowed()) onRefreshWidget(it) }
@@ -151,7 +145,6 @@ internal fun DiscoverySuiteHomeScreen(
     val bottomBarPadding = with(LocalDensity.current) {
         context.resources.getDimensionPixelSize(R.dimen.main_content_bottom_bar_padding).toDp()
     }
-    val palette = renderConfig.palette
     val canScrollBackward by remember(listState) {
         derivedStateOf {
             listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
@@ -170,10 +163,8 @@ internal fun DiscoverySuiteHomeScreen(
             if (allowed()) presentation.didScrollToTop("suite", scrollToTopSignal)
         }
     }
-    var previewState by remember(outerScope, interactionGeneration) { mutableStateOf<SearchBookPreviewState?>(null) }
-    LaunchedEffect(interactive, interactionGeneration, outerScope) { if (!interactive) previewState = null }
-    val onBookPreview: (SearchBook, Rect?) -> Unit = { book, bounds ->
-        if (allowed()) previewState = SearchBookPreviewState(book, bounds)
+    val guardedPreview: (SearchBook, Rect?) -> Unit = { book, bounds ->
+        if (allowed()) onBookPreview(book, bounds)
     }
 
     BoxWithConstraints(
@@ -183,20 +174,8 @@ internal fun DiscoverySuiteHomeScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            DiscoverySuiteSearchBar(
-                selectedSuiteId = selectedSuiteId,
-                suites = suites,
-                renderConfig = renderConfig,
-                onSearchClick = guardedSearch,
-                onSuiteClick = guardedManage,
-                onSuiteSelect = guardedSuite,
-                interactive = interactive,
-                interactionGeneration = interactionGeneration,
-                canInteract = canInteract
-            )
             LazyColumn(
                 state = listState,
                 userScrollEnabled = interactive,
@@ -234,7 +213,7 @@ internal fun DiscoverySuiteHomeScreen(
                                         isLoading = widget.id in loadingWidgetIds,
                                         renderConfig = renderConfig,
                                         onBookClick = guardedBook,
-                                        onBookPreview = onBookPreview,
+                                        onBookPreview = guardedPreview,
                                         onTagClick = guardedTag,
                                         onRefreshWidget = guardedRefresh,
                                         onHorizontalLoadMore = guardedHorizontal,
@@ -254,20 +233,62 @@ internal fun DiscoverySuiteHomeScreen(
                 }
             )
         }
-        SearchBookPreviewOverlay(
-            state = previewState.takeIf { interactive },
-            renderConfig = baseRenderConfig,
-            fragment = fragment,
-            lifecycle = lifecycle,
-            onDismissed = { if (allowed()) previewState = null },
-            onOpen = { book ->
-                if (allowed()) {
-                    previewState = null
-                    onBookPreviewOpen(book)
-                }
-            }
+
+    }
+}
+
+/** The existing suite header, once, at its authored measured foreground anchor. */
+@Composable
+internal fun DiscoverySuiteHeader(
+    selectedSuite: DiscoverySuite?,
+    suites: List<DiscoverySuite>,
+    selectedSuiteId: String,
+    onSearchClick: () -> Unit,
+    onSuiteClick: () -> Unit,
+    onSuiteSelect: (DiscoverySuite) -> Unit,
+    interactive: Boolean,
+    interactionGeneration: Long,
+    canInteract: () -> Boolean,
+) {
+    val context = LocalContext.current
+    val baseRenderConfig = rememberBookshelfListRenderConfig()
+    val opacityMultiplier = selectedSuite?.opacityMultiplier ?: 1f
+    val renderConfig = remember(context, baseRenderConfig, opacityMultiplier) {
+        baseRenderConfig.withSuiteOpacityMultiplier(context, opacityMultiplier)
+    }
+    Box(Modifier.fillMaxWidth().statusBarsPadding()) {
+        DiscoverySuiteSearchBar(
+            selectedSuiteId = selectedSuiteId,
+            suites = suites,
+            renderConfig = renderConfig,
+            onSearchClick = { if (interactive && canInteract()) onSearchClick() },
+            onSuiteClick = { if (interactive && canInteract()) onSuiteClick() },
+            onSuiteSelect = { if (interactive && canInteract()) onSuiteSelect(it) },
+            interactive = interactive,
+            interactionGeneration = interactionGeneration,
+            canInteract = canInteract,
         )
     }
+}
+
+/** A single actual full-page preview, preserving the original modal animation,
+ * Back handler, dimensions and content; no second body/cover is rendered. */
+@Composable
+internal fun DiscoverySuitePreview(
+    state: SearchBookPreviewState,
+    fragment: Fragment,
+    lifecycle: Lifecycle,
+    onDismissed: () -> Unit,
+    onOpen: (SearchBook) -> Unit,
+) {
+    SearchBookPreviewOverlay(
+        state = state,
+        renderConfig = rememberBookshelfListRenderConfig(),
+        fragment = fragment,
+        lifecycle = lifecycle,
+        onDismissed = onDismissed,
+        onOpen = onOpen,
+    )
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)

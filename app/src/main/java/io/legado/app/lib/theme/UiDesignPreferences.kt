@@ -3,6 +3,9 @@ package io.legado.app.lib.theme
 import android.app.ActivityManager
 import android.os.Build
 import android.content.Context
+import android.content.res.Configuration
+import io.legado.app.constant.PreferKey
+import io.legado.app.lib.theme.adapter.LegacyThemeAdapter
 import android.content.SharedPreferences
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -33,9 +36,17 @@ enum class UiGlassBlurStrength(val blurDp: Float, val lensDp: Float,
     }
 }
 
-enum class UiGlassSurface { READER_TOP, READER_BOTTOM, PLAYER_DOCK, PLAYER_SHEET, MAIN_NAV }
+enum class UiGlassSurface { READER_TOP, READER_BOTTOM, PLAYER_DOCK, PLAYER_SHEET, MAIN_NAV, MAIN_TOP }
 
 data class UiGlassSurfaceSettings(val strength: UiGlassBlurStrength, val opacityPercent: Int)
+
+/** Compatibility controls only the new top material. Legacy package image/color
+ * tokens are not settings of that material and must remain unchanged. */
+data class MainTopGlassProfile(
+    val settings: UiGlassSurfaceSettings,
+    val explicit: Boolean,
+    val legacyPackageCompatibility: Boolean
+)
 
 data class UiDesignSettings(
     val engine: UiDesignEngine = UiDesignEngine.MIUIX,
@@ -113,8 +124,35 @@ object UiDesignPreferences {
         )
     }
 
+    /** This owner-aware entry is used by the actual home route and package preview.
+     * No legacy global strength, reader link or navigation opacity feeds MAIN_TOP. */
+    fun readMainTopGlassProfile(context: Context, customPackageSelected: Boolean): MainTopGlassProfile {
+        val prefs = context.defaultSharedPreferences
+        val rawBlur = runCatching { prefs.getString(surfaceStrengthKey(UiGlassSurface.MAIN_TOP), null) }.getOrNull()
+        val rawOpacity = runCatching { prefs.getInt(surfaceOpacityKey(UiGlassSurface.MAIN_TOP), -1) }.getOrNull()
+        val resolved = LegacyThemeAdapter.resolveMainTop(customPackageSelected, rawBlur, rawOpacity)
+        return MainTopGlassProfile(UiGlassSurfaceSettings(
+            UiGlassBlurStrength.valueOf(resolved.setting.strength.name), resolved.setting.opacityPercent
+        ), resolved.explicit, resolved.legacyPackageCompatibility)
+    }
+
+    private fun contextualTopPackageSelected(context: Context): Boolean {
+        val prefs = context.defaultSharedPreferences
+        val isNight = when (runCatching { prefs.getString(PreferKey.themeMode, null) }.getOrNull()) {
+            "1", "3" -> false
+            "2" -> true
+            else -> (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+        }
+        val selection = runCatching { prefs.getString(
+            if (isNight) PreferKey.topBarPackageNight else PreferKey.topBarPackageDay, null
+        ) }.getOrNull()
+        return LegacyThemeAdapter.customTopPackageSelected(selection)
+    }
+
     fun readGlassSurface(context: Context, surface: UiGlassSurface): UiGlassSurfaceSettings =
-        readUnlinkedGlass(context, if (surface in readerSurfaces && isReaderGlassLinked(context))
+        if (surface == UiGlassSurface.MAIN_TOP) readMainTopGlassProfile(context, contextualTopPackageSelected(context)).settings
+        else readUnlinkedGlass(context, if (surface in readerSurfaces && isReaderGlassLinked(context))
             UiGlassSurface.READER_TOP else surface)
 
     private fun SharedPreferences.Editor.putSurface(surface: UiGlassSurface, value: UiGlassSurfaceSettings) {
@@ -259,7 +297,10 @@ fun rememberUiGlassSurface(surface: UiGlassSurface): UiGlassSurfaceSettings {
         val prefs = context.defaultSharedPreferences
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == null || key in UiDesignPreferences.glassSurfaceKeys ||
-                key == UiDesignPreferences.GLASS_BLUR || key == UiDesignPreferences.READER_GLASS_OPACITY)
+                key == UiDesignPreferences.GLASS_BLUR || key == UiDesignPreferences.READER_GLASS_OPACITY ||
+                (surface == UiGlassSurface.MAIN_TOP && key in setOf(
+                    PreferKey.topBarPackageDay, PreferKey.topBarPackageNight, PreferKey.themeMode
+                )))
                 settings = UiDesignPreferences.readGlassSurface(context, surface)
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)

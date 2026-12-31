@@ -5,15 +5,21 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent">
 
-    <io.legado.app.ui.widget.TitleBar
-        android:id="@+id/title_bar"
-        android:visibility="gone"
+    <FrameLayout
+        android:id="@+id/title_bar_anchor"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        app:attachToActivity="false"
-        app:contentLayout="@layout/view_search"
-        app:layout_constraintTop_toTopOf="parent"
-        app:title="@string/discovery" />
+        android:visibility="gone"
+        app:layout_constraintTop_toTopOf="parent">
+        <io.legado.app.ui.widget.TitleBar
+            android:id="@+id/title_bar"
+            android:visibility="gone"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            app:attachToActivity="false"
+            app:contentLayout="@layout/view_search"
+            app:title="@string/discovery" />
+    </FrameLayout>
 
     <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
         android:id="@+id/swipe_refresh_layout"
@@ -22,7 +28,7 @@
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/title_bar">
+        app:layout_constraintTop_toBottomOf="@id/title_bar_anchor">
 
         <FrameLayout
             android:layout_width="match_parent"
@@ -79,10 +85,15 @@
 
                 </FrameLayout>
 
-                <io.legado.app.ui.widget.MainTopBarView
-                    android:id="@+id/top_bar"
+                <FrameLayout
+                    android:id="@+id/modern_top_anchor"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content" />
+                    android:layout_height="wrap_content">
+                    <io.legado.app.ui.widget.MainTopBarView
+                        android:id="@+id/top_bar"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content" />
+                </FrameLayout>
 
             </FrameLayout>
 
@@ -93,11 +104,50 @@
                 android:layout_height="match_parent"
                 tools:listitem="@layout/item_find_book" />
 
-            <androidx.compose.ui.platform.ComposeView
-                android:id="@+id/compose_discovery_suite"
+            <FrameLayout
+                android:id="@+id/suite_presentation_root"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:visibility="gone" />
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:orientation="vertical">
+
+                    <FrameLayout
+                        android:id="@+id/suite_header_anchor"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content">
+                        <androidx.compose.ui.platform.ComposeView
+                            android:id="@+id/suite_header"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content" />
+                    </FrameLayout>
+
+                    <androidx.compose.ui.platform.ComposeView
+                        android:id="@+id/compose_discovery_suite"
+                        android:layout_width="match_parent"
+                        android:layout_height="0dp"
+                        android:layout_weight="1" />
+
+                </LinearLayout>
+
+                <!-- One actual full-page preview, above the actual header and body.
+                     Invisible keeps its measured origin without any active Composition. -->
+                <FrameLayout
+                    android:id="@+id/suite_preview_anchor"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:clickable="true"
+                    android:visibility="invisible">
+                    <androidx.compose.ui.platform.ComposeView
+                        android:id="@+id/suite_preview"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:visibility="gone" />
+                </FrameLayout>
+            </FrameLayout>
 
             <TextView
                 android:id="@+id/tv_empty_msg"

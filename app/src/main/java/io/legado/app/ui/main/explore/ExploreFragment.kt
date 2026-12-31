@@ -25,6 +25,8 @@ import android.widget.AutoCompleteTextView
 import android.view.SubMenu
 import android.view.View
 import android.view.ViewGroup
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.neverEqualPolicy
 import io.legado.app.ui.main.MainActivity
@@ -97,12 +99,17 @@ import io.legado.app.ui.book.source.edit.BookSourceEditActivity
 import io.legado.app.ui.login.SourceLoginActivity
 import io.legado.app.ui.login.SourceLoginJsExtensions
 import io.legado.app.ui.main.MainFragmentInterface
+import io.legado.app.ui.main.MainPageForegroundRole
+import io.legado.app.ui.main.MainPageForegroundSlot
+import io.legado.app.ui.main.foreground.setPageForegroundVisible
+import io.legado.app.ui.main.foreground.nativeTitleBarMaterial
 import io.legado.app.ui.video.VideoBookPreloader
 import io.legado.app.ui.widget.ModernActionPopup
 import io.legado.app.ui.widget.RoundedTagBarView
 import io.legado.app.ui.widget.SourceSelectDialog
 import io.legado.app.ui.widget.compose.ComposeChoiceListDialog
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.widget.compose.SearchBookPreviewState
 import io.legado.app.ui.widget.compose.showComposeActionListDialog
 import io.legado.app.ui.widget.compose.showComposeChoiceListDialog
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
@@ -262,6 +269,7 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
     private var modernTopOverlayCanBlur: Boolean? = null
     private var discoverDefaultFiltersAppliedKey: String? = null
 
+    private var foregroundRegistration: AutoCloseable? = null
     private var renderRoot: View? = null
     private var renderObserver: AutoCloseable? = null
     private var renderLease: MainPageRenderLease? = null
@@ -286,6 +294,14 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
     private var discoverActionLoading = false
     private var suiteRestoreJob: Job? = null
     private var suiteEpoch = 0L
+    private data class SuitePreviewOwner(
+        val lease: MainPageRenderLease,
+        val epoch: Long,
+        val state: SearchBookPreviewState,
+        val headerAccessibility: Int,
+        val bodyAccessibility: Int,
+    )
+    private var suitePreviewOwner: SuitePreviewOwner? = null
     private var suiteIdentity: Pair<String, String>? = null
     private var suiteRestorePending = false
     private var suiteModelRevision = 0L
@@ -311,6 +327,7 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
         val suiteScrollSignal: Int,
         val suiteConfig: DiscoverySuiteConfig,
         val suiteId: String,
+        val suiteEpoch: Long,
         val suiteBooks: Map<String, List<SearchBook>>,
         val suiteRanks: Map<String, Map<String, List<SearchBook>>>,
         val suiteLoading: Set<String>,
@@ -356,7 +373,7 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
             bookshelf = discoverBookshelf.toSet(), topPadding = composeDiscoverTopPadding,
             layoutMode = composeDiscoverLayoutMode, listStyle = composeDiscoverListStyle,
             modernScrollSignal = composeDiscoverScrollToTopSignal, suiteScrollSignal = composeSuiteScrollToTopSignal,
-            suiteConfig = composeSuiteConfig, suiteId = composeSelectedSuiteId,
+            suiteConfig = composeSuiteConfig, suiteId = composeSelectedSuiteId, suiteEpoch = suiteEpoch,
             suiteBooks = composeSuiteWidgetBooks.mapValues { it.value.toList() },
             suiteRanks = composeSuiteRankedWidgetBooks.mapValues { (_, ranks) -> ranks.mapValues { it.value.toList() } },
             suiteLoading = composeSuiteLoadingWidgets.filterValues { it }.keys.toSet(),
@@ -380,6 +397,17 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
         modernTopOverlaySpace = -1
         modernTopOverlayCanBlur = null
         binding.topBar.setMainPageRenderLease(null)
+        foregroundRegistration = (activity as? MainActivity)?.registerMainPageForegroundSlots(
+            view, viewLifecycleOwner, listOf(
+                MainPageForegroundSlot(binding.titleBarAnchor, binding.titleBar,
+                    nativeTitleBarMaterial(binding.titleBar)),
+                MainPageForegroundSlot(binding.modernTopAnchor, binding.topBar,
+                    binding.topBar::setRouteMaterialOwned),
+                MainPageForegroundSlot(binding.suiteHeaderAnchor, binding.suiteHeader, {}),
+                MainPageForegroundSlot(binding.suitePreviewAnchor, binding.suitePreview, {},
+                    role = MainPageForegroundRole.MODAL),
+            )
+        )
         presentationMemory = ExplorePresentationMemory()
         discoveryPageMode = AppConfig.discoveryPageMode
         usingModernDiscovery = discoveryPageMode == AppConfig.DISCOVERY_PAGE_MODE_MODERN
@@ -405,6 +433,7 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
         if (previous?.interactive == true && previous.interactionGeneration != next.interactionGeneration) {
             sourceMenuPopup?.dismiss(); sourceMenuPopup = null
             tagFilterPopup?.dismiss(); tagFilterPopup = null
+            closeSuitePreview()
             sourceChooserOwner.revoke()
             selectChooserOwner.revoke()
             kindsDialog?.dismiss(); kindsDialog = null
@@ -448,6 +477,13 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
         binding.rvDiscoverBooks.applyMainBottomBarPadding(withInitialPadding = true)
         binding.composeDiscoverBooks.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
         binding.composeDiscoverySuite.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.suiteHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.suitePreview.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        // Native siblings all receive the original window inset dispatch.
+        // The header consumes status padding in its layout, the body navigation padding.
+        binding.suiteHeader.consumeWindowInsets = false
+        binding.composeDiscoverySuite.consumeWindowInsets = false
+        binding.suitePreview.consumeWindowInsets = false
     }
 
     private fun mountModePresentation() {
@@ -484,21 +520,34 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
                 )
             }
         }
-        if (target == AppConfig.DISCOVERY_PAGE_MODE_SUITE) binding.composeDiscoverySuite.setContent {
+        if (target == AppConfig.DISCOVERY_PAGE_MODE_SUITE) binding.suiteHeader.setContent {
             LegadoComposeTheme {
                 val frame = presentation.value ?: return@LegadoComposeTheme
-                val permit = { isRenderLeaseCurrent(frame.lease, true) }
-                DiscoverySuiteHomeScreen(
+                val permit = { isRenderLeaseCurrent(frame.lease, true) && frame.suiteEpoch == suiteEpoch && suitePreviewOwner == null }
+                DiscoverySuiteHeader(
                     selectedSuite = frame.suiteConfig.suites.firstOrNull { it.id == frame.suiteId }
                         ?: frame.suiteConfig.suites.firstOrNull(),
                     suites = frame.suiteConfig.suites, selectedSuiteId = frame.suiteId,
-                    widgetBooks = frame.suiteBooks, rankedWidgetBooks = frame.suiteRanks,
-                    loadingWidgetIds = frame.suiteLoading, scrollToTopSignal = frame.suiteScrollSignal,
                     onSearchClick = { if (permit()) SearchActivity.start(requireContext(), key = null) },
                     onSuiteClick = { if (permit()) openSuiteManagePage() },
                     onSuiteSelect = { if (permit()) selectDiscoverySuite(it) },
+                    interactive = frame.lease.interactive, interactionGeneration = frame.lease.interactionGeneration,
+                    canInteract = permit,
+                )
+            }
+        }
+        if (target == AppConfig.DISCOVERY_PAGE_MODE_SUITE) binding.composeDiscoverySuite.setContent {
+            LegadoComposeTheme {
+                val frame = presentation.value ?: return@LegadoComposeTheme
+                val permit = { isRenderLeaseCurrent(frame.lease, true) && frame.suiteEpoch == suiteEpoch && suitePreviewOwner == null }
+                DiscoverySuiteHomeScreen(
+                    selectedSuite = frame.suiteConfig.suites.firstOrNull { it.id == frame.suiteId }
+                        ?: frame.suiteConfig.suites.firstOrNull(),
+                    widgetBooks = frame.suiteBooks, rankedWidgetBooks = frame.suiteRanks,
+                    loadingWidgetIds = frame.suiteLoading, scrollToTopSignal = frame.suiteScrollSignal,
+                    onSuiteClick = { if (permit()) openSuiteManagePage() },
                     onBookClick = { if (permit()) showBookInfo(it) },
-                    onBookPreviewOpen = { if (permit()) showBookInfo(it) },
+                    onBookPreview = { book, bounds -> if (permit()) showSuitePreview(frame.lease, frame.suiteEpoch, book, bounds) },
                     onTagClick = { if (permit()) openSuiteTarget(it) },
                     onRefreshWidget = { if (permit()) refreshSuiteWidget(it) },
                     onHorizontalLoadMore = { if (permit()) loadMoreSuiteHorizontalWidget(it) },
@@ -511,6 +560,59 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
         }
     }
 
+    private fun showSuitePreview(lease: MainPageRenderLease, expectedEpoch: Long, book: SearchBook, bodyBounds: Rect?) {
+        if (!usingSuiteDiscovery || !isRenderLeaseCurrent(lease, true) ||
+            suiteEpoch != expectedEpoch || suitePreviewOwner != null) return
+        val root = binding.suitePresentationRoot
+        val body = binding.composeDiscoverySuite
+        if (!root.isAttachedToWindow || !body.isAttachedToWindow ||
+            root.width <= 0 || root.height <= 0 || body.width <= 0 || body.height <= 0) return
+        val rootLocation = IntArray(2).also(root::getLocationInWindow)
+        val bodyLocation = IntArray(2).also(body::getLocationInWindow)
+        val mappedBounds = mapSuitePreviewBounds(bodyBounds, bodyLocation[0], bodyLocation[1],
+            rootLocation[0], rootLocation[1])
+        val owner = SuitePreviewOwner(lease, suiteEpoch, SearchBookPreviewState(book, mappedBounds),
+            binding.suiteHeader.importantForAccessibility, body.importantForAccessibility)
+        suitePreviewOwner = owner
+        // The actual full-page preview has the original hit priority. Hide only
+        // underlying accessibility traversal while that exact modal is open.
+        binding.suiteHeader.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        body.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        binding.suitePreviewAnchor.visibility = View.VISIBLE
+        binding.suitePreview.visibility = View.VISIBLE
+        binding.suitePreview.setContent {
+            LegadoComposeTheme {
+                DiscoverySuitePreview(
+                    state = owner.state,
+                    fragment = this@ExploreFragment,
+                    lifecycle = viewLifecycleOwner.lifecycle,
+                    onDismissed = {
+                        if (suitePreviewOwner === owner && suiteEpoch == owner.epoch &&
+                            isRenderLeaseCurrent(owner.lease, true)) closeSuitePreview()
+                    },
+                    onOpen = { selected ->
+                        if (suitePreviewOwner === owner && suiteEpoch == owner.epoch &&
+                            isRenderLeaseCurrent(owner.lease, true)) {
+                            closeSuitePreview()
+                            showBookInfo(selected)
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    private fun closeSuitePreview() {
+        val owner = suitePreviewOwner ?: return
+        suitePreviewOwner = null
+        binding.suiteHeader.importantForAccessibility = owner.headerAccessibility
+        binding.composeDiscoverySuite.importantForAccessibility = owner.bodyAccessibility
+        binding.suitePreview.visibility = View.GONE
+        binding.suitePreviewAnchor.visibility = View.INVISIBLE
+        binding.suitePreview.setContent {}
+        binding.suitePreview.disposeComposition()
+    }
+
     private fun disposeModeComposition() {
         when (mountedMode) {
             AppConfig.DISCOVERY_PAGE_MODE_MODERN -> {
@@ -518,6 +620,9 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
                 binding.composeDiscoverBooks.disposeComposition()
             }
             AppConfig.DISCOVERY_PAGE_MODE_SUITE -> {
+                closeSuitePreview()
+                binding.suiteHeader.setContent {}
+                binding.suiteHeader.disposeComposition()
                 binding.composeDiscoverySuite.setContent {}
                 binding.composeDiscoverySuite.disposeComposition()
             }
@@ -548,8 +653,11 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
         binding.rvFind.stopScroll()
         binding.rvDiscoverBooks.stopScroll()
         binding.swipeRefreshLayout.isRefreshing = false
-        binding.titleBar.gone()
+        setPageForegroundVisible(binding.titleBarAnchor, binding.titleBar, false)
+        setPageForegroundVisible(binding.modernTopAnchor, binding.topBar, false)
         binding.llModernDiscovery.gone()
+        binding.suitePresentationRoot.gone()
+        setPageForegroundVisible(binding.suiteHeaderAnchor, binding.suiteHeader, false)
         binding.composeDiscoverySuite.gone()
         binding.rvFind.gone()
         binding.tvEmptyMsg.gone()
@@ -609,8 +717,11 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
         usingModernDiscovery = mode == AppConfig.DISCOVERY_PAGE_MODE_MODERN
         usingSuiteDiscovery = mode == AppConfig.DISCOVERY_PAGE_MODE_SUITE
         val classic = !usingModernDiscovery && !usingSuiteDiscovery
-        binding.titleBar.isVisible = classic
+        setPageForegroundVisible(binding.titleBarAnchor, binding.titleBar, classic)
+        setPageForegroundVisible(binding.modernTopAnchor, binding.topBar, usingModernDiscovery)
         binding.llModernDiscovery.isVisible = usingModernDiscovery
+        binding.suitePresentationRoot.isVisible = usingSuiteDiscovery
+        setPageForegroundVisible(binding.suiteHeaderAnchor, binding.suiteHeader, usingSuiteDiscovery)
         binding.composeDiscoverySuite.isVisible = usingSuiteDiscovery
         binding.rvFind.isVisible = classic
         binding.tvEmptyMsg.isVisible = classic && classicModelReady && classicSnapshot.isEmpty() && classicQuery.isNullOrBlank()
@@ -781,6 +892,7 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
         val selected = config.suites.firstOrNull { it.id == selectedId } ?: config.suites.firstOrNull()
         val identity = selected?.let { it.id to it.cacheSignature() }
         if (suiteIdentity != identity) {
+            closeSuitePreview()
             saveCurrentSuiteSnapshot()
             suiteEpoch++
             suiteWorkOwners.clear()
@@ -1937,7 +2049,7 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
                 topSpace + 56.dpToPx()
             )
             binding.topBar.setBackdropBlur(null)
-            binding.topBar.bringToFront()
+            binding.modernTopAnchor.bringToFront()
             requestPresentation()
         }
     }
@@ -3986,6 +4098,8 @@ class ExploreFragment() : VMBaseFragment<ExploreViewModel>(R.layout.fragment_exp
     }
 
     override fun onDestroyView() {
+        foregroundRegistration?.close()
+        foregroundRegistration = null
         binding.topBar.setMainPageRenderLease(null)
         renderObserver?.close(); renderObserver = null
         if (renderLease != null) { renderLease = null; retirePresentation() }

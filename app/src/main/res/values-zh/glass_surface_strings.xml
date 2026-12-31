@@ -16,4 +16,8 @@
     <string name="glass_surface_opacity">%1$s · 不透明度</string>
     <string name="glass_surface_opacity_summary">设定不透明度：%1$d%%；控件对比度可能自动调整。</string>
     <string name="glass_surface_reset">恢复此区域默认值</string>
+    <string name="glass_main_top">主页顶栏</string>
+    <string name="glass_main_top_auto">默认／保留主题包外观</string>
+    <string name="glass_main_top_profile_summary">默认内置顶栏使用低模糊，导入的旧主题包保留原外观。独立玻璃设置不会改变壁纸裁剪或透明度。</string>
+    <string name="glass_main_top_opacity_summary">玻璃不透明度设定：%1$d%%；主题包壁纸透明度单独保留。</string>
 </resources>

@@ -16,4 +16,8 @@
     <string name="glass_surface_opacity">%1$s · opacity</string>
     <string name="glass_surface_opacity_summary">Requested opacity: %1$d%%. Contrast protection may adapt controls.</string>
     <string name="glass_surface_reset">Reset this surface</string>
+    <string name="glass_main_top">Home top bar</string>
+    <string name="glass_main_top_auto">Default / package appearance</string>
+    <string name="glass_main_top_profile_summary">Default uses Low for the built-in top bar and retains imported package appearance. Choosing a top glass profile never changes wallpaper crop or alpha.</string>
+    <string name="glass_main_top_opacity_summary">Requested glass opacity: %1$d%%. Package wallpaper opacity is separate.</string>
 </resources>
