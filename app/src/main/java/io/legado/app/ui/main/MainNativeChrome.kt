@@ -286,9 +286,9 @@ internal fun MainNativeChrome(snapshot: MainChromeSnapshot, onClick: (Int) -> Un
                                 routeFloatingStyle=routeOwnedMaterial,
                                 recordableGlyph=glyphRecording!=null,
                                 recordableInteractionSource=interactions[tab.menuId],
-                                onIconPosition=if(glyphRecording==null) null else { glyphRecording.iconPosition(tab.menuId,it) },
-                                onBadgePosition=if(glyphRecording==null) null else { glyphRecording.badgePosition(tab.menuId,it) },
-                                onStockFallbackDrawn=if(glyphRecording==null) null else { glyphRecording.stockFallbackDrawn(tab.menuId) },
+                                onIconPosition=if(glyphRecording==null) null else ({ coordinates: LayoutCoordinates -> glyphRecording.iconPosition(tab.menuId,coordinates) }),
+                                onBadgePosition=if(glyphRecording==null) null else ({ coordinates: LayoutCoordinates -> glyphRecording.badgePosition(tab.menuId,coordinates) }),
+                                onStockFallbackDrawn=if(glyphRecording==null) null else ({ glyphRecording.stockFallbackDrawn(tab.menuId) }),
                                 onIconResultChanged=if(glyphRecording==null) null else { event ->
                                     iconResults = updateHomeDockIconResult(iconResults,tab.menuId,event)
                                 })

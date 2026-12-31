@@ -23,7 +23,19 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = dc638b2e218e07e13db62d73eb85362647a7063a
+          test "$(git rev-parse HEAD^)" = 07af31a4cada07c9863fd510c74a70a40cd9a86b
+          test "$(git rev-parse HEAD^^)" = dc638b2e218e07e13db62d73eb85362647a7063a
+          # Only real Kotlin diagnostics in three callback expressions are repaired;
+          # no test source, test selection, dependencies or production scope changed.
+          python3 - <<'PYFIX'
+          import subprocess
+          actual=set(subprocess.check_output(['git','diff','--name-only','HEAD^','HEAD'],text=True).splitlines())
+          assert actual=={
+              'app/src/main/java/io/legado/app/ui/main/MainNativeChrome.kt',
+              '.github/workflows/menu-icon-render.yml',
+              '.github/scripts/menu-icon-render-expected.json',
+          }, actual
+          PYFIX
 
           mkdir -p menu-icon-render-results
           git rev-parse HEAD HEAD^{tree} > menu-icon-render-results/identity.txt

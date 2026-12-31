@@ -1,6 +1,6 @@
 {
   ".github/scripts/menu-icon-render-suites.json": "1b44e84aa0666ff4893f685fcb7fe6a9081bc3e0",
-  ".github/workflows/menu-icon-render.yml": "b81b2116fa335df5a3c1a0634107f09713694e2a",
+  ".github/workflows/menu-icon-render.yml": "074857f4bc2d963acd8442ff3d2e5bb2144cf551",
   "app/src/androidTest/java/io/legado/app/ui/main/MainChromeInteractiveDeviceTest.kt": "41dc9a0937055ed436195f70dcf537b2c75390df",
   "app/src/main/java/io/legado/app/help/config/NavigationBarIconConfig.kt": "63251374352728f1c94a286c667ae9112a0b3b1f",
   "app/src/main/java/io/legado/app/help/config/NavigationMenuIconIco.kt": "c669855c618da2985e869a48f7caddeec7c77bba",
@@ -19,7 +19,7 @@
   "app/src/main/java/io/legado/app/ui/main/HomeDockForegroundOptics.kt": "7409a47e0199f41e6f806492521e9f1d2e74ddb3",
   "app/src/main/java/io/legado/app/ui/main/HomeMenuIcon.kt": "7b376ac17a42df3bb9c3b505748360b78ed2672a",
   "app/src/main/java/io/legado/app/ui/main/MainActivity.kt": "f45306284b4ebca9cc0c12df24c7b26f5b6dda33",
-  "app/src/main/java/io/legado/app/ui/main/MainNativeChrome.kt": "bdbc1ebc12109cb4823493889ead75a50d85358e",
+  "app/src/main/java/io/legado/app/ui/main/MainNativeChrome.kt": "f29023577e6004f226082988b01ac69de3d5869d",
   "app/src/main/java/io/legado/app/ui/widget/MainTopBarView.kt": "90419580aca2855e4ff7432c2a134a80fd4b679a",
   "app/src/main/java/io/legado/app/ui/widget/ModernActionPopup.kt": "810dd8a47f69ab32a3f364e36aa59b332baeee16",
   "app/src/main/java/io/legado/app/ui/widget/SelectActionBar.kt": "0f1ce19a09f30e4b425d5fb4c19ad344990631ad",
