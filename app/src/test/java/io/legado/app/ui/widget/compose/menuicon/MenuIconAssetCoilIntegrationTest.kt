@@ -82,4 +82,3 @@ class MenuIconAssetCoilIntegrationTest {
         assertTrue(directory.listFiles()!!.none { it.name.endsWith(".part") })
     }
 }
-
