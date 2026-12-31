@@ -1,4 +1,4 @@
 {
-  "app/src/test/java/io/legado/app/ui/book/read/config/NativePluginSpeakerManagementTest.kt": "bcb5069d441f3be4cf8d69c3f7407016f462042d",
-  ".github/workflows/g4m-batch1-integration.yml": "ccd0546d301890d50a56d0621a9279f7a26aaab8"
+  "app/src/androidTest/java/io/legado/app/ui/book/read/config/NativeSpeakerManagementActualDeviceTest.kt": "565a387110f3662641042599f66fc36167dd53ca",
+  ".github/workflows/g4m-batch1-integration.yml": "b2a2984086102e03aa74b7638be97992905478cd"
 }
