@@ -16,14 +16,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - name: Verify immutable candidate scope
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 1ff06b728a67f7ed2f8b9e605c0eba7a8ffe0d16
+          test "$(git rev-parse HEAD^)" = a5c4951b4cd87721965063d49d2baab2bbd43c7c
 
           mkdir -p menu-icon-infra-results
           git rev-parse HEAD HEAD^{tree} > menu-icon-infra-results/identity.txt

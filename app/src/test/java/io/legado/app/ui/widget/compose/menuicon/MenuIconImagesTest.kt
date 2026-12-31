@@ -1,5 +1,8 @@
 package io.legado.app.ui.widget.compose.menuicon
 
+import android.app.Application
+import android.os.Build
+
 import coil3.gif.AnimatedImageDecoder
 import coil3.gif.GifDecoder
 import coil3.memory.MemoryCache
@@ -20,10 +23,18 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(manifest = Config.NONE, sdk = [28])
+@Config(application = Application::class, manifest = Config.NONE, sdk = [28])
 class MenuIconImagesTest {
+    private fun fixtureApplication(expectedSdk: Int): Application {
+        // No production App.onCreate/RestoreJournal or global appCtx is needed by this private loader.
+        val application = RuntimeEnvironment.getApplication()
+        assertEquals(Application::class.java, application.javaClass)
+        assertEquals(expectedSdk, Build.VERSION.SDK_INT)
+        return application
+    }
+
     @Test fun requestUsesActualFileSizeRevisionAndLocalOnlyCachePolicy() = runBlocking {
-        val context = RuntimeEnvironment.getApplication()
+        val context = fixtureApplication(28)
         val asset = MenuIconLocalAsset("/not-created/icon.svg", "revision-1")
         val request = menuIconRequest(context, asset, 36, 48)
         assertEquals(File(asset.path), request.data)
@@ -59,7 +70,7 @@ class MenuIconImagesTest {
     }
 
     @Test fun loaderIsPrivateBoundedAndNoNetworkComponentsAreAdmitted() {
-        val context = RuntimeEnvironment.getApplication()
+        val context = fixtureApplication(28)
         val loader = MenuIconDependencies.get(context)
         assertSame(loader, MenuIconDependencies.get(context.applicationContext))
         assertEquals(MenuIconDependencies.MAX_MEMORY_BYTES, requireNotNull(loader.memoryCache).maxSize)
@@ -78,9 +89,9 @@ class MenuIconImagesTest {
     }
 
     @Test
-    @Config(sdk = [24])
+    @Config(application = Application::class, manifest = Config.NONE, sdk = [24])
     fun pre28UsesGifDecoderWithoutAnimatedImageDecoder() {
-        val loader = MenuIconDependencies.get(RuntimeEnvironment.getApplication())
+        val loader = MenuIconDependencies.get(fixtureApplication(24))
         val decoders = loader.components.decoderFactories
         assertTrue(decoders.any { it is SvgDecoder.Factory })
         assertTrue(decoders.any { it is BoundedLegacyMenuGifDecoderFactory })

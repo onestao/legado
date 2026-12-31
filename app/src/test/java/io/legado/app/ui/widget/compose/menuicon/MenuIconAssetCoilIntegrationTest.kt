@@ -1,11 +1,19 @@
 package io.legado.app.ui.widget.compose.menuicon
 
 import android.app.Application
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import coil3.BitmapImage
 import coil3.decode.DataSource
+import coil3.request.CachePolicy
+import coil3.request.ErrorResult
+import coil3.request.ImageRequest
 import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import coil3.request.crossfade
+import coil3.size.Precision
+import coil3.size.Scale
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
@@ -22,7 +30,9 @@ import java.io.File
 
 /** Actual local Coil + asset-store integration, with only synthetic fixtures. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], application = Application::class, manifest = Config.NONE)
+// Robolectric 4.14.1 NativeImageDecoder JNI shadows cover the File decode path
+// through API 34. Actual API 35+ validation remains an AndroidTest/device gate.
+@Config(sdk = [34], application = Application::class, manifest = Config.NONE)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class MenuIconAssetCoilIntegrationTest {
     @get:Rule val temp = TemporaryFolder()
@@ -38,11 +48,27 @@ class MenuIconAssetCoilIntegrationTest {
         } finally { bitmap.recycle() }
     }
 
+    /** Preserve the validator outcome, but print a real Coil decoder error if a valid
+     * synthetic PNG is rejected. This diagnostic runs only on failure, never makes
+     * the failed assertion pass, and uses the same uncached 96px request policy. */
+    private suspend fun assertValidPng(context: Context, file: File, mime: String, revision: String): Boolean {
+        if (validateMenuIconFile(context, file, mime, revision)) return true
+        val diagnostic = MenuIconDependencies.get(context).execute(
+            ImageRequest.Builder(context.applicationContext)
+                .data(file).size(96, 96).scale(Scale.FIT).precision(Precision.EXACT)
+                .memoryCachePolicy(CachePolicy.DISABLED).diskCachePolicy(CachePolicy.DISABLED)
+                .networkCachePolicy(CachePolicy.DISABLED).allowHardware(false).crossfade(false)
+                .build()
+        )
+        val cause = (diagnostic as? ErrorResult)?.throwable
+        throw AssertionError("Valid PNG failed actual menu icon validation; diagnostic=${diagnostic.javaClass.simpleName}", cause)
+    }
+
     @Test fun contentAddressedSaveAndActualLocalMemoryCacheKeepOriginalPixels() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val directory = temp.newFolder("icons")
         val store = MenuIconAssetStore(directory, context.contentResolver, { file, mime, revision ->
-            validateMenuIconFile(context, file, mime, revision)
+            assertValidPng(context, file, mime, revision)
         })
         val redBytes = png(Color.RED)
         val first = store.saveStream { ByteArrayInputStream(redBytes) }

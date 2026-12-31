@@ -2,7 +2,7 @@
   "app/build.gradle": "881fc5f66622a0462a48aa4a58a5aea268553240",
   "app/src/androidTest/java/io/legado/app/ui/widget/compose/menuicon/MenuIconValidationDeviceTest.kt": "c9ed432e32c39ea08e9b43c6c664fc33a6278c12",
   "app/src/main/java/io/legado/app/ui/widget/compose/menuicon/MenuIconImages.kt": "be9fc423a3a48598cc345399680ec4a4b0de684b",
-  "app/src/test/java/io/legado/app/ui/widget/compose/menuicon/MenuIconImagesTest.kt": "1fe9da9a3abf4abc226e602fc9e17194d84edd87",
+  "app/src/test/java/io/legado/app/ui/widget/compose/menuicon/MenuIconImagesTest.kt": "d5088b41b0fc9c0cd5107ade93d9f90b99bdb322",
   "app/src/test/java/io/legado/app/ui/widget/compose/menuicon/MenuIconLocalAssetTest.kt": "90681f1e917b7b68ad3990381d328ab05c65f064",
   "gradle/libs.versions.toml": "0c6c15ce7654166692bcdca2200d0d7306021238",
   "app/src/main/java/io/legado/app/ui/widget/compose/menuicon/MenuIcon.kt": "2a7098bcb1c205ad63485fd888c9b0c2ae6d107a",
@@ -10,8 +10,8 @@
   "app/src/test/java/io/legado/app/ui/widget/compose/menuicon/MenuIconPolicyTest.kt": "8422e58a30f2fe48947b18861d3727ded41698bf",
   "app/src/test/java/io/legado/app/ui/widget/compose/menuicon/MenuIconViewNativeTest.kt": "a9d8d2b0e201c256559ec6045f6067be6b14b9d1",
   "app/src/main/java/io/legado/app/ui/widget/compose/menuicon/MenuIconAssetStore.kt": "13159b4e59517c22fd68cdb7cc91ddb94510b37a",
-  "app/src/test/java/io/legado/app/ui/widget/compose/menuicon/MenuIconAssetStoreTest.kt": "74cae8090544882e5004714b03eb4ac3189d7110",
-  "app/src/test/java/io/legado/app/ui/widget/compose/menuicon/MenuIconAssetCoilIntegrationTest.kt": "f1c2117abdfd7fc6da475f5f9c1c4713f49737aa",
-  ".github/workflows/menu-icon-infra.yml": "489635697c4d4053ed3d3271dbf7277390a4a2d5",
+  "app/src/test/java/io/legado/app/ui/widget/compose/menuicon/MenuIconAssetStoreTest.kt": "1e5005bec5ed6a6be0d9514dee39d1323b0e9f64",
+  "app/src/test/java/io/legado/app/ui/widget/compose/menuicon/MenuIconAssetCoilIntegrationTest.kt": "b78119aded7fc5cff293051be31090711176ed08",
+  ".github/workflows/menu-icon-infra.yml": "38f4fc4aa6aed0852da3925dcf4fbef7a0749784",
   "app/src/main/java/io/legado/app/ui/widget/compose/menuicon/BoundedLegacyMenuGifDecoder.kt": "943f2dc32fc85767987935928021ba6ca0b268c0"
 }

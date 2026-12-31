@@ -5,6 +5,7 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
@@ -19,6 +20,17 @@ class MenuIconAssetStoreTest {
     @get:Rule val temporary = TemporaryFolder()
     private val png = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3)
     private val bounds = MenuIconAssetStore.RasterBounds(3, 4, "image/png")
+    private val ioWorker = AtomicReference<Thread>()
+    private lateinit var callerThread: Thread
+
+    private fun assertIoWorker() {
+        // Coroutine debugging can decorate Thread.name. Object identity proves
+        // the work ran on the injected executor, not merely a similarly named thread.
+        val expected = ioWorker.get()
+        assertNotNull("Injected IO worker has been created", expected)
+        assertSame(expected, Thread.currentThread())
+        assertNotSame(callerThread, Thread.currentThread())
+    }
 
     private fun fixture(
         maxBytes: Long = 256,
@@ -26,15 +38,18 @@ class MenuIconAssetStoreTest {
         validate: suspend (File, String, String) -> Boolean = { _, _, _ -> true },
         block: suspend (MenuIconAssetStore, File) -> Unit,
     ) {
-        Executors.newSingleThreadExecutor { Thread(it, "asset-test-io") }.asCoroutineDispatcher().use { io ->
+        callerThread = Thread.currentThread()
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "asset-test-io").also { ioWorker.set(it) }
+        }.asCoroutineDispatcher().use { io ->
             val directory = temporary.newFolder()
             val store = MenuIconAssetStore(directory, { error("URI not needed in storage seam") },
                 { file ->
-                    assertEquals("asset-test-io", Thread.currentThread().name)
+                    assertIoWorker()
                     probe(file)
                 },
                 { file, mime, revision ->
-                    assertEquals("asset-test-io", Thread.currentThread().name)
+                    assertIoWorker()
                     validate(file, mime, revision)
                 }, io, maxBytes)
             runBlocking { block(store, directory) }
@@ -43,14 +58,14 @@ class MenuIconAssetStoreTest {
 
     private suspend fun MenuIconAssetStore.store(bytes: ByteArray = png): MenuIconStoredAsset =
         saveStream {
-            assertEquals("asset-test-io", Thread.currentThread().name)
+            assertIoWorker()
             object : ByteArrayInputStream(bytes) {
                 override fun read(b: ByteArray, off: Int, len: Int): Int {
-                    assertEquals("asset-test-io", Thread.currentThread().name)
+                    assertIoWorker()
                     return super.read(b, off, len)
                 }
                 override fun close() {
-                    assertEquals("asset-test-io", Thread.currentThread().name)
+                    assertIoWorker()
                     super.close()
                 }
             }
