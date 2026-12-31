@@ -98,3 +98,12 @@ internal fun routeHeaderCanFinishOverflowOpening(
     popupOpen: Boolean,
     epochCurrent: Boolean,
 ): Boolean = ownerActive && hasOverflow && !popupOpen && epochCurrent
+
+/** One outstanding actual header-anchor action. The Compose owner still checks
+ * current action/placement, layout coordinates and window before dispatch. */
+internal class RouteHeaderAnchorLease {
+    private var current: Any? = null
+    fun issue(): Any = Any().also { current = it }
+    fun revoke() { current = null }
+    fun isCurrent(token: Any): Boolean = current === token
+}

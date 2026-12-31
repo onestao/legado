@@ -23,11 +23,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 6c1567f9de2ea7e62aa6dea72b1d64973d44f77f
-          test "$(git rev-parse HEAD^^)" = f4b9a1a091559c2f0e8ac7fe282084e0f0af3419
-          test "$(git rev-parse HEAD^^^)" = 07af31a4cada07c9863fd510c74a70a40cd9a86b
-          test "$(git rev-parse HEAD^^^^)" = dc638b2e218e07e13db62d73eb85362647a7063a
-          # Stale detached semantics regression fixture + accepted peer057 source edit owners.
+          test "$(git rev-parse HEAD^)" = 0d87e4283072b94ae2e46ba0ddc8e71c3db0729c
+          test "$(git rev-parse HEAD^^)" = 6c1567f9de2ea7e62aa6dea72b1d64973d44f77f
+          test "$(git rev-parse HEAD^^^)" = f4b9a1a091559c2f0e8ac7fe282084e0f0af3419
+          test "$(git rev-parse HEAD^^^^)" = 07af31a4cada07c9863fd510c74a70a40cd9a86b
+          test "$(git rev-parse HEAD^^^^^)" = dc638b2e218e07e13db62d73eb85362647a7063a
+          # Verified receipt, reader metadata, actual legacy headers, peer059 anchors and package I/O, reattach regression.
           python3 - <<'PYFIX'
           import subprocess
           actual=set(subprocess.check_output(['git','diff','--name-only','HEAD^','HEAD'],text=True).splitlines())
@@ -35,13 +36,42 @@ jobs:
               '.github/scripts/menu-icon-render-expected.json',
               '.github/scripts/menu-icon-render-suites.json',
               '.github/workflows/menu-icon-render.yml',
-              'app/src/main/java/io/legado/app/ui/book/source/edit/BookSourceEditActivity.kt',
-              'app/src/main/java/io/legado/app/ui/rss/source/edit/RssSourceEditActivity.kt',
+              'app/src/androidTest/java/io/legado/app/ui/widget/compose/menuicon/MenuIconValidationDeviceTest.kt',
+              'app/src/main/java/io/legado/app/help/config/MenuPackageImportStaging.kt',
+              'app/src/main/java/io/legado/app/ui/book/cache/CacheActivity.kt',
+              'app/src/main/java/io/legado/app/ui/book/cache/CacheManageActivity.kt',
+              'app/src/main/java/io/legado/app/ui/book/info/BookInfoActivity.kt',
+              'app/src/main/java/io/legado/app/ui/book/manage/BookshelfManageActivity.kt',
+              'app/src/main/java/io/legado/app/ui/book/manga/ReadMangaActivity.kt',
+              'app/src/main/java/io/legado/app/ui/book/read/MangaMenu.kt',
+              'app/src/main/java/io/legado/app/ui/book/read/ReadMenu.kt',
+              'app/src/main/java/io/legado/app/ui/book/read/ReaderMenuButtonSnapshot.kt',
+              'app/src/main/java/io/legado/app/ui/book/read/ReaderMenuComposition.kt',
+              'app/src/main/java/io/legado/app/ui/config/NavigationBarManageActivity.kt',
+              'app/src/main/java/io/legado/app/ui/config/TopBarManageActivity.kt',
+              'app/src/main/java/io/legado/app/ui/media/MediaRouteHeader.kt',
+              'app/src/main/java/io/legado/app/ui/rss/read/ReadRssActivity.kt',
+              'app/src/main/java/io/legado/app/ui/video/VideoPlayerActivity.kt',
               'app/src/main/java/io/legado/app/ui/widget/compose/RouteHeader.kt',
               'app/src/main/java/io/legado/app/ui/widget/compose/RouteHeaderPlacement.kt',
-              'app/src/main/res/layout/activity_book_source_edit.xml',
-              'app/src/main/res/layout/activity_rss_source_edit.xml',
-              'app/src/test/java/io/legado/app/ui/widget/compose/RouteHeaderPlacementTest.kt',
+              'app/src/main/java/io/legado/app/ui/widget/compose/menuicon/MenuIconAssetStore.kt',
+              'app/src/main/java/io/legado/app/ui/widget/compose/menuicon/MenuIconImages.kt',
+              'app/src/main/java/io/legado/app/ui/widget/compose/menuicon/VerifiedMenuIconFetcher.kt',
+              'app/src/main/res/layout-land/activity_book_info.xml',
+              'app/src/main/res/layout/activity_arrange_book.xml',
+              'app/src/main/res/layout/activity_book_info.xml',
+              'app/src/main/res/layout/activity_cache_book.xml',
+              'app/src/main/res/layout/activity_cache_manage.xml',
+              'app/src/main/res/layout/activity_rss_read.xml',
+              'app/src/main/res/layout/activity_video_player.xml',
+              'app/src/main/res/layout/view_manga_menu.xml',
+              'app/src/test/java/io/legado/app/help/config/MenuPackageImportStagingTest.kt',
+              'app/src/test/java/io/legado/app/ui/book/LegacyBookHeaderNativeTest.kt',
+              'app/src/test/java/io/legado/app/ui/book/read/ReaderMenuButtonSnapshotTest.kt',
+              'app/src/test/java/io/legado/app/ui/media/MediaMenuActionPolicyTest.kt',
+              'app/src/test/java/io/legado/app/ui/widget/compose/RouteHeaderAnchorLeaseTest.kt',
+              'app/src/test/java/io/legado/app/ui/widget/compose/menuicon/MenuIconAssetCoilIntegrationTest.kt',
+              'app/src/test/java/io/legado/app/ui/widget/compose/menuicon/MenuIconImagesTest.kt',
               'app/src/test/java/io/legado/app/ui/widget/compose/menuicon/SecondaryMenuIconNativeTest.kt',
           }, actual
           PYFIX

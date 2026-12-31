@@ -136,7 +136,14 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import io.legado.app.ui.widget.compose.AppDialogStyle
 import io.legado.app.utils.activity
 import io.legado.app.utils.buildMainHandler
@@ -1093,12 +1100,22 @@ class ReadMenu @JvmOverloads constructor(
     private var cloudState by mutableStateOf(LibraryCloudState.DISABLED)
     private var showCloudIcon by mutableStateOf(false)
     private var autoPageActive by mutableStateOf(false)
-    private var buttonLayout by mutableStateOf(ReadMenuButtonConfig.defaultLayout())
+    // Until the first attachment's IO snapshot returns, show no guessed
+    // configured actions. The independently owned top/seek controls remain
+    // usable; never delay or replay a menu open request.
+    private val emptyButtonLayout = ReadMenuButtonConfig.ButtonLayout()
+    private var buttonSnapshot by mutableStateOf<ReaderMenuButtonSnapshot?>(null)
+    private val buttonLayout get() = buttonSnapshot?.layout ?: emptyButtonLayout
+    private val buttonMetadataOwner = ReaderMenuButtonSnapshotOwner()
+    private var buttonMetadataScope: CoroutineScope? = null
+    private var buttonMetadataJob: Job? = null
+    private var publishedButtonTicket: ReaderMenuButtonSnapshotOwner.Ticket? = null
     private var buttonIconGeneration by mutableStateOf(0L)
     private val buttonIconReceipts = ReaderMenuIconReceiptOwner()
     private var directReader by mutableStateOf(false)
     private var replaceRulesSupported by mutableStateOf(false)
-    private var customButtonMetadata by mutableStateOf(emptyMap<Long, ReadMenuCustomButton>())
+    private val customButtonMetadata: Map<Long, ReadMenuCustomButton>
+        get() = buttonSnapshot?.customButtons.orEmpty()
     private var bottomMenuBounds by mutableStateOf<RectF?>(null)
     private var topMenuCoordinatesForOpening: LayoutCoordinates? = null
     private var bottomMenuCoordinatesForOpening: LayoutCoordinates? = null
@@ -1946,10 +1963,24 @@ class ReadMenu @JvmOverloads constructor(
         // 设置 FrameLayout 背景透明，避免退出时闪白屏
         setBackgroundColor(android.graphics.Color.TRANSPARENT)
         upBrightnessState()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        buttonMetadataOwner.attach()
+        buttonMetadataScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        // Prefetch model metadata, not a hidden Compose/Coil subtree.
         updateButtonLayout()
     }
 
     override fun onDetachedFromWindow() {
+        buttonMetadataOwner.detach()
+        buttonMetadataJob?.cancel()
+        buttonMetadataJob = null
+        buttonMetadataScope?.cancel()
+        buttonMetadataScope = null
+        publishedButtonTicket = null
+        buttonSnapshot = null
         super.onDetachedFromWindow()
         buttonIconGeneration++
         buttonIconReceipts.reset(buttonIconGeneration)
@@ -2802,21 +2833,53 @@ class ReadMenu @JvmOverloads constructor(
 
     // region Button handling
     private fun updateButtonLayout() {
-        invalidateRetainedMenuForRoute()
-        val layout = ReadMenuButtonConfig.load(context)
-        customButtonMetadata = if ((layout.firstRow + layout.secondRow).any { it.type == ReadMenuButtonConfig.TYPE_CUSTOM }) {
-            appDb.readMenuCustomButtonDao.all().associateBy { it.id }
-        } else {
-            emptyMap()
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            post { if (isAttachedToWindow) updateButtonLayout() }
+            return
         }
-        buttonLayout = layout
-        // A READ_MENU_BUTTON_CHANGED/reset event may replace a legacy icon
-        // at exactly the same path and metadata; redraw only a fresh receipt.
+        invalidateRetainedMenuForRoute()
+        val ownerScope = buttonMetadataScope ?: return
+        val ticket = buttonMetadataOwner.begin() ?: return
+        buttonMetadataJob?.cancel()
+        // Existing event/reset invalidation remains immediate, including
+        // same-path legacy icon replacement. No draw/decoder runs in this load.
         buttonIconGeneration++
         buttonIconReceipts.reset(buttonIconGeneration)
+        val appContext = context.applicationContext
+        buttonMetadataJob = ownerScope.launch {
+            val next = try {
+                readReaderMenuButtonSnapshot(
+                    readLayout = { ReadMenuButtonConfig.load(appContext) },
+                    readCustomButtons = { appDb.readMenuCustomButtonDao.all() },
+                    onMetadataFailure = { error ->
+                        android.util.Log.w("LegadoReaderMenuIcons",
+                            "Custom button metadata unavailable (${error.javaClass.simpleName})")
+                    },
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                // Do not replace a known layout with an invented default when
+                // the preference snapshot itself could not be read.
+                android.util.Log.w("LegadoReaderMenuIcons",
+                    "Reader button layout unavailable (${error.javaClass.simpleName})")
+                return@launch
+            }
+            if (!isAttachedToWindow || buttonMetadataScope !== ownerScope ||
+                !buttonMetadataOwner.accepts(ticket)
+            ) return@launch
+            // One atomic Compose model assignment; consumers see matching
+            // layout/title/icon metadata. Warm opens reuse it without DAO IO.
+            publishedButtonTicket = ticket
+            buttonSnapshot = next
+        }
     }
 
+    private fun isPublishedMenuButton(ref: ReadMenuButtonConfig.ButtonRef): Boolean =
+        buttonMetadataOwner.allows(buttonSnapshot, publishedButtonTicket, ref)
+
     private fun handleMenuButtonClick(ref: ReadMenuButtonConfig.ButtonRef) {
+        if (!isPublishedMenuButton(ref)) return
         if (callBack.isEpubCoreBook() &&
             !ReadMenuButtonConfig.supportsDirectReader(
                 ref,
@@ -2876,6 +2939,7 @@ class ReadMenu @JvmOverloads constructor(
     }
 
     private fun handleMenuButtonLongClick(ref: ReadMenuButtonConfig.ButtonRef): Boolean {
+        if (!isPublishedMenuButton(ref)) return false
         return when {
             ref.type == ReadMenuButtonConfig.TYPE_BUILTIN &&
                     ref.id == ReadMenuButtonConfig.Builtin.READ_ALOUD -> {

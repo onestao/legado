@@ -5,11 +5,9 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import androidx.core.net.toUri
-import android.view.Menu
-import android.view.MenuItem
 import android.view.ViewGroup
-import android.widget.ImageButton
 import android.widget.LinearLayout
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -17,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.lifecycleScope
 import com.jaredrummler.android.colorpicker.ColorPickerDialog
@@ -29,6 +28,7 @@ import io.legado.app.help.AppCloudStorage
 import io.legado.app.help.config.AppearanceKitManager
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.TopBarConfig
+import io.legado.app.help.config.importMenuPackageStaged
 import io.legado.app.lib.cloud.CloudStorageType
 import io.legado.app.ui.book.cache.WebDavTaskManager
 import io.legado.app.ui.book.cache.WebDavTaskStatus
@@ -39,6 +39,9 @@ import io.legado.app.ui.widget.ModernActionPopup
 import io.legado.app.ui.widget.compose.AppManagementMenuAction
 import io.legado.app.ui.widget.compose.AppPackageManageItemCard
 import io.legado.app.ui.widget.compose.AppPackageManageScreen
+import io.legado.app.ui.widget.compose.RouteHeader
+import io.legado.app.ui.widget.compose.RouteHeaderAction
+import io.legado.app.ui.widget.compose.RouteHeaderAnchor
 import io.legado.app.ui.widget.compose.showComposeActionListDialog
 import io.legado.app.ui.widget.compose.showComposeConfirmDialog
 import io.legado.app.ui.widget.compose.showComposeNumberPickerDialog
@@ -53,7 +56,9 @@ import io.legado.app.utils.postEvent
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -82,7 +87,10 @@ class TopBarManageActivity : BaseActivity<ActivityThemeManageBinding>(),
     private val handledWebDavTasks = mutableSetOf<String>()
     private var loadVersion = 0
     private var cloudContainerId: String? = null
-    private var containerMenuItem: MenuItem? = null
+    private var containerMenuVisible by mutableStateOf(false)
+    private var containerMenuTitle by mutableStateOf("")
+    private var containerMenuGeneration = 0L
+    private var containerMenuJob: Job? = null
     private var containerMenuPopup: ModernActionPopup.Handle? = null
     private val dateFormat by lazy { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
 
@@ -116,7 +124,8 @@ class TopBarManageActivity : BaseActivity<ActivityThemeManageBinding>(),
     }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
-        binding.titleBar.title = getString(R.string.top_bar_manage)
+        updateContainerMenu()
+        initComposeHeader()
         initComposeContent()
         loadPackages()
         observeWebDavTasks()
@@ -124,13 +133,61 @@ class TopBarManageActivity : BaseActivity<ActivityThemeManageBinding>(),
 
     override fun onResume() {
         super.onResume()
-        invalidateOptionsMenu()
+        updateContainerMenu()
+    }
+
+    override fun onPause() {
+        closeContainerSelector()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        closeContainerSelector()
+        super.onDestroy()
     }
 
     override fun observeLiveBus() {
         observeEvent<String>(EventBus.RECREATE) {
             loadPackages()
         }
+    }
+
+    private fun initComposeHeader() {
+        val container = binding.titleBar.parent as ViewGroup
+        val index = container.indexOfChild(binding.titleBar)
+        val params = binding.titleBar.layoutParams
+        // The shared layout still owns other screens' native headers.
+        // Detach this screen's action bar before removing its actual view.
+        setSupportActionBar(null)
+        container.removeView(binding.titleBar)
+        val header = ComposeView(this).apply {
+            id = R.id.route_header
+            consumeWindowInsets = false
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            layoutParams = params
+            setLegadoContent {
+                RouteHeader(
+                    title = stringResource(R.string.top_bar_manage),
+                    onBack = { supportFinishAfterTransition() },
+                    actions = listOf(
+                        RouteHeaderAction(
+                            id = MENU_CONTAINER,
+                            label = containerMenuTitle.ifBlank { stringResource(R.string.s3_bucket) },
+                            icon = painterResource(R.drawable.ic_outline_cloud_24),
+                            visible = containerMenuVisible,
+                            onAnchoredClick = ::showContainerSelector,
+                        ),
+                        RouteHeaderAction(
+                            id = MENU_SYNC_TASKS,
+                            label = stringResource(R.string.package_sync_task_menu),
+                            icon = painterResource(R.drawable.ic_history),
+                            onClick = ::showTopBarSyncTasks,
+                        ),
+                    )
+                )
+            }
+        }
+        container.addView(header, index)
     }
 
     private fun initComposeContent() {
@@ -189,81 +246,74 @@ class TopBarManageActivity : BaseActivity<ActivityThemeManageBinding>(),
         }
     }
 
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        containerMenuItem = menu.add(0, MENU_CONTAINER, 0, R.string.s3_bucket).apply {
-            setIcon(R.drawable.ic_outline_cloud_24)
-            setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-            setActionView(R.layout.view_action_button)
-            actionView?.let { view ->
-                view.contentDescription = title
-                view.findViewById<ImageButton>(R.id.item)?.setImageDrawable(icon)
-                view.setOnClickListener { showContainerSelector(view) }
-            }
-        }
-        menu.add(0, MENU_SYNC_TASKS, 1, R.string.package_sync_task_menu).apply {
-            setIcon(R.drawable.ic_history)
-            setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-        }
-        updateContainerMenu()
-        return true
-    }
-
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        return when (item.itemId) {
-            MENU_CONTAINER -> {
-                showContainerSelector(item.actionView)
-                true
-            }
-            MENU_SYNC_TASKS -> {
-                showTopBarSyncTasks()
-                true
-            }
-            else -> super.onCompatOptionsItemSelected(item)
-        }
-    }
-
     private fun updateContainerMenu() {
         val containers = AppCloudStorage.listContainers().filter { it.enabled }
-        val item = containerMenuItem ?: return
-        if (AppCloudStorage.type != CloudStorageType.S3) {
+        val visible = AppCloudStorage.type == CloudStorageType.S3
+        if (!visible) {
             cloudContainerId = containers.firstOrNull()?.id
-            item.isVisible = false
-            return
+            closeContainerSelector()
+        } else {
+            cloudContainerId = AppCloudStorage.selectedContainer(CLOUD_SCOPE)?.id
+                ?: containers.firstOrNull()?.id
         }
-        cloudContainerId = AppCloudStorage.selectedContainer(CLOUD_SCOPE)?.id
-            ?: containers.firstOrNull()?.id
-        item.isVisible = true
-        val title = containers.firstOrNull { it.id == cloudContainerId }
+        containerMenuVisible = visible
+        containerMenuTitle = containers.firstOrNull { it.id == cloudContainerId }
             ?.let(AppCloudStorage::containerDisplayLabel)
             ?: getString(R.string.s3_bucket)
-        item.title = title
-        item.actionView?.contentDescription = title
     }
 
-    private fun showContainerSelector(anchor: android.view.View? = null) {
-        lifecycleScope.launch {
+    private fun closeContainerSelector() {
+        containerMenuGeneration++
+        containerMenuJob?.cancel()
+        containerMenuJob = null
+        containerMenuPopup?.dismiss()
+        containerMenuPopup = null
+    }
+
+    private fun showContainerSelector(anchor: RouteHeaderAnchor) {
+        if (!containerMenuVisible || !anchor.isCurrent()) return
+        closeContainerSelector()
+        val generation = containerMenuGeneration
+        fun isCurrent(): Boolean =
+            generation == containerMenuGeneration && !isFinishing && !isDestroyed &&
+                containerMenuVisible && AppCloudStorage.type == CloudStorageType.S3 &&
+                anchor.isCurrent()
+
+        containerMenuJob = lifecycleScope.launch {
             val containers = withContext(Dispatchers.IO) {
-                AppCloudStorage.listContainers().filter { it.enabled }
+                AppCloudStorage.listContainers().filter { it.enabled }.map {
+                    it.id to AppCloudStorage.containerDisplayLabel(it)
+                }
             }
+            if (!isCurrent()) return@launch
             if (containers.isEmpty()) {
                 toastOnUi(R.string.cloud_storage_config_required)
                 return@launch
             }
             val selected = cloudContainerId
                 ?: AppCloudStorage.selectedContainer(CLOUD_SCOPE)?.id
-            val popupAnchor = anchor
-                ?: containerMenuItem?.actionView
-                ?: binding.titleBar.toolbar
-            val actions = containers.map { container ->
-                ModernActionPopup.Action(AppCloudStorage.containerDisplayLabel(container)) {
-                    if (container.id == selected) return@Action
-                    AppCloudStorage.selectContainer(CLOUD_SCOPE, container.id)
-                    cloudContainerId = container.id
+            val actions = containers.map { (id, label) ->
+                ModernActionPopup.Action(label) {
+                    if (!isCurrent() || id == selected) return@Action
+                    if (AppCloudStorage.listContainers().none { it.enabled && it.id == id }) {
+                        updateContainerMenu()
+                        return@Action
+                    }
+                    AppCloudStorage.selectContainer(CLOUD_SCOPE, id)
+                    cloudContainerId = id
                     updateContainerMenu()
                     loadPackages()
                 }
             }
-            containerMenuPopup = ModernActionPopup.show(popupAnchor, actions, containerMenuPopup)
+            containerMenuPopup = ModernActionPopup.show(
+                anchorHost = anchor.host,
+                anchorBoundsInWindow = anchor.boundsInWindow,
+                actions = actions,
+                onClosed = {
+                    if (generation == containerMenuGeneration) containerMenuPopup = null
+                },
+                canDispatch = ::isCurrent,
+            )
         }
     }
 
@@ -694,15 +744,12 @@ class TopBarManageActivity : BaseActivity<ActivityThemeManageBinding>(),
     private fun importPackage(uri: Uri) {
         lifecycleScope.launch {
             kotlin.runCatching {
-                val file = externalFiles.getFile(
-                    "topBarImports",
-                    "import_${System.currentTimeMillis()}.zip"
+                importMenuPackageStaged(
+                    stagingDirectory = { cacheDir.getFile("topBarImports") },
+                    openInput = { contentResolver.openInputStream(uri) },
+                    missingSourceMessage = getString(R.string.theme_zip_read_failed),
+                    importer = TopBarConfig::importZip,
                 )
-                file.parentFile?.mkdirs()
-                contentResolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(file).use { output -> input.copyTo(output) }
-                } ?: throw IllegalArgumentException(getString(R.string.theme_zip_read_failed))
-                withContext(Dispatchers.IO) { TopBarConfig.importZip(file) }
             }.onSuccess {
                 toastOnUi(R.string.success)
                 loadPackages()
@@ -710,6 +757,7 @@ class TopBarManageActivity : BaseActivity<ActivityThemeManageBinding>(),
                     showTopBarSyncTasks()
                 }
             }.onFailure {
+                if (it is CancellationException) throw it
                 toastOnUi(it.localizedMessage)
             }
         }

@@ -1,11 +1,24 @@
 package io.legado.app.ui.book.cache
 
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
 import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.activity.viewModels
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.addCallback
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import io.legado.app.ui.widget.compose.RouteHeader
+import io.legado.app.ui.widget.compose.RouteHeaderAction
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ViewCompositionStrategy
@@ -85,14 +98,18 @@ class CacheManageActivity :
     private var lastMissingTaskReloadAt = 0L
     private val handledTerminalTaskReloads = hashSetOf<String>()
     private var cloudContainerId: String? = null
-    private var containerMenuItem: MenuItem? = null
-    private var sortMenuItem: MenuItem? = null
-    private var searchMenuItem: MenuItem? = null
+    private var containerMenuTitle by mutableStateOf<String?>(null)
+    private var sortMenuTitle by mutableStateOf("")
+    private var searchExpanded by mutableStateOf(false)
+    private var suppressSearchCallbacks = false
+    private lateinit var collapseSearchBack: OnBackPressedCallback
+    private val searchView by lazy { SearchView(this).also(::setupSearchView) }
     private var rawItems: List<CacheBookItem> = emptyList()
     private var searchKey: String = ""
     private var sortMode: CacheManageSortMode = CacheManageSortMode.RECENT
 
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("cacheSearchExpanded", searchExpanded)
         outState.putString("cacheMode", selectedCacheMode.value.name)
         outState.putString("cacheSearch", searchKey)
         outState.putString("cacheSort", sortMode.name)
@@ -108,6 +125,7 @@ class CacheManageActivity :
             ?: CacheManageSortMode.RECENT
         searchKey = savedInstanceState?.getString("cacheSearch")
             ?: intent.getStringExtra(EXTRA_INITIAL_SEARCH_KEY).orEmpty().trim()
+        searchExpanded = savedInstanceState?.getBoolean("cacheSearchExpanded") == true
         summaryText = getString(R.string.loading)
         initView()
         observeData()
@@ -117,10 +135,11 @@ class CacheManageActivity :
 
     override fun onResume() {
         super.onResume()
-        invalidateOptionsMenu()
+        updateContainerMenu()
     }
 
     private fun initView() = binding.run {
+        initHeader()
         nativeTabs.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
         nativeTabs.setContent {
             LegadoComposeTheme { CacheModeTabs(selectedCacheMode.value, ::switchMode) }
@@ -146,46 +165,98 @@ class CacheManageActivity :
         updateSortButton()
     }
 
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        searchMenuItem = menu.add(0, MENU_SEARCH, 0, R.string.cache_manage_search_book).apply {
-            setIcon(R.drawable.ic_search)
-            actionView = SearchView(this@CacheManageActivity).also(::setupSearchView)
-            setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS or MenuItem.SHOW_AS_ACTION_COLLAPSE_ACTION_VIEW)
-            setOnActionExpandListener(object : MenuItem.OnActionExpandListener {
-                override fun onMenuItemActionExpand(item: MenuItem): Boolean {
-                    (item.actionView as? SearchView)?.setQuery(searchKey, false)
-                    return true
-                }
-
-                override fun onMenuItemActionCollapse(item: MenuItem): Boolean {
-                    updateSearchKey("")
-                    return true
-                }
-            })
-        }
-        sortMenuItem = menu.add(0, MENU_SORT, 1, R.string.cache_manage_sort_title).apply {
-            setIcon(R.drawable.ic_baseline_sort_24)
-            setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-        }
-        containerMenuItem = menu.add(0, MENU_CONTAINER, 2, R.string.s3_bucket).apply {
-            setIcon(R.drawable.ic_outline_cloud_24)
-            setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-        }
+    private fun initHeader() {
         updateSortButton()
         updateContainerMenu()
-        return true
+        collapseSearchBack = onBackPressedDispatcher.addCallback(this, enabled = searchExpanded) {
+            collapseSearch()
+        }
+        // Preserve the native TitleBar contract: draw within top insets without
+        // consuming their dispatch to native siblings/body (including API 24–29).
+        binding.composeHeader.consumeWindowInsets = false
+        binding.composeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.composeHeader.setContent {
+            LegadoComposeTheme {
+                val nativeSearch: (@Composable () -> Unit)? = if (searchExpanded) {
+                    {
+                        AndroidView(
+                            factory = { context -> createSearchInputHost(context) },
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            onReset = null,
+                            onRelease = { host ->
+                                if (searchView.parent === host) host.removeView(searchView)
+                            },
+                        )
+                    }
+                } else null
+                RouteHeader(
+                    title = stringResource(R.string.cache_manage_title),
+                    onBack = {
+                        if (searchExpanded) collapseSearch() else supportFinishAfterTransition()
+                    },
+                    titleContentOverride = nativeSearch,
+                    actions = if (searchExpanded) emptyList() else listOf(
+                        RouteHeaderAction(id = MENU_SEARCH,
+                            label = stringResource(R.string.cache_manage_search_book),
+                            icon = painterResource(R.drawable.ic_search),
+                            onClick = {
+                                searchExpanded = true
+                                collapseSearchBack.isEnabled = true
+                            }),
+                        RouteHeaderAction(id = MENU_SORT, label = sortMenuTitle,
+                            icon = painterResource(R.drawable.ic_baseline_sort_24),
+                            onClick = ::showSortSelector),
+                        RouteHeaderAction(id = MENU_CONTAINER,
+                            label = containerMenuTitle ?: stringResource(R.string.s3_bucket),
+                            visible = containerMenuTitle != null,
+                            icon = painterResource(R.drawable.ic_outline_cloud_24),
+                            onClick = {
+                                // Storage mode can change after the menu opened.
+                                updateContainerMenu()
+                                if (containerMenuTitle != null) showContainerSelector()
+                            }),
+                    )
+                )
+            }
+        }
     }
 
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        if (item.itemId == MENU_SORT) {
-            showSortSelector()
-            return true
+    private fun createSearchInputHost(context: android.content.Context): FrameLayout {
+        val input = searchView
+        (input.parent as? FrameLayout)?.removeView(input)
+        return FrameLayout(context).apply {
+            // Actual SearchView is the only business input; the holder is
+            // released as a unit and never owns a menu glyph.
+            addView(input, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT))
+            input.post {
+                if (searchExpanded && input.parent === this && input.isAttachedToWindow) {
+                    expandNativeSearch(input)
+                }
+            }
         }
-        if (item.itemId == MENU_CONTAINER) {
-            showContainerSelector()
-            return true
-        }
-        return super.onCompatOptionsItemSelected(item)
+    }
+
+    private fun expandNativeSearch(view: SearchView) {
+        val query = searchKey
+        suppressSearchCallbacks = true
+        try {
+            view.onActionViewExpanded()
+            view.setQuery(query, false)
+            hideSearchActionButtons(view)
+        } finally { suppressSearchCallbacks = false }
+    }
+
+    private fun collapseSearch() {
+        if (!searchExpanded) return
+        searchExpanded = false
+        collapseSearchBack.isEnabled = false
+        suppressSearchCallbacks = true
+        try {
+            searchView.onActionViewCollapsed()
+            searchView.clearFocus()
+        } finally { suppressSearchCallbacks = false }
+        updateSearchKey("")
     }
 
     private fun setupSearchView(view: SearchView) {
@@ -197,14 +268,14 @@ class CacheManageActivity :
         view.setQuery(searchKey, false)
         view.setOnQueryTextListener(object : SearchView.OnQueryTextListener {
             override fun onQueryTextSubmit(query: String?): Boolean {
-                updateSearchKey(query.orEmpty())
+                if (!suppressSearchCallbacks) updateSearchKey(query.orEmpty())
                 view.clearFocus()
                 view.post { hideSearchActionButtons(view) }
                 return true
             }
 
             override fun onQueryTextChange(newText: String?): Boolean {
-                updateSearchKey(newText.orEmpty())
+                if (!suppressSearchCallbacks) updateSearchKey(newText.orEmpty())
                 view.post { hideSearchActionButtons(view) }
                 return true
             }
@@ -219,16 +290,14 @@ class CacheManageActivity :
 
     private fun updateContainerMenu() {
         val containers = AppCloudStorage.listContainers().filter { it.enabled }
-        val item = containerMenuItem ?: return
         if (AppCloudStorage.type != CloudStorageType.S3) {
             cloudContainerId = containers.firstOrNull()?.id
-            item.isVisible = false
+            containerMenuTitle = null
             return
         }
         cloudContainerId = AppCloudStorage.selectedContainer(S3ContainerScope.CACHE)?.id
             ?: containers.firstOrNull()?.id
-        item.isVisible = true
-        item.title = containers.firstOrNull { it.id == cloudContainerId }
+        containerMenuTitle = containers.firstOrNull { it.id == cloudContainerId }
             ?.let(AppCloudStorage::containerDisplayLabel)
             ?: getString(R.string.s3_bucket)
     }
@@ -299,7 +368,7 @@ class CacheManageActivity :
     }
 
     private fun updateSortButton() {
-        sortMenuItem?.title = getString(R.string.cache_manage_sort_current, getString(sortMode.titleRes))
+        sortMenuTitle = getString(R.string.cache_manage_sort_current, getString(sortMode.titleRes))
     }
 
     private fun applyFilters() {

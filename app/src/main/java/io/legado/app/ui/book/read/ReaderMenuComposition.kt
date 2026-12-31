@@ -1,6 +1,7 @@
 package io.legado.app.ui.book.read
 
 import android.widget.FrameLayout
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.runtime.Composable
 
 /** Hidden reader overlays must not create or retain a Compose tree just because the host attaches.
@@ -11,6 +12,7 @@ import androidx.compose.runtime.Composable
 internal class ReaderMenuComposition(
     private val host: FrameLayout,
     private val contentHeight: Int = FrameLayout.LayoutParams.MATCH_PARENT,
+    private val consumeInsets: Boolean? = null,
     private val content: @Composable () -> Unit
 ) {
     private var child: ReaderTransientComposition? = null
@@ -23,7 +25,10 @@ internal class ReaderMenuComposition(
         val mounted = ReaderTransientComposition(host.context, host)
         onStage?.invoke("constructEnd")
         onStage?.invoke("setContentStart")
-        val view = mounted.view.apply { setContent(content) }
+        val view = mounted.view.apply {
+            consumeInsets?.let { consumeWindowInsets = it }
+            setContent(content)
+        }
         onStage?.invoke("setContentEnd")
         child = mounted
         onStage?.invoke("attachStart")

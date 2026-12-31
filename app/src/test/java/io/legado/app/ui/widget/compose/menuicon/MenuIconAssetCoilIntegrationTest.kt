@@ -4,6 +4,9 @@ import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.util.Base64
+import coil3.memory.MemoryCache
+import kotlinx.coroutines.CancellationException
 import coil3.BitmapImage
 import coil3.decode.DataSource
 import coil3.request.CachePolicy
@@ -27,6 +30,7 @@ import org.robolectric.annotation.GraphicsMode
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 
 /** Actual local Coil + asset-store integration, with only synthetic fixtures. */
 @RunWith(RobolectricTestRunner::class)
@@ -106,5 +110,83 @@ class MenuIconAssetCoilIntegrationTest {
         assertTrue(runCatching { store.saveStream { ByteArrayInputStream(broken) } }.isFailure)
         assertEquals(fileCount, directory.listFiles()!!.size)
         assertTrue(directory.listFiles()!!.none { it.name.endsWith(".part") })
+    }
+    @Test fun actualColdStaleReceiptCannotCacheChangedBytesButWarmIdentityRemainsCorrect() = runBlocking {
+        val context=RuntimeEnvironment.getApplication()
+        val directory=temp.newFolder("receipt-race")
+        val store=MenuIconAssetStore(directory,context.contentResolver,{ _,_,_ -> true })
+        // Same valid PNG encoded length; only original pixels differ.
+        val red=Base64.decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAGUlEQVR4AQEOAPH/AP8AAP8AAAD/AAD/AAAf7gP9ii433QAAAABJRU5ErkJggg==",Base64.DEFAULT)
+        val blue=Base64.decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAGUlEQVR4AQEOAPH/AAAA/wAA/wAAAP8AAP8X9gP9z4n3RAAAAABJRU5ErkJggg==",Base64.DEFAULT)
+        assertEquals(red.size,blue.size)
+        val file=File(directory,"legacy.png")
+        val stamp=1700000000000L
+        fun replace(bytes:ByteArray) {
+            file.writeBytes(bytes)
+            assertTrue(file.setLastModified(stamp))
+        }
+        val loader=MenuIconDependencies.get(context)
+        val cache=checkNotNull(loader.memoryCache)
+        fun activeTemps()=context.cacheDir.listFiles().orEmpty().filter {
+            it.name.startsWith(VerifiedMenuIconFetcher.TEMP_PREFIX)
+        }.map { it.name }.toSet()
+        val before=activeTemps()
+        replace(red)
+        val original=checkNotNull(store.snapshot(file.path))
+        val oldAsset=MenuIconLocalAsset(original.path,original.revision)
+        val oldRequest=menuIconRequest(context,oldAsset,2,2)
+        val oldKey=MemoryCache.Key(checkNotNull(oldRequest.memoryCacheKey))
+        assertNull(cache[oldKey])
+
+        // Real cold request after source was overwritten, even with same stamp/size.
+        replace(blue)
+        val stale=loader.execute(oldRequest) as ErrorResult
+        assertTrue(stale.throwable.message.orEmpty().contains("receipt content changed"))
+        assertNull(cache[oldKey])
+        assertEquals(before,activeTemps())
+
+        val replacement=checkNotNull(store.snapshot(file.path))
+        val newAsset=MenuIconLocalAsset(replacement.path,replacement.revision)
+        assertNotEquals(oldAsset.revision,newAsset.revision)
+        val newRequest=menuIconRequest(context,newAsset,2,2)
+        val newKey=MemoryCache.Key(checkNotNull(newRequest.memoryCacheKey))
+        val decoded=loader.execute(newRequest) as SuccessResult
+        assertEquals(Color.BLUE,(decoded.image as BitmapImage).bitmap.getPixel(1,1))
+        assertEquals(before,activeTemps())
+        // Warm cache must retain its own actual bytes under its own receipt.
+        replace(red)
+        val warm=loader.execute(newRequest) as SuccessResult
+        assertEquals(DataSource.MEMORY_CACHE,warm.dataSource)
+        assertEquals(Color.BLUE,(warm.image as BitmapImage).bitmap.getPixel(1,1))
+        assertEquals(before,activeTemps())
+        cache.remove(newKey)
+        assertTrue(loader.execute(newRequest) is ErrorResult)
+        assertNull(cache[newKey])
+        assertEquals(before,activeTemps())
+        val latest=loader.execute(menuIconRequest(context,oldAsset,2,2)) as SuccessResult
+        assertEquals(Color.RED,(latest.image as BitmapImage).bitmap.getPixel(1,1))
+        assertEquals(before,activeTemps())
+    }
+
+    @Test fun boundedReceiptCopyRejectsLengthAndPropagatesCancellation() = runBlocking {
+        val digest="0f7765869d223939f02d7dd514fb591face3ce6f938e944d95762ed6c2184979"
+        val revision="sha256:$digest:1700000000000:82"
+        val bytes=Base64.decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAGUlEQVR4AQEOAPH/AP8AAP8AAAD/AAD/AAAf7gP9ii433QAAAABJRU5ErkJggg==",Base64.DEFAULT)
+        val copied=ByteArrayOutputStream()
+        copyVerifiedMenuIconReceipt(bytes.inputStream(),copied,revision)
+        assertArrayEquals(bytes,copied.toByteArray())
+        val tooLong=ByteArrayOutputStream()
+        val failure=runCatching { copyVerifiedMenuIconReceipt((bytes+byteArrayOf(0)).inputStream(),tooLong,revision) }.exceptionOrNull()
+        assertTrue(failure is java.io.IOException)
+        assertTrue(tooLong.size()<=bytes.size)
+        val cancelling=object:InputStream(){
+            override fun read():Int=throw CancellationException("synthetic copy cancellation")
+            override fun read(b:ByteArray,off:Int,len:Int):Int=throw CancellationException("synthetic copy cancellation")
+        }
+        val cancelled=runCatching { copyVerifiedMenuIconReceipt(cancelling,ByteArrayOutputStream(),revision) }.exceptionOrNull()
+        assertTrue(cancelled is CancellationException)
+        val oversized="sha256:$digest:0:${MenuIconAssetStore.MAX_BYTES+1}"
+        assertTrue(runCatching { copyVerifiedMenuIconReceipt(bytes.inputStream(),ByteArrayOutputStream(),oversized) }
+            .exceptionOrNull() is java.io.IOException)
     }
 }

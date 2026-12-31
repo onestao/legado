@@ -8,8 +8,6 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
 import android.view.LayoutInflater
-import android.view.Menu
-import android.view.MenuItem
 import android.view.View
 import android.view.WindowManager
 import android.view.textclassifier.TextClassifier
@@ -31,9 +29,13 @@ import com.shuyu.gsyvideoplayer.listener.GSYSampleCallBack
 import io.legado.app.R
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.media.MediaRouteHeader
+import io.legado.app.ui.media.videoHeaderActions
 import io.legado.app.base.VMBaseActivity
 import io.legado.app.constant.BookType
 import io.legado.app.constant.EventBus
@@ -60,7 +62,6 @@ import io.legado.app.help.webView.WebViewPool
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.backgroundColor
-import io.legado.app.lib.theme.primaryTextColor
 import io.legado.app.lib.theme.secondaryTextColor
 import io.legado.app.model.VideoPlay
 import io.legado.app.service.VideoPlayService
@@ -89,7 +90,6 @@ import io.legado.app.utils.openUrl
 import io.legado.app.utils.sendToClip
 import io.legado.app.utils.setHtml
 import io.legado.app.utils.setMarkdown
-import io.legado.app.utils.setTintMutate
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.startActivity
 import io.legado.app.utils.toastOnUi
@@ -117,7 +117,8 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
     override val viewModel by viewModels<VideoPlayerViewModel>()
     private val bookInfoViewModel by viewModels<BookInfoViewModel>()
     private val playerView: VideoPlayer by lazy { binding.playerView }
-    private var starMenuItem: MenuItem? = null
+    private var headerTitle by mutableStateOf("")
+    private var headerRevision by mutableIntStateOf(0)
     private val shelfExitRequestGate = ShelfExitRequestGate()
     private var initIntroView = false
     private val introTextView by lazy {
@@ -158,19 +159,18 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
     private var preparedVideoStarted = false
     private var detailTabIndex by mutableIntStateOf(0)
     private var orientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-    private var menuCustomBtn: MenuItem? = null
     private val bookSourceEditResult =
         registerForActivityResult(StartActivityContract(BookSourceEditActivity::class.java)) {
             if (it.resultCode == RESULT_OK) {
-                viewModel.upSource {
-                    menuCustomBtn?.isVisible = (VideoPlay.source as? BookSource)?.customButton == true
-                }
+                viewModel.upSource()
+                refreshHeaderActions()
             }
         }
     private val rssSourceEditResult =
         registerForActivityResult(StartActivityContract(RssSourceEditActivity::class.java)) {
             if (it.resultCode == RESULT_OK) {
                 viewModel.upSource()
+                refreshHeaderActions()
             }
         }
     private val tocActivityResult = registerForActivityResult(TocActivityResult()) {
@@ -197,6 +197,9 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
 
     @OptIn(UnstableApi::class)
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        headerTitle = title?.toString().orEmpty()
+        setupMediaHeader()
+        viewModel.upStarMenuData.observe(this) { refreshHeaderActions() }
         playerView.enlargeImageRes = R.drawable.ic_fullscreen
         isNew = intent.getBooleanExtra("isNew", true)
         setupPlayerView()
@@ -207,7 +210,7 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
                 VideoPlay.singleUrl = true
             }
             intent.getStringExtra("videoTitle")?.let {
-                binding.titleBar.title = it
+                headerTitle = it
                 VideoPlay.videoTitle = it
             }
             val sourceKey = intent.getStringExtra("sourceKey")
@@ -232,7 +235,7 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
             VideoPlay.clonePlayState(playerView)
             playerView.setSurfaceToPlay()
             playerView.startAfterPrepared()
-            binding.titleBar.title = VideoPlay.videoTitle
+            headerTitle = VideoPlay.videoTitle.orEmpty()
             initView()
         }
         upView()
@@ -254,10 +257,10 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
         if (!VideoPlay.initSource(sourceKey, sourceType, bookUrl, null)) return false
         if (VideoPlay.book == null || VideoPlay.toc.isNullOrEmpty()) return false
         intent.getStringExtra("videoTitle")?.takeIf { it.isNotBlank() }?.let {
-            binding.titleBar.title = it
+            headerTitle = it
             VideoPlay.videoTitle = it
         } ?: run {
-            binding.titleBar.title = VideoPlay.book?.name
+            headerTitle = VideoPlay.book?.name.orEmpty()
         }
         VideoPlay.startPlay(playerView)
         VideoPlay.saveRead()
@@ -266,7 +269,7 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
     }
 
     private fun initView() {
-        viewModel.upStarMenuData.observe(this) { upStarMenu() }
+        refreshHeaderActions()
         binding.root.setBackgroundColor(backgroundColor)
         val book = VideoPlay.book
         if (book == null) {
@@ -310,7 +313,7 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
             if (preparedVideoStarted) {
                 return@observe
             }
-            binding.titleBar.title = book.name
+            headerTitle = book.name
             VideoPlay.book = book
             VideoPlay.source = bookInfoViewModel.bookSource
             VideoPlay.inBookshelf = bookInfoViewModel.inBookshelf
@@ -662,12 +665,17 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
             } else {
                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE //横屏
             }
-            supportActionBar?.hide()
+            // This Compose route owns the header, not an ActionBar.
+            // Release any active popup before the native fullscreen transition.
+            binding.composeHeader.gone()
+            binding.composeHeader.setContent {}
+            binding.composeHeader.disposeComposition()
             binding.bottomPanel.gone()
             playerView.startWindowFullscreen(this, false, false)
         } else {
             requestedOrientation = orientation
-            supportActionBar?.show()
+            binding.composeHeader.visible()
+            setupMediaHeader()
             if (VideoPlay.book != null) {
                 binding.bottomPanel.visible()
                 selectVideoDetailTab(detailTabIndex)
@@ -758,43 +766,36 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
         })
     }
 
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.video_play, menu)
-        return super.onCompatCreateOptionsMenu(menu)
-    }
-
-    override fun onPrepareOptionsMenu(menu: Menu): Boolean {
-        menuCustomBtn = menu.findItem(R.id.menu_custom_btn)?.also {
-            it.isVisible = (VideoPlay.source as? BookSource)?.customButton == true
-        }
-        starMenuItem = menu.findItem(R.id.menu_rss_star)
-        upStarMenu()
-        return super.onPrepareOptionsMenu(menu)
-    }
-
-    private fun upStarMenu() {
-        if (VideoPlay.rssStar != null) {
-            starMenuItem?.isVisible = true
-            starMenuItem?.setIcon(R.drawable.ic_star)
-            starMenuItem?.setTitle(R.string.in_favorites)
-            starMenuItem?.icon?.setTintMutate(primaryTextColor)
-        } else if(VideoPlay.rssRecord != null) {
-            starMenuItem?.isVisible = true
-            starMenuItem?.setIcon(R.drawable.ic_star_border)
-            starMenuItem?.setTitle(R.string.out_favorites)
-            starMenuItem?.icon?.setTintMutate(primaryTextColor)
-        } else {
-            starMenuItem?.isVisible = false
+    private fun setupMediaHeader() {
+        binding.composeHeader.consumeWindowInsets = false
+        binding.composeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.composeHeader.setContent {
+            LegadoComposeTheme {
+                headerRevision
+                MediaRouteHeader(
+                    title = headerTitle,
+                    actions = videoHeaderActions(
+                        custom = (VideoPlay.source as? BookSource)?.customButton == true,
+                        inFavorites = VideoPlay.rssStar != null,
+                        hasRecord = VideoPlay.rssRecord != null,
+                        login = !VideoPlay.source?.loginUrl.isNullOrBlank(),
+                    ),
+                    onBack = { supportFinishAfterTransition() },
+                    onAction = ::onMediaHeaderAction,
+                )
+            }
         }
     }
 
-    override fun onMenuOpened(featureId: Int, menu: Menu): Boolean {
-        menu.findItem(R.id.menu_login)?.isVisible = !VideoPlay.source?.loginUrl.isNullOrBlank()
-        return super.onMenuOpened(featureId, menu)
+    private fun refreshHeaderActions() { headerRevision++ }
+
+    override fun onResume() {
+        super.onResume()
+        refreshHeaderActions()
     }
 
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
+    private fun onMediaHeaderAction(id: Int) {
+        when (id) {
             R.id.menu_custom_btn -> {
                 (VideoPlay.source as? BookSource)?.let {source ->
                     VideoPlay.book?.let { book ->
@@ -834,7 +835,7 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
                 val url = VideoPlay.videoUrl
                 if (url.isNullOrBlank()){
                     this.toastOnUi("暂无播放地址")
-                    return true
+                    return
                 }
                 VideoPlay.book?.let {
                     SourceCallBack.callBackBtn(
@@ -854,7 +855,7 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
                 val url = VideoPlay.videoUrl
                 if (url.isNullOrBlank()){
                     this.toastOnUi("暂无播放地址")
-                    return true
+                    return
                 }
                 val intent = Intent(Intent.ACTION_VIEW).apply {
                     setDataAndType(url.toUri(), "video/*")
@@ -874,7 +875,6 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
 
             R.id.menu_log -> showDialogFragment<AppLogDialog>()
         }
-        return super.onCompatOptionsItemSelected(item)
     }
 
     private fun startFloatingWindow() {
@@ -891,7 +891,7 @@ class VideoPlayerActivity : VMBaseActivity<ActivityVideoPlayerBinding, VideoPlay
     override fun observeLiveBus() {
 
         observeEventSticky<String>(EventBus.VIDEO_SUB_TITLE) {
-            binding.titleBar.title = it
+            headerTitle = it
         }
 
         observeEvent<ArrayList<Int>>(EventBus.UP_VIDEO_INFO) {

@@ -28,11 +28,14 @@ import io.legado.app.help.source.getSourceType
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.theme.applyUiBodyTypefaceDeep
 import io.legado.app.lib.theme.bottomBackground
+import io.legado.app.lib.theme.primaryColor
 import io.legado.app.lib.theme.secondaryTextColor
 import io.legado.app.lib.theme.uiTypeface
 import io.legado.app.model.ReadBook
 import io.legado.app.model.ReadManga
 import io.legado.app.ui.browser.WebViewActivity
+import io.legado.app.ui.media.MediaRouteHeader
+import io.legado.app.ui.media.mangaHeaderActions
 import io.legado.app.ui.widget.compose.*
 import io.legado.app.utils.activity
 import io.legado.app.utils.applyNavigationBarPadding
@@ -50,6 +53,19 @@ class MangaMenu @JvmOverloads constructor(context:Context,attrs:AttributeSet?=nu
     private var closing:Long?=null
     private var maximum by mutableIntStateOf(0)
     private var progress by mutableIntStateOf(0)
+    private var headerTitle by mutableStateOf("")
+    private val headerComposition = ReaderMenuComposition(binding.mangaHeader, LayoutParams.WRAP_CONTENT, consumeInsets = false) {
+        LegadoComposeTheme {
+            MediaRouteHeader(
+                title = headerTitle,
+                actions = mangaHeaderActions(),
+                onBack = { if (closing == null) activity?.supportFinishAfterTransition() },
+                onAction = { id -> if (closing == null) callBack.onMangaHeaderAction(id) },
+                forceOpaque = true,
+                onTitleClick = { if (closing == null) callBack.openBookInfoActivity() },
+            )
+        }
+    }
     private val menuComposition = ReaderMenuComposition(binding.bottomMenu, LayoutParams.WRAP_CONTENT) {
         LegadoComposeTheme { BottomControls() }
     }
@@ -58,6 +74,7 @@ class MangaMenu @JvmOverloads constructor(context:Context,attrs:AttributeSet?=nu
         binding.tvChapterName.setTextColor(context.secondaryTextColor)
         binding.tvChapterUrl.setTextColor(context.secondaryTextColor)
         if(AppConfig.isEInkMode) binding.titleBar.setBackgroundResource(R.drawable.bg_eink_border_bottom)
+        else binding.titleBar.setBackgroundColor(context.primaryColor)
         if(AppConfig.showReadTitleBarAddition) binding.titleBarAddition.visible() else binding.titleBarAddition.gone()
         binding.bottomMenu.applyNavigationBarPadding()
         bindEvent()
@@ -68,6 +85,8 @@ class MangaMenu @JvmOverloads constructor(context:Context,attrs:AttributeSet?=nu
         val motion=readerMotionEnabled(context,anim)
         binding.titleBar.animate().cancel(); binding.bottomMenu.animate().cancel()
         visibility=VISIBLE; binding.titleBar.visibility=VISIBLE; binding.bottomMenu.visibility=VISIBLE
+        headerTitle = activity?.title?.toString().orEmpty()
+        headerComposition.mount()
         menuComposition.mount()
         binding.tvSourceAction.text=ReadManga.bookSource?.bookSourceName ?: context.getString(R.string.book_source)
         binding.tvSourceAction.isGone=false
@@ -102,6 +121,7 @@ class MangaMenu @JvmOverloads constructor(context:Context,attrs:AttributeSet?=nu
         if(closing!=token||!epoch.consume(token))return
         closing=null; visibility=INVISIBLE; binding.titleBar.visibility=INVISIBLE; binding.bottomMenu.visibility=INVISIBLE
         binding.titleBar.translationY=0f; binding.bottomMenu.translationY=0f
+        headerComposition.unmount()
         menuComposition.unmount()
         canShowMenu=false; callBack.upSystemUiVisibility(false)
     }
@@ -110,14 +130,12 @@ class MangaMenu @JvmOverloads constructor(context:Context,attrs:AttributeSet?=nu
         binding.titleBar.animate().cancel(); binding.bottomMenu.animate().cancel()
         binding.titleBar.translationY=0f; binding.bottomMenu.translationY=0f
         visibility=INVISIBLE; canShowMenu=false
+        headerComposition.unmount()
         menuComposition.unmount()
         super.onDetachedFromWindow()
     }
     private fun bindEvent()=binding.run {
         vwMenuBg.setOnClickListener { runMenuOut() }
-        titleBar.toolbar.setOnClickListener {
-            callBack.openBookInfoActivity()
-        }
         val chapterViewClickListener = OnClickListener {
             val url = tvChapterUrl.text.toString().trim()
             if (url.isBlank()) return@OnClickListener
@@ -149,6 +167,8 @@ class MangaMenu @JvmOverloads constructor(context:Context,attrs:AttributeSet?=nu
         tvChapterUrl.setOnLongClickListener(chapterViewLongClickListener)
 
     }
+    fun updateMenuTitle(title: CharSequence?) { headerTitle = title?.toString().orEmpty() }
+
     fun upSeekBar(value:Int,count:Int) {
         maximum=if(count<=0)0 else count-1
         progress=clampMangaMenuPage(value,count)
@@ -190,6 +210,7 @@ class MangaMenu @JvmOverloads constructor(context:Context,attrs:AttributeSet?=nu
         }
     }
     interface CallBack {
+        fun onMangaHeaderAction(id: Int)
         fun openBookInfoActivity()
         fun openMangaConfig()
         fun upSystemUiVisibility(menuIsVisible: Boolean)

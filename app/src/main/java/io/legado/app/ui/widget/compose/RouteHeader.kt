@@ -2,6 +2,7 @@ package io.legado.app.ui.widget.compose
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Box
@@ -38,7 +39,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
@@ -51,6 +56,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.legado.app.R
@@ -63,6 +69,9 @@ import io.legado.app.lib.theme.transparentNavBar
 import io.legado.app.ui.widget.compose.menuicon.MenuIcon
 import io.legado.app.ui.widget.compose.menuicon.MenuIconColors
 import io.legado.app.ui.widget.compose.menuicon.MenuIconView
+import kotlin.math.ceil
+import kotlin.math.floor
+import android.view.View
 
 internal data class RouteHeaderAction(
     val label: String,
@@ -73,8 +82,36 @@ internal data class RouteHeaderAction(
     val enabled: Boolean = true,
     val checked: Boolean? = null,
     val children: List<RouteHeaderAction> = emptyList(),
+    val iconTint: Color? = null,
     val onClick: () -> Unit = {},
+    val onAnchoredClick: ((RouteHeaderAnchor) -> Unit)? = null,
+    val onAnchoredLongClick: ((RouteHeaderAnchor) -> Unit)? = null,
 )
+
+/** A real Compose action's exact bounds in its actual window, not a dummy
+ * platform image view. Leases can outlive an asynchronous data request. */
+internal class RouteHeaderAnchor internal constructor(
+    val host: View,
+    val boundsInWindow: IntRect,
+    private val current: () -> Boolean,
+) {
+    fun isCurrent(): Boolean = current()
+}
+
+private class RouteHeaderGeometry {
+    var coordinates: LayoutCoordinates? = null
+    var lastBounds: IntRect? = null
+}
+
+private fun routeHeaderBounds(coordinates: LayoutCoordinates?): IntRect? {
+    val layout = coordinates?.takeIf { it.isAttached } ?: return null
+    val bounds = layout.boundsInWindow()
+    if (!bounds.left.isFinite() || !bounds.top.isFinite() ||
+        !bounds.right.isFinite() || !bounds.bottom.isFinite() ||
+        bounds.width <= 0f || bounds.height <= 0f) return null
+    return IntRect(floor(bounds.left).toInt(), floor(bounds.top).toInt(),
+        ceil(bounds.right).toInt(), ceil(bounds.bottom).toInt())
+}
 
 /** Native route-owned header. Caller owns navigation and action callbacks; no
  * ActionBar/Menu/Toolbar is installed. Parent owns horizontal/bottom insets. */
@@ -85,19 +122,28 @@ internal fun RouteHeader(
     actions: List<RouteHeaderAction> = emptyList(),
     modifier: Modifier = Modifier,
     onOverflowOpening: (() -> Unit)? = null,
+    subtitle: String? = null,
+    foregroundOverride: Color? = null,
+    backgroundOverride: Color? = null,
+    forceOpaque: Boolean = false,
+    onTitleClick: (() -> Unit)? = null,
+    titleContentOverride: @Composable (() -> Unit)? = null,
+    showOverflowIcons: Boolean = true,
 ) {
     val context = LocalContext.current
+    val anchorHost = LocalView.current
     val eInk = AppConfig.isEInkMode
-    val foreground = Color(context.titleTextColor)
-    val background = when {
+    val foreground = foregroundOverride ?: Color(context.titleTextColor)
+    val background = backgroundOverride ?: when {
         eInk -> colorResource(R.color.white)
-        context.transparentNavBar -> Color.Transparent
+        context.transparentNavBar && !forceOpaque -> Color.Transparent
         else -> Color(context.primaryColor)
     }
     val iconColors = MenuIconColors(normal = foreground, selected = foreground)
     val overflowColors = MenuIconColors(normal = Color(context.primaryTextColor), selected = Color(context.primaryTextColor))
     val elevation = with(LocalDensity.current) { context.elevation.toDp() }
-    val shadowModifier = if (!eInk && !context.transparentNavBar) Modifier.shadow(elevation) else Modifier
+    val shadowModifier = if (!eInk && (backgroundOverride?.let { it.alpha > 0f }
+            ?: (!context.transparentNavBar || forceOpaque))) Modifier.shadow(elevation) else Modifier
     val backLabel = stringResource(R.string.go_back)
     val overflowLabel = stringResource(R.string.more_menu)
 
@@ -124,6 +170,13 @@ internal fun RouteHeader(
             // legacy About/BookInfo actions have fixed order and no dynamic IDs.
             val ids = routeHeaderKeys(actions.map { it.id })
             val childIds = actions.map { parent ->
+                // Only actual inline leaf icons can provide a spatial anchor.
+                if (parent.onAnchoredClick != null || parent.onAnchoredLongClick != null) {
+                    require(parent.placement == RouteHeaderPlacement.ALWAYS &&
+                        parent.icon != null && parent.children.isEmpty() && parent.id != null) {
+                        "Anchored route header actions require a stable inline leaf icon"
+                    }
+                }
                 require(parent.children.none { it.children.isNotEmpty() }) { "Nested route header submenu depth exceeds one" }
                 routeHeaderKeys(parent.children.map { it.id })
             }
@@ -136,14 +189,19 @@ internal fun RouteHeader(
             val currentInline by rememberUpdatedState(layout.inline.mapTo(hashSetOf()) { ids[it] })
             val currentOverflow by rememberUpdatedState(layout.overflow.mapTo(hashSetOf()) { ids[it] })
             var ownerActive by remember { mutableStateOf(false) }
-            DisposableEffect(Unit) {
+            val anchorLease = remember(anchorHost) { RouteHeaderAnchorLease() }
+            DisposableEffect(anchorHost, anchorLease) {
                 ownerActive = true
-                onDispose { ownerActive = false }
+                onDispose {
+                    anchorLease.revoke()
+                    ownerActive = false
+                }
             }
             // A change of menu membership or placement invalidates the old popup
             // and stale click closures. Check-state updates alone keep it open.
             val menuEpoch = remember(layout.inline.map { ids[it] }, layout.overflow.map { ids[it] },
-                ids.zip(childIds), actions.map { Triple(it.visible, it.enabled, it.children.map { child -> child.visible to child.enabled }) }) { Any() }
+                ids.zip(childIds), actions.map { Triple(it.visible, it.enabled, it.children.map { child -> child.visible to child.enabled }) },
+                actions.map { (it.onAnchoredClick != null) to (it.onAnchoredLongClick != null) }) { Any() }
             val currentEpoch by rememberUpdatedState(menuEpoch)
             var popup by remember(menuEpoch) { mutableStateOf<RouteHeaderPopup?>(null) }
             // Editor owners prepare their real menu state synchronously on the
@@ -169,6 +227,7 @@ internal fun RouteHeader(
             fun choose(id: RouteHeaderKey, fromOverflow: Boolean, expectedPopup: RouteHeaderPopup? = null) {
                 if (openingRequest != null || menuEpoch !== currentEpoch || popup !== expectedPopup) return
                 val state = routeHeaderActionAt(ownerActive, rootKeys(fromOverflow), currentStates, id) ?: return
+                anchorLease.revoke()
                 if (state.children.isNotEmpty()) {
                     if (state.children.values.any { it.visible }) popup = RouteHeaderPopup(fromOverflow, id)
                 } else {
@@ -184,8 +243,35 @@ internal fun RouteHeader(
                 val action = currentActions[parent] ?: return
                 val index = routeHeaderKeys(action.children.map { it.id }).indexOf(child)
                 if (index < 0) return
+                anchorLease.revoke()
                 popup = null
                 action.children[index].onClick()
+            }
+            fun anchoredAction(
+                id: RouteHeaderKey,
+                longPress: Boolean,
+                coordinates: () -> LayoutCoordinates?,
+            ) {
+                if (openingRequest != null || popup != null || menuEpoch !== currentEpoch ||
+                    !routeHeaderCanDispatch(ownerActive, currentInline, currentStates, id)) return
+                val action = currentActions[id] ?: return
+                val callback = if (longPress) action.onAnchoredLongClick else action.onAnchoredClick
+                if (callback == null || !anchorHost.isAttachedToWindow || !anchorHost.isShown) return
+                val window = anchorHost.windowToken ?: return
+                val root = anchorHost.rootView
+                val bounds = routeHeaderBounds(coordinates()) ?: return
+                val token = anchorLease.issue()
+                val anchor = RouteHeaderAnchor(anchorHost, bounds) {
+                    val latest = currentActions[id]
+                    val stillAnchored = if (longPress) latest?.onAnchoredLongClick != null else latest?.onAnchoredClick != null
+                    anchorLease.isCurrent(token) && menuEpoch === currentEpoch &&
+                        routeHeaderCanDispatch(ownerActive, currentInline, currentStates, id) &&
+                        stillAnchored && popup == null && openingRequest == null &&
+                        anchorHost.isAttachedToWindow && anchorHost.isShown &&
+                        anchorHost.rootView === root && anchorHost.windowToken == window &&
+                        routeHeaderBounds(coordinates()) == bounds
+                }
+                if (anchor.isCurrent()) callback(anchor)
             }
             val submenuContent: @Composable (RouteHeaderKey, RouteHeaderPopup) -> Unit = { parentId, opened ->
                 val parentIndex = ids.indexOf(parentId)
@@ -196,7 +282,7 @@ internal fun RouteHeader(
                             if (action.visible) {
                                 val id = childIds[parentIndex][index]
                                 key(id) {
-                                    RouteHeaderMenuItem(action, overflowColors) { chooseChild(parentId, id, opened) }
+                                    RouteHeaderMenuItem(action, overflowColors, showIcon = showOverflowIcons) { chooseChild(parentId, id, opened) }
                                 }
                             }
                         }
@@ -204,28 +290,71 @@ internal fun RouteHeader(
                 }
             }
             val backAction: () -> Unit = {
+                anchorLease.revoke()
                 openingRequest = null
                 onBack()
             }
             val titleContent: @Composable () -> Unit = {
-                Text(
-                    text = title,
-                    modifier = Modifier.padding(horizontal = 8.dp),
-                    color = foreground,
-                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (titleContentOverride != null) {
+                    titleContentOverride()
+                } else if (subtitle.isNullOrEmpty()) {
+                    Text(
+                        text = title,
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                        color = foreground,
+                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else {
+                    Column(Modifier.padding(horizontal = 8.dp)) {
+                        Text(title, color = foreground,
+                            style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(subtitle, color = foreground,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
             }
+            // Only the actual title region owns title taps; a native input
+            // slot retains its own focus, IME and interaction owner.
+            val titleInteraction = if (onTitleClick != null && titleContentOverride == null)
+                Modifier.heightIn(min = 56.dp).clickable(role = Role.Button, onClick = onTitleClick)
+            else Modifier
             val actionContent: @Composable () -> Unit = {
                 layout.inline.forEach { index ->
                     val action = actions[index]
                     val id = ids[index]
                     key(id) {
-                        Box {
+                        val hasAnchor = action.onAnchoredClick != null || action.onAnchoredLongClick != null
+                        val geometry = if (hasAnchor) remember(anchorHost, id) { RouteHeaderGeometry() } else null
+                        if (geometry != null) {
+                            DisposableEffect(geometry) {
+                                onDispose {
+                                    geometry.coordinates = null
+                                    geometry.lastBounds = null
+                                    anchorLease.revoke()
+                                }
+                            }
+                        }
+                        Box(if (geometry != null) Modifier.onGloballyPositioned {
+                            val bounds = routeHeaderBounds(it)
+                            // Invalidate even A→B→A layout changes, not only
+                            // a different geometry at the eventual callback.
+                            if (geometry.lastBounds != bounds) anchorLease.revoke()
+                            geometry.lastBounds = bounds
+                            geometry.coordinates = it
+                        } else Modifier) {
                             val icon = action.icon
-                            if (icon != null) RouteHeaderIcon(action.label, icon, iconColors,
-                                enabled = action.enabled, checked = action.checked) { choose(id, false) }
+                            if (icon != null) RouteHeaderIcon(action.label, icon, iconColors.withActionTint(action.iconTint),
+                                enabled = action.enabled, checked = action.checked,
+                                onLongClick = if (action.onAnchoredLongClick != null) {
+                                    { anchoredAction(id, true) { geometry?.coordinates } }
+                                } else null) {
+                                    if (action.onAnchoredClick != null) anchoredAction(id, false) { geometry?.coordinates }
+                                    else choose(id, false)
+                                }
                             else RouteHeaderText(action, with(density) { widths[index].toDp() }, foreground) {
                                 choose(id, false)
                             }
@@ -245,6 +374,7 @@ internal fun RouteHeader(
                                     popup != null || openingRequest != null, menuEpoch === currentEpoch,
                                 )
                             ) {
+                                anchorLease.revoke()
                                 if (onOverflowOpening == null) {
                                     // Unchanged immediate path for existing route owners.
                                     popup = RouteHeaderPopup(fromOverflow = true)
@@ -265,7 +395,7 @@ internal fun RouteHeader(
                                         val action = actions[index]
                                         val id = ids[index]
                                         key(id) {
-                                            RouteHeaderMenuItem(action, overflowColors) { choose(id, true, opened) }
+                                            RouteHeaderMenuItem(action, overflowColors, showIcon = showOverflowIcons) { choose(id, true, opened) }
                                         }
                                     }
                                 } else {
@@ -285,7 +415,7 @@ internal fun RouteHeader(
                 Column(Modifier.fillMaxWidth()) {
                     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
                         RouteHeaderIcon(backLabel, painterResource(R.drawable.ic_arrow_back), iconColors, onClick = backAction)
-                        Box(Modifier.weight(1f)) { titleContent() }
+                        Box(Modifier.weight(1f).then(titleInteraction), contentAlignment = Alignment.CenterStart) { titleContent() }
                     }
                     Row(
                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -295,7 +425,7 @@ internal fun RouteHeader(
             } else {
                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
                     RouteHeaderIcon(backLabel, painterResource(R.drawable.ic_arrow_back), iconColors, onClick = backAction)
-                    Box(Modifier.weight(1f)) { titleContent() }
+                    Box(Modifier.weight(1f).then(titleInteraction), contentAlignment = Alignment.CenterStart) { titleContent() }
                     actionContent()
                 }
             }
@@ -307,15 +437,15 @@ internal fun RouteHeader(
 private class RouteHeaderPopup(val fromOverflow: Boolean, val parent: RouteHeaderKey? = null)
 
 @Composable
-private fun RouteHeaderMenuItem(action: RouteHeaderAction, colors: MenuIconColors, onClick: () -> Unit) {
+private fun RouteHeaderMenuItem(action: RouteHeaderAction, colors: MenuIconColors, showIcon: Boolean = true, onClick: () -> Unit) {
     val icon = action.icon
     val checked = action.checked
     DropdownMenuItem(
         text = { Text(action.label) },
         modifier = Modifier.semantics { checked?.let { selected = it } },
         enabled = action.enabled,
-        leadingIcon = if (icon != null) ({
-            MenuIconView(MenuIcon.Painted(icon), colors = colors, enabled = action.enabled)
+        leadingIcon = if (showIcon && icon != null) ({
+            MenuIconView(MenuIcon.Painted(icon), colors = colors.withActionTint(action.iconTint), enabled = action.enabled)
         }) else null,
         trailingIcon = if (checked != null) ({
             if (checked) MenuIconView(
@@ -326,6 +456,9 @@ private fun RouteHeaderMenuItem(action: RouteHeaderAction, colors: MenuIconColor
     )
 }
 
+private fun MenuIconColors.withActionTint(tint: Color?): MenuIconColors =
+    tint?.let { copy(normal = it, selected = it) } ?: this
+
 @Composable
 private fun RouteHeaderIcon(
     label: String,
@@ -333,17 +466,25 @@ private fun RouteHeaderIcon(
     colors: MenuIconColors,
     enabled: Boolean = true,
     checked: Boolean? = null,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
-    IconButton(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = Modifier.size(48.dp).semantics {
-            contentDescription = label
-            checked?.let { selected = it }
-        },
-    ) {
-        MenuIconView(icon = MenuIcon.Painted(painter), colors = colors, enabled = enabled)
+    val semantics = Modifier.size(48.dp).semantics {
+        contentDescription = label
+        checked?.let { selected = it }
+    }
+    if (onLongClick == null) {
+        IconButton(onClick = onClick, enabled = enabled, modifier = semantics) {
+            MenuIconView(icon = MenuIcon.Painted(painter), colors = colors, enabled = enabled)
+        }
+    } else {
+        // One real target, including TalkBack long-click semantics. Do not
+        // overlay a click-only IconButton or a platform actionView.
+        Box(semantics.combinedClickable(enabled = enabled, role = Role.Button,
+            onClick = onClick, onLongClick = onLongClick),
+            contentAlignment = Alignment.Center) {
+            MenuIconView(icon = MenuIcon.Painted(painter), colors = colors, enabled = enabled)
+        }
     }
 }
 

@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.view.KeyEvent
 import android.view.Menu
 import android.view.MenuItem
+import androidx.appcompat.widget.PopupMenu
 import android.view.WindowManager
 import android.view.animation.LinearInterpolator
 import androidx.activity.viewModels
@@ -216,6 +217,11 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
     }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        // Keep the exact old MenuItem state machine for the fourteen selector
+        // commands, but never attach/render a second Toolbar or PopupMenu.
+        val model = PopupMenu(this, binding.mangaMenu).menu
+        menuInflater.inflate(R.menu.book_manga, model)
+        upMenu(model)
         ReadManga.register(this)
         Backup.autoBack(this)
         upSystemUiVisibility(false)
@@ -320,6 +326,7 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
     override fun upContent() {
         lifecycleScope.launch {
             setTitle(ReadManga.book?.name)
+            binding.mangaMenu.updateMenuTitle(ReadManga.book?.name)
             val data = withContext(IO) { ReadManga.mangaContents }
             val pos = data.pos
             val list = data.items
@@ -517,18 +524,16 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
         updateWindowBrightness(config.l)
     }
 
-    @SuppressLint("StringFormatMatches")
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.book_manga, menu)
-        upMenu(menu)
-        return super.onCompatCreateOptionsMenu(menu)
+    override fun onMangaHeaderAction(id: Int) {
+        val item = mMenu?.findItem(id)?.takeIf { it.isVisible && it.isEnabled } ?: return
+        onMangaMenuItemSelected(item)
     }
 
     /**
      * 菜单
      */
     @SuppressLint("StringFormatMatches", "NotifyDataSetChanged")
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
+    private fun onMangaMenuItemSelected(item: MenuItem) {
         when (item.itemId) {
             R.id.menu_change_source -> {
                 binding.mangaMenu.runMenuOut()
@@ -688,7 +693,6 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
                 mAdapter.enableGray(item.isChecked)
             }
         }
-        return super.onCompatOptionsItemSelected(item)
     }
 
     override fun openBookInfoActivity() {
@@ -829,7 +833,7 @@ class ReadMangaActivity : VMBaseActivity<ActivityMangaBinding, ReadMangaViewMode
 
     private fun triggerMangaMenuItem(id: Int) {
         val item = mMenu?.findItem(id) ?: return
-        onCompatOptionsItemSelected(item)
+        onMangaMenuItemSelected(item)
         mMenu?.let { upMenu(it) }
     }
 

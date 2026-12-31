@@ -16,13 +16,17 @@
         tools:layout_editor_absoluteX="0dp"
         tools:layout_editor_absoluteY="0dp" />
 
-    <io.legado.app.ui.widget.TitleBar
+    <LinearLayout
         android:id="@+id/title_bar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:theme="?attr/actionBarStyle"
-        app:layout_constraintTop_toTopOf="parent"
-        app:opaque="true" >
+        android:orientation="vertical"
+        app:layout_constraintTop_toTopOf="parent">
+
+        <FrameLayout
+            android:id="@+id/manga_header"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content" />
 
         <androidx.constraintlayout.widget.ConstraintLayout
             android:id="@+id/title_bar_addition"
@@ -73,7 +77,7 @@
 
         </androidx.constraintlayout.widget.ConstraintLayout>
 
-    </io.legado.app.ui.widget.TitleBar>
+    </LinearLayout>
 
     <FrameLayout
         android:id="@+id/bottom_menu"

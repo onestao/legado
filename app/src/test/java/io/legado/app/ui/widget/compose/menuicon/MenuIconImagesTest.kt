@@ -14,7 +14,6 @@ import coil3.size.Scale
 import coil3.size.Size
 import coil3.svg.SvgDecoder
 import kotlinx.coroutines.runBlocking
-import java.io.File
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -37,7 +36,7 @@ class MenuIconImagesTest {
         val context = fixtureApplication(28)
         val asset = MenuIconLocalAsset("/not-created/icon.svg", "revision-1")
         val request = menuIconRequest(context, asset, 36, 48)
-        assertEquals(File(asset.path), request.data)
+        assertEquals(asset, request.data)
         assertEquals(Size(36,48), request.sizeResolver.size())
         assertEquals(Scale.FIT, request.scale)
         assertEquals(Precision.EXACT, request.precision)
@@ -83,6 +82,7 @@ class MenuIconImagesTest {
         assertFalse(decoders.any { it is GifDecoder.Factory })
         assertFalse(decoders.any { it is BoundedLegacyMenuGifDecoderFactory })
         // Inspect registry without creating or sending any network request.
+        assertTrue(loader.components.fetcherFactories.any { (factory, _) -> factory is VerifiedMenuIconFetcher.Factory })
         assertFalse(loader.components.fetcherFactories.any { (factory, _) ->
             factory.javaClass.name.startsWith("coil3.network.")
         })

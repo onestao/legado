@@ -2,13 +2,25 @@ package io.legado.app.ui.book.manage
 
 import android.annotation.SuppressLint
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
 import android.view.View
 import android.widget.CheckBox
+import android.widget.FrameLayout
+import android.view.ViewGroup
 import android.widget.LinearLayout
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import io.legado.app.ui.widget.compose.RouteHeader
+import io.legado.app.ui.widget.compose.RouteHeaderAction
+import io.legado.app.ui.widget.compose.RouteHeaderPlacement
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ViewCompositionStrategy
@@ -88,9 +100,15 @@ class BookshelfManageActivity :
     private var listLoaded = false
     private val itemTouchCallback by lazy { ItemTouchCallback(adapter) }
     private var booksFlowJob: Job? = null
-    private var menu: Menu? = null
+    private data class HeaderGroup(val groupId: Long, val title: String, val actionId: Int)
+    private val groupActionIds = mutableMapOf<Long, Int>()
+    private var headerGroups by mutableStateOf<List<HeaderGroup>>(emptyList())
+    private var headerOpenInfo by mutableStateOf(AppConfig.openBookInfoByClickTitle)
+    private var restoreSearchFocus = false
     private val searchView: SearchView by lazy {
-        binding.titleBar.findViewById(R.id.search_view)
+        // The exact legacy input remains native; its Compose slot is business
+        // input, never a menu glyph wrapper or a second Toolbar.
+        layoutInflater.inflate(R.layout.view_search, null, false) as SearchView
     }
     private var books: List<Book>? = null
     private val waitDialog by lazy { WaitDialog(this) }
@@ -127,6 +145,7 @@ class BookshelfManageActivity :
         initOtherView()
         initRecyclerView()
         initSearchView()
+        initHeader()
         initGroupData()
         upBookDataByGroupId()
     }
@@ -145,17 +164,104 @@ class BookshelfManageActivity :
         }
     }
 
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.bookshelf_manage, menu)
-        return super.onCompatCreateOptionsMenu(menu)
+    private fun initHeader() {
+        // Preserve the native TitleBar contract: draw within top insets without
+        // consuming their dispatch to native siblings/body (including API 24–29).
+        binding.composeHeader.consumeWindowInsets = false
+        binding.composeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.composeHeader.setContent {
+            LegadoComposeTheme {
+                RouteHeader(
+                    title = stringResource(R.string.bookshelf_management),
+                    onBack = { supportFinishAfterTransition() },
+                    titleContentOverride = {
+                        AndroidView(
+                            factory = { context -> createSearchInputHost(context) },
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(40.dp),
+                            onReset = null,
+                            onRelease = { host ->
+                                if (searchView.parent === host) {
+                                    restoreSearchFocus = searchView.hasFocus()
+                                    host.removeView(searchView)
+                                }
+                            },
+                        )
+                    },
+                    onOverflowOpening = { headerOpenInfo = AppConfig.openBookInfoByClickTitle },
+                    actions = listOf(
+                        RouteHeaderAction(
+                            id = R.id.menu_book_group, label = stringResource(R.string.group),
+                            icon = painterResource(R.drawable.ic_groups),
+                            children = listOf(
+                                RouteHeaderAction(
+                                    id = R.id.menu_group_manage,
+                                    label = stringResource(R.string.group_manage),
+                                    onClick = { showDialogFragment<GroupManageDialog>() },
+                                ),
+                            ) + headerGroups.map { group ->
+                                RouteHeaderAction(id = group.actionId, label = group.title,
+                                    onClick = { selectHeaderGroup(group) })
+                            },
+                        ),
+                        RouteHeaderAction(
+                            id = R.id.menu_export_all_use_book_source,
+                            label = stringResource(R.string.export_all_use_book_source),
+                            placement = RouteHeaderPlacement.NEVER,
+                            onClick = { exportAllBookSources() },
+                        ),
+                        RouteHeaderAction(
+                            id = R.id.menu_open_book_info_by_click_title,
+                            label = stringResource(R.string.open_book_info_by_click_title),
+                            checked = headerOpenInfo, placement = RouteHeaderPlacement.NEVER,
+                            onClick = {
+                                AppConfig.openBookInfoByClickTitle = !AppConfig.openBookInfoByClickTitle
+                                headerOpenInfo = AppConfig.openBookInfoByClickTitle
+                                adapter.notifyItemRangeChanged(0, adapter.itemCount)
+                            },
+                        ),
+                    ),
+                )
+            }
+        }
     }
 
-    override fun onPrepareOptionsMenu(menu: Menu): Boolean {
-        this.menu = menu
-        menu.findItem(R.id.menu_open_book_info_by_click_title)?.isChecked =
-            AppConfig.openBookInfoByClickTitle
-        upMenu()
-        return super.onPrepareOptionsMenu(menu)
+    private fun createSearchInputHost(context: android.content.Context): FrameLayout {
+        val input = searchView
+        val focused = input.hasFocus() || restoreSearchFocus
+        restoreSearchFocus = false
+        // AndroidView's onRelease does not itself detach the native child
+        // from its holder. Only this Activity's owned search input is moved.
+        (input.parent as? FrameLayout)?.removeView(input)
+        return FrameLayout(context).apply {
+            addView(input, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT))
+            if (focused) input.post {
+                if (input.parent === this && input.isAttachedToWindow) {
+                    input.findViewById<View>(androidx.appcompat.R.id.search_src_text)?.requestFocus()
+                }
+            }
+        }
+    }
+
+    private fun selectHeaderGroup(expected: HeaderGroup) {
+        // Group IDs are actual DB keys. A dynamic submenu obtained before a
+        // refresh may not select a different group with the same name/order.
+        if (headerGroups.none { it == expected }) return
+        val group = groupList.firstOrNull { it.groupId == expected.groupId &&
+            it.groupName == expected.title } ?: return
+        viewModel.groupName = group.groupName
+        viewModel.groupId = group.groupId
+        upTitle()
+        upBookDataByGroupId()
+    }
+
+    private fun exportAllBookSources() {
+        viewModel.saveAllUseBookSourceToFile { file ->
+            exportDir.launch {
+                mode = HandleFileContract.EXPORT
+                fileData = HandleFileContract.FileData("bookSource.json", file, "application/json")
+            }
+        }
     }
 
     private fun selectAll(selectAll: Boolean) {
@@ -301,36 +407,6 @@ class BookshelfManageActivity :
         }
     }
 
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
-            R.id.menu_group_manage -> showDialogFragment<GroupManageDialog>()
-            R.id.menu_open_book_info_by_click_title -> {
-                AppConfig.openBookInfoByClickTitle = !item.isChecked
-                adapter.notifyItemRangeChanged(0, adapter.itemCount)
-            }
-
-            R.id.menu_export_all_use_book_source -> viewModel.saveAllUseBookSourceToFile { file ->
-                exportDir.launch {
-                    mode = HandleFileContract.EXPORT
-                    fileData = HandleFileContract.FileData(
-                        "bookSource.json",
-                        file,
-                        "application/json"
-                    )
-                }
-            }
-
-            else -> if (item.groupId == R.id.menu_group) {
-                viewModel.groupName = item.title.toString()
-                upTitle()
-                viewModel.groupId =
-                    appDb.bookGroupDao.getByName(item.title.toString())?.groupId ?: 0
-                upBookDataByGroupId()
-            }
-        }
-        return super.onCompatOptionsItemSelected(item)
-    }
-
     private fun onSelectionAction(action: Int) {
         if (adapter.selection.isEmpty()) return
         when (action) {
@@ -414,11 +490,9 @@ class BookshelfManageActivity :
     }
 
     private fun upMenu() {
-        menu?.findItem(R.id.menu_book_group)?.subMenu?.let { subMenu ->
-            subMenu.removeGroup(R.id.menu_group)
-            groupList.forEach { bookGroup ->
-                subMenu.add(R.id.menu_group, bookGroup.order, Menu.NONE, bookGroup.groupName)
-            }
+        headerGroups = groupList.map { bookGroup ->
+            HeaderGroup(bookGroup.groupId, bookGroup.groupName,
+                groupActionIds.getOrPut(bookGroup.groupId) { View.generateViewId() })
         }
     }
 

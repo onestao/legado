@@ -24,12 +24,10 @@
         android:clipChildren="false"
         android:clipToPadding="false">
 
-        <io.legado.app.ui.widget.TitleBar
-            android:id="@+id/title_bar"
+        <androidx.compose.ui.platform.ComposeView
+            android:id="@+id/compose_header"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            app:themeMode="dark"
-            app:title="@string/book_info"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toTopOf="parent" />
@@ -41,7 +39,7 @@
             app:layout_constraintBottom_toTopOf="@id/fl_action"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintTop_toBottomOf="@id/title_bar">
+            app:layout_constraintTop_toBottomOf="@id/compose_header">
 
             <io.legado.app.ui.widget.NoChildScrollNestedScrollView
                 android:id="@+id/scroll_view"

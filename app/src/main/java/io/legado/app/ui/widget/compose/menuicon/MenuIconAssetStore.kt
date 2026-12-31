@@ -285,7 +285,7 @@ class MenuIconAssetStore internal constructor(
     }
 
     companion object {
-        private const val MAX_BYTES = 16L * 1024 * 1024
+        internal const val MAX_BYTES = 16L * 1024 * 1024
         private const val MAX_DIMENSION = 8192
         private const val MAX_PIXELS = 32L * 1024 * 1024
         private const val MAX_SVG_ELEMENTS = 8192

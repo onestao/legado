@@ -23,12 +23,10 @@
         android:background="#50000000"
         android:orientation="vertical">
 
-        <io.legado.app.ui.widget.TitleBar
-            android:id="@+id/title_bar"
+        <androidx.compose.ui.platform.ComposeView
+            android:id="@+id/compose_header"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            app:themeMode="dark"
-            app:title="@string/book_info" />
+            android:layout_height="wrap_content" />
 
         <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
             android:id="@+id/refresh_layout"

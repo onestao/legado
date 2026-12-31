@@ -2,16 +2,23 @@ package io.legado.app.ui.book.cache
 
 import android.annotation.SuppressLint
 import android.os.Bundle
-import android.view.Menu
-import android.view.MenuItem
 import android.view.View
 import androidx.activity.viewModels
 import androidx.appcompat.app.AlertDialog
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import io.legado.app.ui.widget.compose.LegadoComposeTheme
+import io.legado.app.ui.widget.compose.RouteHeader
+import io.legado.app.ui.widget.compose.RouteHeaderAction
+import io.legado.app.ui.widget.compose.RouteHeaderAnchor
+import io.legado.app.ui.widget.ModernActionPopup
+import io.legado.app.ui.widget.compose.RouteHeaderPlacement
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.textfield.TextInputLayout
@@ -25,7 +32,6 @@ import io.legado.app.data.AppDatabase
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
-import io.legado.app.data.entities.BookGroup
 import io.legado.app.databinding.ActivityCacheBookBinding
 import io.legado.app.databinding.DialogEditTextBinding
 import io.legado.app.databinding.DialogSelectSectionExportBinding
@@ -40,19 +46,15 @@ import io.legado.app.model.CacheBook
 import io.legado.app.service.ExportBookService
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.file.HandleFileContract
-import io.legado.app.ui.widget.ModernActionPopup
 import io.legado.app.utils.ACache
 import io.legado.app.utils.FileDoc
 import io.legado.app.utils.applyNavigationBarPadding
-import io.legado.app.utils.applyTint
 import io.legado.app.utils.checkWrite
 import io.legado.app.utils.cnCompare
 import io.legado.app.utils.enableCustomExport
 import io.legado.app.utils.flowWithLifecycleAndDatabaseChange
-import io.legado.app.utils.iconItemOnLongClick
 import io.legado.app.utils.isContentScheme
 import io.legado.app.utils.observeEvent
-import io.legado.app.utils.setIconCompat
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.startService
 import io.legado.app.utils.toastOnUi
@@ -73,7 +75,6 @@ import kotlin.math.max
  * cache/download 缓存界面
  */
 class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>(),
-    MenuItem.OnMenuItemClickListener,
     CacheAdapter.CallBack {
 
     override val binding by viewBinding(ActivityCacheBookBinding::inflate)
@@ -93,9 +94,21 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
     private var pendingExportGroup: Long? = null
     private var deferredExport: Pair<String, CacheExportTarget>? = null
     private var booksFlowJob: Job? = null
-    private var menu: Menu? = null
-    private var modernMenuPopup: ModernActionPopup.Handle? = null
-    private val groupList: ArrayList<BookGroup> = arrayListOf()
+    private data class CacheGroupHeader(val groupId: Long, val name: String, val menuId: Int)
+    private val groupMenuIds = mutableMapOf<Long, Int>()
+    private var nextGroupMenuId = Int.MIN_VALUE
+    private var groupHeaders by mutableStateOf<List<CacheGroupHeader>>(emptyList())
+    private var groupSubtitle by mutableStateOf<String?>(null)
+    private var downloading by mutableStateOf(false)
+    private var observedDownloadState by mutableStateOf(false)
+    private var downloadPopupLease: Any? = null
+    private var downloadPopup: ModernActionPopup.Handle? = null
+    private data class CacheMenuSnapshot(
+        val checked: Map<Int, Boolean> = emptyMap(),
+        val exportType: String = "",
+        val charset: String = "",
+    )
+    private var menuSnapshot by mutableStateOf(CacheMenuSnapshot())
     private var groupId: Long = -1
     private var pendingExport: CacheExportTarget? = null
     private var pendingExportToken: String? = null
@@ -160,6 +173,8 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
         pendingExportGroup = savedInstanceState?.takeIf { it.containsKey("cacheExportGroupId") }
             ?.getLong("cacheExportGroupId")
         summaryText = getString(R.string.loading)
+        downloading = CacheBook.isRun
+        refreshMenuSnapshot()
         initChrome()
         val requestedGroup = groupId
         lifecycleScope.launch {
@@ -167,61 +182,146 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
                 appDb.bookGroupDao.getByID(requestedGroup)?.groupName
                     ?: getString(R.string.no_group)
             }
-            if (groupId == requestedGroup) binding.titleBar.subtitle = title
+            if (groupId == requestedGroup) groupSubtitle = title
         }
         initRecyclerView()
         initGroupData()
         initBookData()
     }
 
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.book_cache, menu)
-        menu.iconItemOnLongClick(R.id.menu_download) {
-            modernMenuPopup = ModernActionPopup.showFromMenu(
-                it,
-                R.menu.book_cache_download,
-                modernMenuPopup,
-                onClick = ::onMenuItemClick
-            )
-        }
-        return super.onCompatCreateOptionsMenu(menu)
+    private fun refreshMenuSnapshot() {
+        menuSnapshot = CacheMenuSnapshot(
+            checked = mapOf(
+                R.id.menu_enable_replace to AppConfig.exportUseReplace,
+                R.id.menu_enable_custom_export to AppConfig.enableCustomExport,
+                R.id.menu_export_no_chapter_name to AppConfig.exportNoChapterName,
+                R.id.menu_export_web_dav to AppConfig.exportToWebDav,
+                R.id.menu_export_pics_file to AppConfig.exportPictureFile,
+                R.id.menu_parallel_export to AppConfig.parallelExportBook,
+            ),
+            exportType = getTypeName(),
+            charset = AppConfig.exportCharset,
+        )
     }
 
-    override fun onPrepareOptionsMenu(menu: Menu): Boolean {
-        this.menu = menu
-        upMenu()
-        return super.onPrepareOptionsMenu(menu)
+    @Composable
+    private fun cacheAction(
+        id: Int,
+        title: Int,
+        placement: RouteHeaderPlacement = RouteHeaderPlacement.NEVER,
+        icon: Int? = null,
+        checked: Boolean? = null,
+        label: String = stringResource(title),
+    ) = RouteHeaderAction(
+        id = id,
+        label = label,
+        icon = icon?.let { painterResource(it) },
+        placement = placement,
+        checked = checked,
+        onClick = { onHeaderAction(id, checked) },
+    )
+
+    @Composable
+    private fun CacheHeader() {
+        val checked = menuSnapshot.checked
+        RouteHeader(
+            title = stringResource(R.string.offline_cache),
+            subtitle = groupSubtitle,
+            onBack = { supportFinishAfterTransition() },
+            onOverflowOpening = { refreshMenuSnapshot() },
+            actions = listOf(
+                RouteHeaderAction(
+                    id = R.id.menu_download,
+                    label = stringResource(if (downloading) R.string.stop else if (observedDownloadState)
+                        R.string.download_start else R.string.action_download),
+                    icon = painterResource(if (downloading) R.drawable.ic_stop_black_24dp else R.drawable.ic_play_24dp),
+                    onAnchoredLongClick = { anchor -> showDownloadMenu(anchor) },
+                    onClick = { onHeaderAction(R.id.menu_download) },
+                ),
+                RouteHeaderAction(
+                    id = R.id.menu_book_group,
+                    label = stringResource(R.string.group),
+                    icon = painterResource(R.drawable.ic_groups),
+                    children = groupHeaders.map { group ->
+                        RouteHeaderAction(id = group.menuId, label = group.name, onClick = { selectHeaderGroup(group) })
+                    },
+                ),
+                cacheAction(R.id.menu_export_all, R.string.export_all),
+                cacheAction(R.id.menu_enable_replace, R.string.replace_purify, checked = checked[R.id.menu_enable_replace]),
+                cacheAction(R.id.menu_enable_custom_export, R.string.custom_export_section, checked = checked[R.id.menu_enable_custom_export]),
+                cacheAction(R.id.menu_export_web_dav, R.string.export_to_web_dav, checked = checked[R.id.menu_export_web_dav]),
+                cacheAction(R.id.menu_export_no_chapter_name, R.string.export_no_chapter_name, checked = checked[R.id.menu_export_no_chapter_name]),
+                cacheAction(R.id.menu_export_pics_file, R.string.export_pics_file, checked = checked[R.id.menu_export_pics_file]),
+                cacheAction(R.id.menu_parallel_export, R.string.parallel_export_book, checked = checked[R.id.menu_parallel_export]),
+                cacheAction(R.id.menu_export_folder, R.string.export_folder),
+                cacheAction(R.id.menu_export_file_name, R.string.export_file_name),
+                cacheAction(R.id.menu_export_type, R.string.export_type,
+                    label = "${stringResource(R.string.export_type)}(${menuSnapshot.exportType})"),
+                cacheAction(R.id.menu_export_charset, R.string.export_charset,
+                    label = "${stringResource(R.string.export_charset)}(${menuSnapshot.charset})"),
+                cacheAction(R.id.menu_log, R.string.log),
+            ),
+        )
     }
 
-    override fun onMenuOpened(featureId: Int, menu: Menu): Boolean {
-        menu.findItem(R.id.menu_enable_replace)?.isChecked = AppConfig.exportUseReplace
-        // 菜单打开时读取状态[enableCustomExport]
-        menu.findItem(R.id.menu_enable_custom_export)?.isChecked = AppConfig.enableCustomExport
-        menu.findItem(R.id.menu_export_no_chapter_name)?.isChecked = AppConfig.exportNoChapterName
-        menu.findItem(R.id.menu_export_web_dav)?.isChecked = AppConfig.exportToWebDav
-        menu.findItem(R.id.menu_export_pics_file)?.isChecked = AppConfig.exportPictureFile
-        menu.findItem(R.id.menu_parallel_export)?.isChecked = AppConfig.parallelExportBook
-        menu.findItem(R.id.menu_export_type)?.title =
-            "${getString(R.string.export_type)}(${getTypeName()})"
-        menu.findItem(R.id.menu_export_charset)?.title =
-            "${getString(R.string.export_charset)}(${AppConfig.exportCharset})"
-        return super.onMenuOpened(featureId, menu)
+    /** Original showFromMenu rendered the two rows without XML icons.
+     * Strict Compose anchor keeps the lease through posted action dispatch. */
+    private fun showDownloadMenu(anchor: RouteHeaderAnchor) {
+        if (downloadPopupLease != null || !anchor.isCurrent() || isFinishing || isDestroyed) return
+        val lease = Any()
+        downloadPopupLease = lease
+        fun current() = downloadPopupLease === lease && !isFinishing && !isDestroyed && anchor.isCurrent()
+        val handle = ModernActionPopup.show(
+            anchorHost = anchor.host,
+            anchorBoundsInWindow = anchor.boundsInWindow,
+            actions = listOf(
+                ModernActionPopup.Action(getString(R.string.menu_download_after)) {
+                    if (current()) onHeaderAction(R.id.menu_download_after)
+                },
+                ModernActionPopup.Action(getString(R.string.menu_download_all)) {
+                    if (current()) onHeaderAction(R.id.menu_download_all)
+                },
+            ),
+            onClosed = {
+                if (downloadPopupLease === lease) {
+                    downloadPopupLease = null
+                    downloadPopup = null
+                }
+            },
+            canDispatch = { current() },
+        )
+        if (handle == null) {
+            if (downloadPopupLease === lease) downloadPopupLease = null
+        } else downloadPopup = handle
     }
 
-    private fun upMenu() {
-        menu?.findItem(R.id.menu_book_group)?.subMenu?.let { subMenu ->
-            subMenu.removeGroup(R.id.menu_group)
-            groupList.forEach { bookGroup ->
-                subMenu.add(R.id.menu_group, bookGroup.order, Menu.NONE, bookGroup.groupName)
-            }
-        }
+    private fun closeDownloadPopup() {
+        downloadPopupLease = null
+        downloadPopup?.dismiss()
+        downloadPopup = null
     }
 
-    /**
-     * 菜单按下回调
-     */
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
+    override fun onPause() {
+        closeDownloadPopup()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        closeDownloadPopup()
+        super.onDestroy()
+    }
+
+    private fun selectHeaderGroup(group: CacheGroupHeader) {
+        if (group !in groupHeaders) return
+        groupSubtitle = group.name
+        groupId = group.groupId
+        deferredExport = null
+        initBookData()
+    }
+
+    /** Existing menu callbacks; no second native menu owner. */
+    private fun onHeaderAction(id: Int, checked: Boolean? = null) {
+        when (id) {
             R.id.menu_download,
             R.id.menu_download_after -> {
                 if (!CacheBook.isRun) sureCacheBook { books ->
@@ -254,13 +354,13 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
             }
 
             R.id.menu_export_all -> exportAll()
-            R.id.menu_enable_replace -> AppConfig.exportUseReplace = !item.isChecked
+            R.id.menu_enable_replace -> AppConfig.exportUseReplace = !(checked ?: return)
             // 更改菜单状态[enableCustomExport]
-            R.id.menu_enable_custom_export -> AppConfig.enableCustomExport = !item.isChecked
-            R.id.menu_export_no_chapter_name -> AppConfig.exportNoChapterName = !item.isChecked
-            R.id.menu_export_web_dav -> AppConfig.exportToWebDav = !item.isChecked
-            R.id.menu_export_pics_file -> AppConfig.exportPictureFile = !item.isChecked
-            R.id.menu_parallel_export -> AppConfig.parallelExportBook = !item.isChecked
+            R.id.menu_enable_custom_export -> AppConfig.enableCustomExport = !(checked ?: return)
+            R.id.menu_export_no_chapter_name -> AppConfig.exportNoChapterName = !(checked ?: return)
+            R.id.menu_export_web_dav -> AppConfig.exportToWebDav = !(checked ?: return)
+            R.id.menu_export_pics_file -> AppConfig.exportPictureFile = !(checked ?: return)
+            R.id.menu_parallel_export -> AppConfig.parallelExportBook = !(checked ?: return)
             R.id.menu_export_folder -> {
                 selectExportFolder(-1)
             }
@@ -269,18 +369,8 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
             R.id.menu_export_type -> showExportTypeConfig()
             R.id.menu_export_charset -> showCharsetConfig()
             R.id.menu_log -> showDialogFragment<AppLogDialog>()
-            else -> if (item.groupId == R.id.menu_group) {
-                binding.titleBar.subtitle = item.title
-                groupId = appDb.bookGroupDao.getByName(item.title.toString())?.groupId ?: 0
-                deferredExport = null
-                initBookData()
-            }
         }
-        return super.onCompatOptionsItemSelected(item)
-    }
-
-    override fun onMenuItemClick(item: MenuItem): Boolean {
-        return onCompatOptionsItemSelected(item)
+        refreshMenuSnapshot()
     }
 
     private fun initRecyclerView() {
@@ -290,6 +380,11 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
     }
 
     private fun initChrome() {
+        binding.cacheRouteHeader.apply {
+            consumeWindowInsets = false
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent { LegadoComposeTheme { CacheHeader() } }
+        }
         binding.cacheSummaryCompose.apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent { LegadoComposeTheme { CacheScreenSummary(summaryText) } }
@@ -380,10 +475,12 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
             appDb.bookGroupDao.flowAll().catch {
                 AppLog.put("缓存管理界面获取分组数据失败\n${it.localizedMessage}", it)
             }.flowOn(IO).conflate().collect {
-                groupList.clear()
-                groupList.addAll(it)
+                val groups = it.map { group ->
+                    val menuId = groupMenuIds.getOrPut(group.groupId) { nextGroupMenuId++ }
+                    CacheGroupHeader(group.groupId, group.groupName, menuId)
+                }
+                groupHeaders = groups
                 adapter.notifyDataSetChanged()
-                upMenu()
             }
         }
     }
@@ -410,19 +507,8 @@ class CacheActivity : VMBaseActivity<ActivityCacheBookBinding, CacheViewModel>()
             notifyItemChanged(it)
         }
         observeEvent<String>(EventBus.UP_DOWNLOAD_STATE) {
-            if (!CacheBook.isRun) {
-                menu?.findItem(R.id.menu_download)?.let { item ->
-                    item.setIconCompat(R.drawable.ic_play_24dp)
-                    item.setTitle(R.string.download_start)
-                }
-                menu?.applyTint(this)
-            } else {
-                menu?.findItem(R.id.menu_download)?.let { item ->
-                    item.setIconCompat(R.drawable.ic_stop_black_24dp)
-                    item.setTitle(R.string.stop)
-                }
-                menu?.applyTint(this)
-            }
+            downloading = CacheBook.isRun
+            observedDownloadState = true
         }
         observeEvent<Pair<Book, BookChapter>>(EventBus.SAVE_CONTENT) { (book, chapter) ->
             viewModel.cacheChapters[book.bookUrl]?.add(chapter.url)

@@ -46,7 +46,9 @@ internal fun menuIconMemoryKey(
     return "legado.menuicon.v1|${asset.path.length}:${asset.path}|${asset.revision.length}:${asset.revision}|${widthPx}x$heightPx|${scale.name}|${precision.name}"
 }
 
-/** The exact target and identity are supplied by the caller. No file I/O until Coil executes. */
+/** The exact target and identity are supplied by the caller. Coil cache miss
+ * resolves the descriptor through the verified local fetcher, never a later
+ * mutable File reopen under the earlier cache identity. */
 internal fun menuIconRequest(
     context: Context,
     asset: MenuIconLocalAsset,
@@ -57,7 +59,7 @@ internal fun menuIconRequest(
 ): ImageRequest {
     val key = menuIconMemoryKey(asset, widthPx, heightPx, scale, precision)
     return ImageRequest.Builder(context.applicationContext)
-        .data(File(asset.path))
+        .data(asset)
         .size(widthPx, heightPx)
         .scale(scale)
         .precision(precision)
@@ -81,6 +83,7 @@ internal object MenuIconDependencies {
             // Core's File mapper/fetcher still works with explicitly registered decoders.
             .serviceLoaderEnabled(false)
             .components {
+                add(VerifiedMenuIconFetcher.Factory())
                 add(SvgDecoder.Factory())
                 if (Build.VERSION.SDK_INT >= 28) add(AnimatedImageDecoder.Factory())
                 else add(BoundedLegacyMenuGifDecoderFactory())

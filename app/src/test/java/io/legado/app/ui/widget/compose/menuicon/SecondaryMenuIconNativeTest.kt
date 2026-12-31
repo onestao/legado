@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
@@ -135,6 +136,7 @@ class SecondaryMenuIconNativeTest {
         val activity = controller.get()
         val root = FrameLayout(activity)
         val host = ComposeView(activity)
+        host.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
         root.addView(host, FrameLayout.LayoutParams(320, 480))
         activity.setContentView(root)
         val oldInk = AppConfig.isEInkMode
@@ -182,7 +184,7 @@ class SecondaryMenuIconNativeTest {
             val anchorRoot = anchor.rootView
             if (nested) assertNotSame(activity.window.decorView, anchorRoot)
             assertFalse(hasImageView(anchor))
-            fun nodes() = roots(anchorRoot).flatMap { it.semanticsOwner.getAllSemanticsNodes(true) }
+            fun nodes() = roots(checkNotNull(menuAnchor).rootView).flatMap { it.semanticsOwner.getAllSemanticsNodes(true) }
             fun button() = nodes().single { it.config.getOrNull(SemanticsProperties.ContentDescription)
                 .orEmpty().contains("actual more") && it.config.getOrNull(SemanticsActions.OnClick)!=null }
             fun action(text: String) = nodes().firstOrNull {
@@ -247,8 +249,10 @@ class SecondaryMenuIconNativeTest {
             assertFalse(leases[3].second)
 
             if (!nested) {
+                val priorButtonBounds = button().boundsInWindow
                 assertTrue(checkNotNull(button().config.getOrNull(SemanticsActions.OnClick)?.action)())
                 pump(root, 320, 480)
+                assertEquals(3, providerReads)
                 val detachNode = checkNotNull(action("actual checked"))
                 val detachClick = checkNotNull(detachNode.config.getOrNull(SemanticsActions.OnClick)?.action)
                 assertTrue(detachClick())
@@ -258,12 +262,28 @@ class SecondaryMenuIconNativeTest {
                 assertEquals(6, leases.size)
                 assertSame(leases[4].first, leases[5].first)
                 assertFalse(leases[5].second)
-                root.addView(host, FrameLayout.LayoutParams(320, 480))
+                assertFalse("host must actually detach", host.isAttachedToWindow)
+                assertFalse("non-pooled host must dispose its old composition", host.hasComposition)
+                // Reattach with an explicit real layout change so the test does
+                // not depend upon the framework re-emitting unchanged coordinates.
+                menuAnchor = null
+                root.addView(host, FrameLayout.LayoutParams(319, 480).apply { leftMargin = 1 })
                 pump(root, 320, 480)
-                assertTrue(checkNotNull(button().config.getOrNull(SemanticsActions.OnClick)?.action)())
+                val currentAnchor = checkNotNull(menuAnchor)
+                assertTrue("new composition anchor must actually be attached", currentAnchor.isAttachedToWindow)
+                assertSame(activity, currentAnchor.findViewTreeOnBackPressedDispatcherOwner())
+                val currentButton = button()
+                assertTrue(currentButton.layoutInfo.isAttached)
+                val currentBounds = currentButton.boundsInWindow
+                assertTrue("new action requires finite nonempty geometry", currentBounds.left.isFinite() &&
+                    currentBounds.top.isFinite() && currentBounds.width > 0 && currentBounds.height > 0)
+                assertNotEquals("real reattached placement must move", priorButtonBounds, currentBounds)
+                assertTrue(checkNotNull(currentButton.config.getOrNull(SemanticsActions.OnClick)?.action)())
                 pump(root, 320, 480)
                 assertFalse("detached accessibility owner must not survive reattach", detachNode.layoutInfo.isAttached)
                 assertTrue(nodes().none { it.layoutInfo === detachNode.layoutInfo })
+                assertEquals("new attachment must enter actual action provider", 4, providerReads)
+                assertEquals("new attachment must obtain its own active lease", 7, leases.size)
                 assertNotSame(leases[4].first, leases.last().first)
                 pump(root, 320, 480)
                 assertEquals(1, chosen)

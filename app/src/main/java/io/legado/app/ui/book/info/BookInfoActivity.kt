@@ -10,8 +10,6 @@ import android.os.Build
 import android.os.Bundle
 import android.content.res.Configuration
 import android.view.Gravity
-import android.view.Menu
-import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -27,7 +25,14 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Space
 import android.widget.TextView
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import io.legado.app.ui.widget.compose.RouteHeader
+import io.legado.app.ui.widget.compose.RouteHeaderAction
+import io.legado.app.ui.widget.compose.RouteHeaderPlacement
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -276,9 +281,20 @@ class BookInfoActivity :
     private var chapterChanged = false
     private var detailPage = DetailPage.INTRO
     private val waitDialog by lazy { WaitDialog(this) }
-    private var editMenuItem: MenuItem? = null
-    private var menuCustomBtn: MenuItem? = null
-    private var menuCloudEntryMode: MenuItem? = null
+    private data class HeaderState(
+        val custom: Boolean = false,
+        val edit: Boolean = false,
+        val source: Boolean = false,
+        val login: Boolean = false,
+        val local: Boolean = false,
+        val localTxt: Boolean = false,
+        val autoUpdate: Boolean = false,
+        val canUpdate: Boolean = true,
+        val splitLong: Boolean = true,
+        val deleteAlert: Boolean = false,
+        val cloudTitle: Int = R.string.book_cloud_entry_mode,
+    )
+    private var headerState by mutableStateOf(HeaderState())
     private val book get() = viewModel.getBook(false)
     private var introRawText: CharSequence = ""
     private var detailIntroOnly = false
@@ -501,10 +517,7 @@ class BookInfoActivity :
         useComposeBookInfo = false
         binding.bgBook.setBackgroundColor(backgroundColor)
         binding.vwBg.alpha = 1f
-        binding.titleBar.setBackgroundResource(R.color.transparent)
-        binding.titleBar.setNavigationOnClickListener {
-            finish()
-        }
+        initBookInfoHeader()
         binding.refreshLayout.setColorSchemeColors(accentColor)
         binding.arcView.setBgColor(backgroundColor)
         binding.llInfo.setBackgroundResource(R.color.transparent)
@@ -574,7 +587,7 @@ class BookInfoActivity :
             ConstraintLayout.LayoutParams(0, 0).apply {
                 startToStart = ConstraintLayout.LayoutParams.PARENT_ID
                 endToEnd = ConstraintLayout.LayoutParams.PARENT_ID
-                topToBottom = binding.titleBar.id
+                topToBottom = binding.composeHeader.id
                 bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID
             }
         )
@@ -773,7 +786,7 @@ class BookInfoActivity :
 
     private fun showComposeBookInfo(book: Book) {
         applyBookInfoBackground()
-        menuCustomBtn?.isVisible = viewModel.hasCustomBtn
+        refreshBookInfoHeader()
         upTvBookshelf()
         updateComposeBookInfoState()
         updateComposeReadTime(book)
@@ -1548,45 +1561,99 @@ class BookInfoActivity :
         }
         binding.refreshLayout.requestDisallowInterceptTouchEvent(disallow)
     }
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.book_info, menu)
-        editMenuItem = menu.findItem(R.id.menu_edit)
-        menuCustomBtn = menu.findItem(R.id.menu_custom_btn).also {
-            it.isVisible = viewModel.hasCustomBtn
+    /** The legacy detail itself remains native; only its one toolbar action
+     * owner is Compose. Preserve the cover-overlay white foreground and
+     * transparent background rather than taking the normal route tint. */
+    private fun initBookInfoHeader() {
+        refreshBookInfoHeader()
+        // Preserve the native TitleBar contract: draw within top insets without
+        // consuming their dispatch to native siblings/body (including API 24–29).
+        binding.composeHeader.consumeWindowInsets = false
+        binding.composeHeader.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.composeHeader.setLegadoContent {
+            val state = headerState
+            RouteHeader(
+                title = stringResource(R.string.book_info),
+                onBack = ::finish,
+                foregroundOverride = ComposeColor.White,
+                backgroundOverride = ComposeColor.Transparent,
+                showOverflowIcons = false,
+                onOverflowOpening = ::refreshBookInfoHeader,
+                actions = listOf(
+                    bookInfoHeaderAction(R.id.menu_custom_btn, R.string.custom_button, R.drawable.ic_custom, state.custom),
+                    bookInfoHeaderAction(R.id.menu_cloud_entry_mode, state.cloudTitle, R.drawable.ic_outline_cloud_24),
+                    bookInfoHeaderAction(R.id.menu_edit, R.string.edit, R.drawable.ic_edit, state.edit),
+                    bookInfoHeaderAction(R.id.menu_share_it, R.string.share, R.drawable.ic_share),
+                    bookInfoHeaderAction(R.id.menu_upload, R.string.upload_to_remote, visible = state.local),
+                    bookInfoHeaderAction(R.id.menu_refresh, R.string.refresh, R.drawable.ic_refresh_black_24dp),
+                    bookInfoHeaderAction(R.id.menu_auto_task_book_update, R.string.auto_task_book_update, visible = state.autoUpdate),
+                    bookInfoHeaderAction(R.id.menu_login, R.string.login, visible = state.login),
+                    bookInfoHeaderAction(R.id.menu_top, R.string.to_top),
+                    bookInfoHeaderAction(R.id.menu_set_source_variable, R.string.set_source_variable, visible = state.source),
+                    bookInfoHeaderAction(R.id.menu_set_book_variable, R.string.set_book_variable, visible = state.source),
+                    bookInfoHeaderAction(R.id.menu_copy_book_url, R.string.copy_book_url),
+                    bookInfoHeaderAction(R.id.menu_copy_toc_url, R.string.copy_toc_url),
+                    bookInfoHeaderAction(R.id.menu_can_update, R.string.allow_update, visible = state.source, checked = state.canUpdate),
+                    bookInfoHeaderAction(R.id.menu_split_long_chapter, R.string.split_long_chapter, visible = state.localTxt, checked = state.splitLong),
+                    bookInfoHeaderAction(R.id.menu_delete_alert, R.string.delete_alert, checked = state.deleteAlert),
+                    bookInfoHeaderAction(R.id.menu_clear_cache, R.string.clear_cache),
+                    bookInfoHeaderAction(R.id.menu_log, R.string.log),
+                ),
+            )
         }
-        menuCloudEntryMode = menu.findItem(R.id.menu_cloud_entry_mode)
-        updateBookCloudEntryMenu()
-        return super.onCompatCreateOptionsMenu(menu)
     }
 
-    override fun onMenuOpened(featureId: Int, menu: Menu): Boolean {
-        menu.findItem(R.id.menu_can_update)?.isChecked =
-            viewModel.bookData.value?.canUpdate ?: true
-        menu.findItem(R.id.menu_split_long_chapter)?.isChecked =
-            viewModel.bookData.value?.getSplitLongChapter() ?: true
-        menu.findItem(R.id.menu_login)?.isVisible =
-            !viewModel.bookSource?.loginUrl.isNullOrBlank()
-        menu.findItem(R.id.menu_set_source_variable)?.isVisible =
-            viewModel.bookSource != null
-        menu.findItem(R.id.menu_set_book_variable)?.isVisible =
-            viewModel.bookSource != null
-        menu.findItem(R.id.menu_can_update)?.isVisible =
-            viewModel.bookSource != null
-        menu.findItem(R.id.menu_split_long_chapter)?.isVisible =
-            viewModel.bookData.value?.isLocalTxt ?: false
-        menu.findItem(R.id.menu_upload)?.isVisible =
-            viewModel.bookData.value?.isLocal ?: false
-        menu.findItem(R.id.menu_auto_task_book_update)?.isVisible =
-            viewModel.inBookshelf && viewModel.bookSource != null &&
-                viewModel.bookData.value?.isLocal != true
-        menu.findItem(R.id.menu_delete_alert)?.isChecked =
-            LocalConfig.bookInfoDeleteAlert
-        updateBookCloudEntryMenu()
-        return super.onMenuOpened(featureId, menu)
+    @androidx.compose.runtime.Composable
+    private fun bookInfoHeaderAction(id: Int, label: Int, icon: Int? = null, visible: Boolean = true,
+               checked: Boolean? = null): RouteHeaderAction = RouteHeaderAction(
+        id = id, label = stringResource(label),
+        icon = icon?.let { painterResource(it) },
+        placement = if (icon == null) RouteHeaderPlacement.NEVER else RouteHeaderPlacement.IF_ROOM,
+        visible = visible, checked = checked,
+        onClick = { dispatchBookInfoHeaderAction(id) },
+    )
+
+    private fun refreshBookInfoHeader() {
+        val current = viewModel.bookData.value
+        val source = viewModel.bookSource
+        val mode = viewModel.getBook(false)?.let { BookCloudEntryModeStore.get(it.bookUrl) }
+        headerState = HeaderState(
+            custom = viewModel.hasCustomBtn, edit = viewModel.inBookshelf,
+            source = source != null, login = !source?.loginUrl.isNullOrBlank(),
+            local = current?.isLocal == true, localTxt = current?.isLocalTxt == true,
+            autoUpdate = viewModel.inBookshelf && source != null && current?.isLocal != true,
+            canUpdate = current?.canUpdate ?: true,
+            splitLong = current?.getSplitLongChapter() ?: true,
+            deleteAlert = LocalConfig.bookInfoDeleteAlert,
+            cloudTitle = when (mode) {
+                BookCloudEntryMode.CACHE_PACKAGE -> R.string.book_cloud_cache_package_mode
+                BookCloudEntryMode.LIBRARY_CHAPTER -> R.string.book_cloud_library_chapter_mode
+                null -> R.string.book_cloud_entry_mode
+            }
+        )
     }
 
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
+    private fun dispatchBookInfoHeaderAction(id: Int) {
+        if (isFinishing || isDestroyed) return
+        refreshBookInfoHeader()
+        val state = headerState
+        val visible = when (id) {
+            R.id.menu_custom_btn -> state.custom
+            R.id.menu_edit -> state.edit
+            R.id.menu_upload -> state.local
+            R.id.menu_auto_task_book_update -> state.autoUpdate
+            R.id.menu_login -> state.login
+            R.id.menu_set_source_variable, R.id.menu_set_book_variable, R.id.menu_can_update -> state.source
+            R.id.menu_split_long_chapter -> state.localTxt
+            else -> true
+        }
+        if (!visible) return
+        performBookInfoMenuAction(id, state.splitLong, state.deleteAlert)
+        refreshBookInfoHeader()
+    }
+
+    private fun performBookInfoMenuAction(id: Int, splitLong: Boolean, deleteAlert: Boolean) {
+        when (id) {
             R.id.menu_custom_btn -> {
                 callSourceCustomButton()
             }
@@ -1692,14 +1759,13 @@ class BookInfoActivity :
             R.id.menu_split_long_chapter -> {
                 upLoading(true)
                 viewModel.getBook()?.let {
-                    it.setSplitLongChapter(!item.isChecked)
+                    it.setSplitLongChapter(!splitLong)
                     viewModel.loadBookInfo(it, false)
                 }
-                item.isChecked = !item.isChecked
-                if (!item.isChecked) longToastOnUi(R.string.need_more_time_load_content)
+                if (splitLong) longToastOnUi(R.string.need_more_time_load_content)
             }
 
-            R.id.menu_delete_alert -> LocalConfig.bookInfoDeleteAlert = !item.isChecked
+            R.id.menu_delete_alert -> LocalConfig.bookInfoDeleteAlert = !deleteAlert
             R.id.menu_upload -> {
                 viewModel.getBook()?.let { book ->
                     book.getRemoteUrl()?.let {
@@ -1713,7 +1779,6 @@ class BookInfoActivity :
                 }
             }
         }
-        return super.onCompatOptionsItemSelected(item)
     }
 
     private fun showBookCloudEntryModeSelector() {
@@ -1999,14 +2064,7 @@ class BookInfoActivity :
         }
     }
 
-    private fun updateBookCloudEntryMenu() {
-        val book = viewModel.getBook(false) ?: return
-        val mode = BookCloudEntryModeStore.get(book.bookUrl)
-        menuCloudEntryMode?.title = when (mode) {
-            BookCloudEntryMode.CACHE_PACKAGE -> getString(R.string.book_cloud_cache_package_mode)
-            BookCloudEntryMode.LIBRARY_CHAPTER -> getString(R.string.book_cloud_library_chapter_mode)
-        }
-    }
+    private fun updateBookCloudEntryMenu() = refreshBookInfoHeader()
 
     override fun observeLiveBus() {
         viewModel.actionLive.observe(this) {
@@ -2088,7 +2146,7 @@ class BookInfoActivity :
         } else {
             llToc.gone()
         }
-        menuCustomBtn?.isVisible = viewModel.hasCustomBtn
+        refreshBookInfoHeader()
         upTvBookshelf()
         upKinds(book)
         upGroup(book.group)
@@ -3059,7 +3117,7 @@ class BookInfoActivity :
         } else {
             binding.tvShelf.text = getString(R.string.add_to_bookshelf)
         }
-        editMenuItem?.isVisible = viewModel.inBookshelf
+        refreshBookInfoHeader()
     }
 
     private fun upGroup(groupId: Long) {
