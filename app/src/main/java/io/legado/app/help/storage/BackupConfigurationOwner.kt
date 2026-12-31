@@ -8,17 +8,30 @@ import io.legado.app.constant.PreferKey
 internal object BackupConfigurationOwner {
     internal val lock = Any()
     private var generation = 0L
+    // Default reading-progress sessions must also see selection changes caused
+    // by container accounting and sync-toggle ABA; backup tickets deliberately
+    // keep their existing accounting semantics.
+    private var progressGeneration = 0L
     fun current():Long = synchronized(lock){generation}
-    fun invalidate() = synchronized(lock){generation++; Unit}
+    fun invalidate() = synchronized(lock){generation++; progressGeneration++; Unit}
+    fun currentProgressGeneration():Long = synchronized(lock){progressGeneration}
+    fun invalidateProgress() = synchronized(lock){progressGeneration++; Unit}
     fun <T> withLock(block:()->T):T = synchronized(lock){block()}
     fun <T> userEdit(block:()->T):T = synchronized(lock){
         generation++ // even an edit reverted later revokes a previously queued owner
+        progressGeneration++
         block()
     }
 
     /** Narrow common setting writer. Other preference UI is unchanged. */
     fun <T> editSetting(key:String,block:()->T):T =
-        if(key in settings) userEdit(block) else block()
+        when {
+            key in settings -> userEdit(block)
+            key in progressOnlySettings -> synchronized(lock) { progressGeneration++; block() }
+            else -> block()
+        }
+
+    private val progressOnlySettings=setOf(PreferKey.syncBookProgress,PreferKey.syncBookProgressPlus)
 
     private val settings=setOf(PreferKey.cloudStorageType,PreferKey.backupPath,
         PreferKey.webDavDeviceName,PreferKey.onlyLatestBackup,PreferKey.autoSwitchS3Container,

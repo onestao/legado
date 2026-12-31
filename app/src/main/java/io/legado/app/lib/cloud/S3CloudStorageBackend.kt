@@ -63,6 +63,27 @@ class S3CloudStorageBackend(
         privateBackupS3Client(okHttpClient)
     }
 
+    /** Captured DEFAULT-only progress transport, not used by ordinary APIs. */
+    internal fun defaultProgressTransport(captured: S3Container, authorityGuard: () -> Unit): DefaultProgressTransport {
+        require(scope == S3ContainerScope.DEFAULT && (fixedContainerId == null || fixedContainerId == captured.id))
+        require(captured.enabled)
+        captured.requireValid()
+        val config = captured.toConfig()
+        fun verify() {
+            authorityGuard()
+            if (!CloudTargetPolicy.sameRoute(captured, S3ContainerManager.fixedContainerForOperation(captured.id)))
+                throw DefaultProgressRevokedException()
+        }
+        verify()
+        if (CloudTargetPolicy.target(config)?.scheme != "https") return unsupportedDefaultProgressTransport()
+        // Default platform TLS/hostname verification; do not inherit the legacy
+        // shared unsafe TLS client, cookies, Cronet, or application interceptors.
+        return createS3DefaultProgressTransport(OkHttpClient.Builder()
+            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(60, java.util.concurrent.TimeUnit.SECONDS).build(),
+            config, ::verify, { !captured.hasCapacityLimit && !captured.isFull })
+    }
+
     // Resolve once per operation; an old backend instance may outlive a user's
     // config change. A fixed ID never resolves to an implicit scope selection.
     private class Route(val container: S3Container, val fixedId: String?)

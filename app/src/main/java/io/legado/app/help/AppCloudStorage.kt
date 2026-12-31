@@ -9,6 +9,12 @@ import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.storage.Backup
 import io.legado.app.help.storage.AutomaticBackupIntent
+import io.legado.app.help.storage.BackupConfigurationOwner
+import io.legado.app.lib.cloud.DefaultProgressCapture
+import io.legado.app.lib.cloud.DefaultProgressFailure
+import io.legado.app.lib.cloud.DefaultProgressRevokedException
+import io.legado.app.lib.cloud.DefaultProgressSession
+import io.legado.app.lib.cloud.isDefaultProgressPath
 import io.legado.app.help.storage.VerifiedBackupPublication
 import io.legado.app.help.crypto.CompatibleProtectedBackupZip
 import io.legado.app.lib.cloud.CloudBackupPurpose
@@ -45,6 +51,7 @@ import io.legado.app.utils.getFile
 import io.legado.app.utils.getPrefString
 import io.legado.app.utils.isJson
 import io.legado.app.utils.normalizeFileName
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import splitties.init.appCtx
@@ -401,6 +408,75 @@ object AppCloudStorage {
         val target = storage(S3ContainerScope.DEFAULT)
         if (!NetworkUtils.isAvailable() || !target.isOk) return
         target.upload(EXPORTS_DIR + fileName, uri, "text/plain")
+    }
+
+    /** Unused scoped factory for the later owner/CAS integration. Never
+     * invokes the legacy mutable backend or sends a request during capture.
+     * Conditional capability must be proven by the integrating caller. */
+    internal fun captureDefaultProgressSession(
+        name: String, author: String, ownerGuard: () -> Unit,
+        conditionalWritesVerified: Boolean = false
+    ): DefaultProgressCapture {
+        val path = getProgressPath(name, author)
+        if (!isDefaultProgressPath(path)) return DefaultProgressCapture.Failure(DefaultProgressFailure.INVALID)
+        try {
+            ownerGuard()
+            val prefs = appCtx.defaultSharedPreferences
+            val keys = listOf(PreferKey.cloudStorageType, PreferKey.syncBookProgress, PreferKey.syncBookProgressPlus,
+                PreferKey.s3Containers, PreferKey.s3ContainerSelections, PreferKey.s3Endpoint, PreferKey.s3Region,
+                PreferKey.s3Bucket, PreferKey.s3Prefix, PreferKey.s3AccessKey, PreferKey.s3SecretKey,
+                PreferKey.s3SessionToken, PreferKey.s3PathStyle, PreferKey.libraryS3Containers,
+                PreferKey.libraryS3ContainerSelections, PreferKey.webDavUrl, PreferKey.webDavDir,
+                PreferKey.webDavAccount, PreferKey.webDavPassword)
+            class Captured(
+                val generation: Long, val raw: List<Any?>, val kind: CloudStorageType,
+                val s3: S3Container?, val protection: Set<CloudTargetPolicy.Target>?
+            )
+            val captured = BackupConfigurationOwner.withLock {
+                val values = prefs.all
+                val backendRaw = values[PreferKey.cloudStorageType]
+                val kind = if (backendRaw == null) CloudStorageType.WEBDAV else CloudStorageType.entries
+                    .singleOrNull { it.name.equals(backendRaw as? String, ignoreCase = true) }
+                    ?: return@withLock null
+                val enabled = values[PreferKey.syncBookProgress]
+                if (enabled != null && enabled != true) return@withLock null
+                val plus = values[PreferKey.syncBookProgressPlus]
+                if (plus != null && plus !is Boolean) return@withLock null
+                val s3 = if (kind == CloudStorageType.S3)
+                    S3ContainerManager.captureDefaultProgressContainer() ?: return@withLock null else null
+                val protection = if (s3 != null) LibraryContainerManager.privateBackupProtection() else null
+                if (s3 != null) {
+                    val target = CloudTargetPolicy.target(s3.toConfig()) ?: return@withLock null
+                    if (target.scheme != "https" || protection!!.any {
+                        CloudTargetPolicy.overlaps(target.copy(prefix = target.prefix + "bookProgress"), it)
+                    }) return@withLock null
+                }
+                Captured(BackupConfigurationOwner.currentProgressGeneration(), keys.map { values[it] }, kind, s3, protection)
+            } ?: return DefaultProgressCapture.Failure(DefaultProgressFailure.UNSUPPORTED)
+            fun verify() {
+                try { ownerGuard() } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { throw DefaultProgressRevokedException() }
+                val current = try { BackupConfigurationOwner.withLock {
+                    val values = prefs.all
+                    BackupConfigurationOwner.currentProgressGeneration() == captured.generation &&
+                        captured.raw == keys.map { values[it] } &&
+                        (captured.s3 == null ||
+                            CloudTargetPolicy.sameRoute(captured.s3, S3ContainerManager.captureDefaultProgressContainer()) &&
+                            captured.protection == LibraryContainerManager.privateBackupProtection())
+                } } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { throw DefaultProgressRevokedException() }
+                if (!current) throw DefaultProgressRevokedException()
+            }
+            verify()
+            val transport = if (captured.kind == CloudStorageType.S3)
+                s3Backend.defaultProgressTransport(checkNotNull(captured.s3), ::verify)
+            else webDavBackend.captureDefaultProgressTransport(::verify)
+            verify()
+            return DefaultProgressCapture.Captured(
+                DefaultProgressSession(path, name, author, transport, ::verify, conditionalWritesVerified)
+            )
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { return DefaultProgressCapture.Failure(DefaultProgressFailure.REVOKED) }
     }
 
     suspend fun uploadBookProgress(book: Book, toast: Boolean = false, onSuccess: (() -> Unit)? = null) {

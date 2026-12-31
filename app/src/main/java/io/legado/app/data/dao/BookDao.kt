@@ -437,6 +437,298 @@ interface BookDao {
         durChapterTime: Long
     )
 
+    /**
+     * Exact persisted position and database-owned incarnation token from one
+     * statement. Rowid is only supplemental; the monotone revision + nonce
+     * is the durable authority. Missing/disabled evidence returns no snapshot.
+     */
+    @Query(
+        """
+        SELECT b.rowid AS rowId, b.bookUrl, b.origin, b.originName, b.name, b.author, b.tocUrl,
+               b.latestChapterTitle, b.latestChapterTime, b.totalChapterNum,
+               b.durChapterTitle, b.durChapterIndex, b.durChapterPos, b.durChapterTime,
+               b.durVolumeIndex, b.chapterInVolumeIndex, b.syncTime,
+               g.databaseNonce, v.revision
+        FROM books b
+        JOIN book_progress_row_versions v ON v.bookUrl=b.bookUrl
+        JOIN book_progress_generation g ON g.id=0
+        WHERE b.bookUrl = :bookUrl AND g.enabled=1
+          AND length(g.databaseNonce)=32 AND g.databaseNonce NOT GLOB '*[^0-9a-f]*'
+          AND typeof(g.revision)='integer' AND g.revision>=0 AND g.revision<9223372036854775807
+          AND typeof(v.revision)='integer' AND v.revision>=0 AND v.revision<=g.revision
+        """
+    )
+    fun getBookProgressSnapshot(bookUrl: String): BookProgressDurableSnapshot?
+
+    /** Exact current local catalog target, not a title/index fallback or a remote edition proof.
+     * Read all structural identity fields and the current book incarnation in one statement. */
+    @Query(
+        """
+        SELECT c.bookUrl, c.`index` AS chapterIndex, c.url AS rawUrl, c.title AS rawTitle,
+            c.baseUrl, c.isVolume, c.isVip, c.isPay, c.resourceUrl, c.tag,
+            c.start, c.end, c.startFragmentId, c.endFragmentId, c.variable,
+            b.origin, b.tocUrl, g.databaseNonce, v.revision
+        FROM chapters c JOIN books b ON b.bookUrl=c.bookUrl
+        JOIN book_progress_row_versions v ON v.bookUrl=b.bookUrl
+        JOIN book_progress_generation g ON g.id=0
+        WHERE c.bookUrl=:bookUrl AND c.`index`=:chapterIndex
+          AND g.enabled=1 AND length(g.databaseNonce)=32 AND g.databaseNonce NOT GLOB '*[^0-9a-f]*'
+          AND typeof(g.revision)='integer' AND g.revision>=0 AND g.revision<9223372036854775807
+          AND typeof(v.revision)='integer' AND v.revision>=0 AND v.revision<=g.revision
+        """
+    )
+    fun getBookProgressTargetChapter(bookUrl: String, chapterIndex: Int): BookProgressTargetChapter?
+
+    /** Atomic durable CAS. Caller must also hold the exact live route lease and verified receipt.
+     * Compare exact chapter again inside this UPDATE; never substitute title/index alone. */
+    @Query(
+        """
+        UPDATE books SET durChapterTitle = :newDurChapterTitle,
+            durChapterIndex = :newDurChapterIndex, durChapterPos = :newDurChapterPos,
+            durChapterTime = :newDurChapterTime, syncTime = :newSyncTime
+        WHERE rowid = :expectedRowId
+          AND bookUrl = :expectedBookUrl
+          AND origin = :expectedOrigin
+          AND originName = :expectedOriginName
+          AND name = :expectedName
+          AND author = :expectedAuthor
+          AND tocUrl = :expectedTocUrl
+          AND latestChapterTitle IS :expectedLatestChapterTitle
+          AND latestChapterTime = :expectedLatestChapterTime
+          AND totalChapterNum = :expectedTotalChapterNum
+          AND durChapterTitle IS :expectedDurChapterTitle
+          AND durChapterIndex = :expectedDurChapterIndex
+          AND durChapterPos = :expectedDurChapterPos
+          AND durChapterTime = :expectedDurChapterTime
+          AND durVolumeIndex = :expectedDurVolumeIndex
+          AND chapterInVolumeIndex = :expectedChapterInVolumeIndex
+          AND syncTime = :expectedSyncTime
+          AND rowid > 0 AND trim(bookUrl) != '' AND trim(origin) != '' AND trim(name) != ''
+          AND latestChapterTime >= 0 AND totalChapterNum >= 0 AND durChapterIndex >= 0 AND durChapterPos >= 0
+          AND durChapterTime >= 0 AND syncTime >= 0 AND durVolumeIndex >= 0
+          AND chapterInVolumeIndex >= 0
+          AND (totalChapterNum = 0 OR durChapterIndex < totalChapterNum)
+          AND :newSyncTime > 0 AND :newSyncTime >= syncTime
+          AND EXISTS (
+            SELECT 1 FROM book_progress_row_versions v
+            JOIN book_progress_generation g ON g.id=0
+            WHERE v.bookUrl=books.bookUrl AND v.revision=:expectedRevision
+              AND g.databaseNonce=:expectedDatabaseNonce AND g.enabled=1
+              AND length(g.databaseNonce)=32 AND g.databaseNonce NOT GLOB '*[^0-9a-f]*'
+              AND typeof(g.revision)='integer' AND g.revision>=0 AND g.revision<9223372036854775807
+              AND typeof(v.revision)='integer' AND v.revision>=0 AND v.revision<=g.revision
+          )
+          AND :newDurChapterIndex >= 0 AND :newDurChapterIndex < totalChapterNum
+          AND :newDurChapterPos >= 0 AND :newDurChapterTime >= 0
+          AND :targetBookUrl=bookUrl AND :targetChapterIndex=:newDurChapterIndex
+          AND :targetOrigin=origin AND :targetTocUrl=tocUrl
+          AND :targetDatabaseNonce=:expectedDatabaseNonce AND :targetRevision=:expectedRevision
+          AND trim(:targetRawUrl)!='' AND trim(:targetRawTitle)!=''
+          AND :targetIsVolume=0
+          AND (:targetStart IS NULL OR :targetStart>=0)
+          AND (:targetEnd IS NULL OR :targetEnd>=0)
+          AND (:targetStart IS NULL OR :targetEnd IS NULL OR :targetStart<=:targetEnd)
+          AND trim(:validatedProgressTitle)!='' AND :newDurChapterTitle=:validatedProgressTitle
+          AND :maxPositionInclusive>=0 AND :newDurChapterPos<=:maxPositionInclusive
+          AND EXISTS (
+            SELECT 1 FROM chapters c
+            WHERE c.bookUrl=books.bookUrl AND c.`index`=:targetChapterIndex
+              AND c.url=:targetRawUrl AND c.title=:targetRawTitle AND c.baseUrl=:targetBaseUrl
+              AND c.isVolume=0 AND c.isVip=:targetIsVip AND c.isPay=:targetIsPay
+              AND c.resourceUrl IS :targetResourceUrl AND c.tag IS :targetTag
+              AND c.start IS :targetStart AND c.end IS :targetEnd
+              AND c.startFragmentId IS :targetStartFragmentId AND c.endFragmentId IS :targetEndFragmentId
+              AND c.variable IS :targetVariable
+          )
+        """
+    )
+    fun applyBookProgressIfCurrent(
+        expectedRowId: Long,
+        expectedBookUrl: String,
+        expectedOrigin: String,
+        expectedOriginName: String,
+        expectedName: String,
+        expectedAuthor: String,
+        expectedTocUrl: String,
+        expectedLatestChapterTitle: String?,
+        expectedLatestChapterTime: Long,
+        expectedTotalChapterNum: Int,
+        expectedDurChapterTitle: String?,
+        expectedDurChapterIndex: Int,
+        expectedDurChapterPos: Int,
+        expectedDurChapterTime: Long,
+        expectedDurVolumeIndex: Int,
+        expectedChapterInVolumeIndex: Int,
+        expectedSyncTime: Long,
+        expectedDatabaseNonce: String,
+        expectedRevision: Long,
+        newDurChapterTitle: String?,
+        newDurChapterIndex: Int,
+        newDurChapterPos: Int,
+        newDurChapterTime: Long,
+        newSyncTime: Long,
+        targetBookUrl: String,
+        targetChapterIndex: Int,
+        targetRawUrl: String,
+        targetRawTitle: String,
+        targetBaseUrl: String,
+        targetIsVolume: Boolean,
+        targetIsVip: Boolean,
+        targetIsPay: Boolean,
+        targetResourceUrl: String?,
+        targetTag: String?,
+        targetStart: Long?,
+        targetEnd: Long?,
+        targetStartFragmentId: String?,
+        targetEndFragmentId: String?,
+        targetVariable: String?,
+        targetOrigin: String,
+        targetTocUrl: String,
+        targetDatabaseNonce: String,
+        targetRevision: Long,
+        validatedProgressTitle: String,
+        maxPositionInclusive: Int,
+    ): Int
+
+    /** Ack stamps only the exact compared incarnation and position clock; no other column. */
+    @Query(
+        """
+        UPDATE books SET syncTime = :newSyncTime
+        WHERE rowid = :expectedRowId
+          AND bookUrl = :expectedBookUrl
+          AND origin = :expectedOrigin
+          AND originName = :expectedOriginName
+          AND name = :expectedName
+          AND author = :expectedAuthor
+          AND tocUrl = :expectedTocUrl
+          AND latestChapterTitle IS :expectedLatestChapterTitle
+          AND latestChapterTime = :expectedLatestChapterTime
+          AND totalChapterNum = :expectedTotalChapterNum
+          AND durChapterTitle IS :expectedDurChapterTitle
+          AND durChapterIndex = :expectedDurChapterIndex
+          AND durChapterPos = :expectedDurChapterPos
+          AND durChapterTime = :expectedDurChapterTime
+          AND durVolumeIndex = :expectedDurVolumeIndex
+          AND chapterInVolumeIndex = :expectedChapterInVolumeIndex
+          AND syncTime = :expectedSyncTime
+          AND rowid > 0 AND trim(bookUrl) != '' AND trim(origin) != '' AND trim(name) != ''
+          AND latestChapterTime >= 0 AND totalChapterNum >= 0 AND durChapterIndex >= 0 AND durChapterPos >= 0
+          AND durChapterTime >= 0 AND syncTime >= 0 AND durVolumeIndex >= 0
+          AND chapterInVolumeIndex >= 0
+          AND (totalChapterNum = 0 OR durChapterIndex < totalChapterNum)
+          AND :newSyncTime > 0 AND :newSyncTime >= syncTime
+          AND EXISTS (
+            SELECT 1 FROM book_progress_row_versions v
+            JOIN book_progress_generation g ON g.id=0
+            WHERE v.bookUrl=books.bookUrl AND v.revision=:expectedRevision
+              AND g.databaseNonce=:expectedDatabaseNonce AND g.enabled=1
+              AND length(g.databaseNonce)=32 AND g.databaseNonce NOT GLOB '*[^0-9a-f]*'
+              AND typeof(g.revision)='integer' AND g.revision>=0 AND g.revision<9223372036854775807
+              AND typeof(v.revision)='integer' AND v.revision>=0 AND v.revision<=g.revision
+          )
+        """
+    )
+    fun ackBookProgressIfCurrent(
+        expectedRowId: Long,
+        expectedBookUrl: String,
+        expectedOrigin: String,
+        expectedOriginName: String,
+        expectedName: String,
+        expectedAuthor: String,
+        expectedTocUrl: String,
+        expectedLatestChapterTitle: String?,
+        expectedLatestChapterTime: Long,
+        expectedTotalChapterNum: Int,
+        expectedDurChapterTitle: String?,
+        expectedDurChapterIndex: Int,
+        expectedDurChapterPos: Int,
+        expectedDurChapterTime: Long,
+        expectedDurVolumeIndex: Int,
+        expectedChapterInVolumeIndex: Int,
+        expectedSyncTime: Long,
+        expectedDatabaseNonce: String,
+        expectedRevision: Long,
+        newSyncTime: Long,
+    ): Int
+
+    /** Convenience mapping to the exact durable compare. No ordinary caller is enabled here. */
+    fun applyBookProgressIfCurrent(
+        expected: BookProgressDurableSnapshot,
+        position: BookProgressLocalPosition,
+        newSyncTime: Long,
+        targetProof: BookProgressTargetChapterProof,
+    ): Int = applyBookProgressIfCurrent(
+        expectedRowId = expected.rowId,
+        expectedBookUrl = expected.bookUrl,
+        expectedOrigin = expected.origin,
+        expectedOriginName = expected.originName,
+        expectedName = expected.name,
+        expectedAuthor = expected.author,
+        expectedTocUrl = expected.tocUrl,
+        expectedLatestChapterTitle = expected.latestChapterTitle,
+        expectedLatestChapterTime = expected.latestChapterTime,
+        expectedTotalChapterNum = expected.totalChapterNum,
+        expectedDurChapterTitle = expected.durChapterTitle,
+        expectedDurChapterIndex = expected.durChapterIndex,
+        expectedDurChapterPos = expected.durChapterPos,
+        expectedDurChapterTime = expected.durChapterTime,
+        expectedDurVolumeIndex = expected.durVolumeIndex,
+        expectedChapterInVolumeIndex = expected.chapterInVolumeIndex,
+        expectedSyncTime = expected.syncTime,
+        expectedDatabaseNonce = expected.databaseNonce,
+        expectedRevision = expected.revision,
+        newDurChapterTitle = position.title,
+        newDurChapterIndex = position.chapterIndex,
+        newDurChapterPos = position.chapterPos,
+        newDurChapterTime = position.chapterTime,
+        newSyncTime = newSyncTime,
+        targetBookUrl = targetProof.chapter.bookUrl,
+        targetChapterIndex = targetProof.chapter.chapterIndex,
+        targetRawUrl = targetProof.chapter.rawUrl,
+        targetRawTitle = targetProof.chapter.rawTitle,
+        targetBaseUrl = targetProof.chapter.baseUrl,
+        targetIsVolume = targetProof.chapter.isVolume,
+        targetIsVip = targetProof.chapter.isVip,
+        targetIsPay = targetProof.chapter.isPay,
+        targetResourceUrl = targetProof.chapter.resourceUrl,
+        targetTag = targetProof.chapter.tag,
+        targetStart = targetProof.chapter.start,
+        targetEnd = targetProof.chapter.end,
+        targetStartFragmentId = targetProof.chapter.startFragmentId,
+        targetEndFragmentId = targetProof.chapter.endFragmentId,
+        targetVariable = targetProof.chapter.variable,
+        targetOrigin = targetProof.chapter.origin,
+        targetTocUrl = targetProof.chapter.tocUrl,
+        targetDatabaseNonce = targetProof.chapter.databaseNonce,
+        targetRevision = targetProof.chapter.revision,
+        validatedProgressTitle = targetProof.validatedProgressTitle,
+        maxPositionInclusive = targetProof.maxPositionInclusive,
+    )
+
+    fun ackBookProgressIfCurrent(expected: BookProgressDurableSnapshot, newSyncTime: Long): Int =
+        ackBookProgressIfCurrent(
+            expectedRowId = expected.rowId,
+            expectedBookUrl = expected.bookUrl,
+            expectedOrigin = expected.origin,
+            expectedOriginName = expected.originName,
+            expectedName = expected.name,
+            expectedAuthor = expected.author,
+            expectedTocUrl = expected.tocUrl,
+            expectedLatestChapterTitle = expected.latestChapterTitle,
+            expectedLatestChapterTime = expected.latestChapterTime,
+            expectedTotalChapterNum = expected.totalChapterNum,
+            expectedDurChapterTitle = expected.durChapterTitle,
+            expectedDurChapterIndex = expected.durChapterIndex,
+            expectedDurChapterPos = expected.durChapterPos,
+            expectedDurChapterTime = expected.durChapterTime,
+            expectedDurVolumeIndex = expected.durVolumeIndex,
+            expectedChapterInVolumeIndex = expected.chapterInVolumeIndex,
+            expectedSyncTime = expected.syncTime,
+            expectedDatabaseNonce = expected.databaseNonce,
+            expectedRevision = expected.revision,
+            newSyncTime = newSyncTime,
+        )
+
     // Only replace readConfig; never write a stale full Book when changing its voice.
     @TypeConverters(Book.Converters::class)
     @Query("UPDATE books SET readConfig = :config WHERE bookUrl = :bookUrl")

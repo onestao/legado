@@ -4,6 +4,7 @@ import okhttp3.HttpUrl
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.MediaType
+import okhttp3.MediaType.Companion.toMediaType
 import okio.Buffer
 import okio.BufferedSink
 import okio.Sink
@@ -31,7 +32,7 @@ object S3Signer {
     fun sign(builder: Request.Builder, config: S3Config, method: String, url: HttpUrl, payloadHash: String) =
         sign(builder,config,method,url,payloadHash,false)
 
-    private fun sign(builder: Request.Builder, config: S3Config, method: String, url: HttpUrl, payloadHash: String, ifAbsent:Boolean) {
+    private fun sign(builder: Request.Builder, config: S3Config, method: String, url: HttpUrl, payloadHash: String, ifAbsent:Boolean, ifMatch:String?=null) {
         val now = Instant.now()
         val amzDate = dateTimeFormatter.format(now)
         val date = dateFormatter.format(now)
@@ -42,6 +43,8 @@ object S3Signer {
         }
         val token = config.sessionToken?.takeIf { it.isNotBlank() }
         val headerMap = linkedMapOf("host" to host)
+        require(!ifAbsent || ifMatch == null)
+        if (ifMatch != null) { require(isStrongProgressETag(ifMatch)); headerMap["if-match"] = ifMatch }
         if(ifAbsent) headerMap["if-none-match"]="*"
         headerMap["x-amz-content-sha256"]=payloadHash
         headerMap["x-amz-date"]=amzDate
@@ -122,6 +125,33 @@ object S3Signer {
             }
         })
         sign(builder, config, "PUT", url, payload.digest,ifAbsent)
+        guard()
+    }
+
+    /** This small DEFAULT-only request signs the actual immutable bytes and
+     * both sides of the conditional precondition; ordinary prepared PUT unchanged. */
+    internal fun signProgress(builder: Request.Builder, config: S3Config, url: HttpUrl,
+        bytes: ByteArray, expected: DefaultProgressVersion, guard: () -> Unit) {
+        require(bytes.isNotEmpty() && bytes.size.toLong() <= DEFAULT_PROGRESS_MAX_BYTES)
+        guard()
+        val payload = bytes.copyOf()
+        builder.put(object : RequestBody() {
+            override fun contentType() = "application/json".toMediaType()
+            override fun contentLength() = payload.size.toLong()
+            override fun isOneShot() = true
+            override fun writeTo(sink: BufferedSink) {
+                var offset = 0
+                while (offset < payload.size) {
+                    guard()
+                    val length = minOf(8192, payload.size - offset)
+                    sink.write(payload, offset, length)
+                    offset += length
+                }
+                guard()
+            }
+        })
+        sign(builder, config, "PUT", url, sha256Hex(payload),
+            expected == DefaultProgressVersion.Absent, (expected as? DefaultProgressVersion.Match)?.eTag)
         guard()
     }
 

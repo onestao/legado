@@ -32,7 +32,16 @@ object DatabaseMigrations {
             MIGRATION_117_118,
             MIGRATION_118_119,
             MIGRATION_119_120,
+            MIGRATION_120_121,
         )
+    }
+
+    // Local progress identity evidence only; existing books and other schema
+    // are untouched. No cloud progress caller is enabled by this migration.
+    val MIGRATION_120_121 = object : Migration(120, 121) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            BookProgressRevisionSchema.migrate(db)
+        }
     }
 
     // Only additive local source/presence evidence; old rows deliberately remain unverified.
