@@ -67,6 +67,7 @@ import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.sqrt
+import kotlin.math.roundToInt
 
 /**
  * Real native full-text search, real content and physically captured screen.
@@ -295,81 +296,190 @@ class ReaderSearchRouteDeviceTest {
         }
         check(signal.await(5,TimeUnit.SECONDS)){"No actual hardware commit"}
     }
-    private data class FrameStamp(val at:Long,val revision:Long,val prepared:Boolean)
+    /** Exact same STEP lattice and luma arithmetic as delta(raw,Sample.from(b),r),
+     * without scanning the other ~230k sample points through per-pixel JNI.
+     * Buffers and reference luma are allocated before the real animation. */
+    private class TransitionBand(private val base:Sample,r:Rect) {
+        private val step=Sample.STEP
+        private val columns=(r.width()+step-1)/step
+        private val rows=(r.height()+step-1)/step
+        private val left=r.left/step*step
+        private val top=r.top/step*step
+        private val width=(columns-1)*step+1
+        private val height=(rows-1)*step+1
+        private val buffer=IntArray(width*height)
+        private val reference=DoubleArray(columns*rows) { i ->
+            base.luma(r.left+(i%columns)*step,r.top+(i/columns)*step)
+        }
+        init {
+            check(columns>0&&rows>0&&Rect(0,0,base.width,base.height).contains(r))
+        }
+        fun delta(bitmap:Bitmap):Double {
+            check(bitmap.width==base.width&&bitmap.height==base.height)
+            bitmap.getPixels(buffer,0,width,left,top,width,height)
+            var sum=0.0
+            var i=0
+            for(y in 0 until rows)for(x in 0 until columns) {
+                val c=buffer[y*step*width+x*step]
+                val luma=.2126*Color.red(c)+.7152*Color.green(c)+.0722*Color.blue(c)
+                sum+=abs(reference[i++]-luma)
+            }
+            return sum/reference.size
+        }
+    }
+    private data class FrameStamp(
+        val at:Long,val revision:Long,val prepared:Boolean,
+        val preDrawAt:Long,val deliveredAt:Long,
+        val phase:String?,val fraction:Float?,val lensBounds:Rect?
+    )
     private fun transition(out:File,name:String,reader:ReadBookActivity,menu:SearchMenu,ordinary:ReadMenu,
         source:ReaderGlassContentLayout,raw:Sample,settled:Sample,rail:Rect,body:Rect,action:()->Unit) {
         val top=region(rail,.10,.29)
         val lower=region(rail,.64,.87)
         val topFull=delta(raw,settled,top);val lowerFull=delta(raw,settled,lower)
         assertTrue("Real visible rail differs from raw in both bands",topFull>1.5&&lowerFull>1.5)
+        val topBand=TransitionBand(raw,top)
+        val lowerBand=TransitionBand(raw,lower)
+        val bodyBand=TransitionBand(raw,body)
         val traces=mutableListOf<FrameStamp>()
+        val firstIntermediate=CountDownLatch(1)
+        val firstIntermediateAt=java.util.concurrent.atomic.AtomicLong(-1)
+        val phaseAndFraction=Regex(""" phase=(HIDDEN|VISIBLE|CLOSING) fraction=([0-9.eE+\-]+|null) """)
         var active=true
         val listener=ViewTreeObserver.OnPreDrawListener {
-            if(synchronized(traces){traces.size<150})reader.window.decorView.viewTreeObserver.registerFrameCommitCallback{
-                val at=SystemClock.uptimeMillis()
-                val deliver={
-                    if(active) {
-                        val revision=source.glassContentRevision?:-1L
-                        val prepared=live(reader,menu,ordinary,source)!=null
-                        synchronized(traces){if(traces.size<150)traces+=FrameStamp(at,revision,prepared)}
+            if(synchronized(traces){traces.size<150}) {
+                // Read the existing actual animation owner, never change its
+                // fraction or invalidate to create an artificial witness.
+                val preDrawAt=SystemClock.uptimeMillis()
+                val diagnostic=phaseAndFraction.find(menu.searchMaterialAdmissionDiagnostic())
+                val phase=diagnostic?.groupValues?.get(1)
+                val fraction=diagnostic?.groupValues?.get(2)?.toFloatOrNull()?.takeIf { it.isFinite()&&it in 0f..1f }
+                val lensBounds=lenses(menu).singleOrNull()?.let(::screenRect)
+                if(fraction!=null&&fraction>0f&&fraction<1f&&
+                    firstIntermediateAt.compareAndSet(-1L,preDrawAt))firstIntermediate.countDown()
+                reader.window.decorView.viewTreeObserver.registerFrameCommitCallback{
+                    val at=SystemClock.uptimeMillis()
+                    val deliver={
+                        if(active) {
+                            val revision=source.glassContentRevision?:-1L
+                            val prepared=live(reader,menu,ordinary,source)!=null
+                            synchronized(traces){if(traces.size<150)traces+=FrameStamp(at,revision,prepared,
+                                preDrawAt,SystemClock.uptimeMillis(),phase,fraction,lensBounds)}
+                        }
+                        Unit
                     }
-                    Unit
+                    if(Looper.myLooper()==Looper.getMainLooper())deliver() else handler.post{deliver()}
                 }
-                if(Looper.myLooper()==Looper.getMainLooper())deliver() else handler.post{deliver()}
             }
             true
         }
         val armed=CountDownLatch(1)
-        data class Movement(val from:Long,val to:Long,val top:Double,val bottom:Double,val body:Double)
+        val actionDone=CountDownLatch(1)
+        // Main action timestamps are published by actionDone. The sampler
+        // does not race a pre-action screenshot against the action itself.
+        val actionTimes=LongArray(2)
+        data class Measurement(val from:Long,val to:Long,val measuredAt:Long,
+            val top:Double,val bottom:Double,val body:Double,val qualifies:Boolean)
+        data class Outcome(val measurements:List<Measurement>,val witness:Measurement?)
         val task=FutureTask(Callable {
             armed.countDown()
+            check(actionDone.await(5,TimeUnit.SECONDS)){"No actual transition action"}
             val deadline=SystemClock.uptimeMillis()+1700L
-            var witness:Movement?=null
-            var n=0
-            while(SystemClock.uptimeMillis()<deadline&&n<18&&witness==null) {
-                n++
+            // A real opening may wait up to 200ms for native material before
+            // the 220ms animation starts. Don't spend the fixed 18 captures
+            // while waiting at fraction=0. Observe an intermediate preDraw
+            // (or time out boundedly and still record real screen samples).
+            firstIntermediate.await(500L,TimeUnit.MILLISECONDS)
+            var witness:Measurement?=null
+            val measurements=ArrayList<Measurement>(18)
+            while(SystemClock.uptimeMillis()<deadline&&measurements.size<18&&witness==null&&
+                !Thread.currentThread().isInterrupted) {
                 val from=SystemClock.uptimeMillis()
                 val bmp=checkNotNull(inst.uiAutomation.takeScreenshot())
                 val to=SystemClock.uptimeMillis()
                 try{
-                    val s=Sample.from(bmp)
-                    val t=delta(raw,s,top)/topFull
-                    val b=delta(raw,s,lower)/lowerFull
-                    val bodyDelta=delta(raw,s,body)
-                    // Actual displaced bottom card: upper band still raw,
-                    // lower already occupied, and outside body unchanged.
-                    if(t<.35&&b>.45&&bodyDelta<2.5) {
-                        witness=Movement(from,to,t,b,bodyDelta)
+                    val t=topBand.delta(bmp)/topFull
+                    val b=lowerBand.delta(bmp)/lowerFull
+                    val bodyDelta=bodyBand.delta(bmp)
+                    // Same physical partial-card witness, same thresholds and
+                    // actual screenshot provenance. Each screenshot IPC and
+                    // bulk ROI measurement is serial; only very fast captures
+                    // are paced to avoid spending all 18 on the same frame.
+                    val qualifies=t<.35&&b>.45&&bodyDelta<2.5
+                    val sample=Measurement(from,to,SystemClock.uptimeMillis(),t,b,bodyDelta,qualifies)
+                    measurements+=sample
+                    if(qualifies) {
+                        witness=sample
                         File(out,"$name-intermediate.png").outputStream().use{
                             assertTrue(bmp.compress(Bitmap.CompressFormat.PNG,100,it))
                         }
                     }
                 }finally{bmp.recycle()}
-                if(witness==null)SystemClock.sleep(20)
+                if(witness==null) {
+                    val wait=12L-(SystemClock.uptimeMillis()-from)
+                    if(wait>0L)SystemClock.sleep(wait)
+                }
             }
-            witness
+            Outcome(measurements,witness)
         })
         main{reader.window.decorView.viewTreeObserver.addOnPreDrawListener(listener)}
         try{
             Thread(task,"reader-search-transition").apply{isDaemon=true;start()}
             check(armed.await(2,TimeUnit.SECONDS))
-            main(action)
-            val m=task.get(8,TimeUnit.SECONDS)
-            assertNotNull("Physical intermediate rail frame missing: $name",m)
-            val motion=checkNotNull(m)
-            val near=main{synchronized(traces){traces.toList()}}.filter{
+            main{
+                actionTimes[0]=SystemClock.uptimeMillis()
+                try{action()}finally{
+                    actionTimes[1]=SystemClock.uptimeMillis()
+                    actionDone.countDown()
+                }
+            }
+            val outcome=task.get(8,TimeUnit.SECONDS)
+            val motion=outcome.witness
+            val frames=main{synchronized(traces){traces.toList()}}
+            val near=if(motion==null)emptyList() else frames.filter{
                 it.at in (motion.from-50L)..(motion.to+32L)
             }
+            // Persist bounded observations even on HOLD. Layout bounds remain
+            // stationary under the draw transform; the derived offset is an
+            // estimate from the real fraction, NOT stand-alone motion proof.
+            fun rectJson(r:Rect)=JSONArray(listOf(r.left,r.top,r.right,r.bottom))
+            val diagnostic=JSONObject()
+                .put("sampler","bulk-step3-three-bands")
+                .put("actionStartMs",actionTimes[0]).put("actionEndMs",actionTimes[1])
+                .put("firstIntermediatePreDrawAtMs",firstIntermediateAt.get().takeIf{it>=0L}?:JSONObject.NULL)
+                .put("settledRailBounds",rectJson(rail)).put("topBand",rectJson(top))
+                .put("lowerBand",rectJson(lower)).put("bodyBand",rectJson(body))
+                .put("topFullDelta",topFull).put("lowerFullDelta",lowerFull)
+                .put("witnessFound",motion!=null)
+                .put("captures",JSONArray(outcome.measurements.map { m ->
+                    JSONObject().put("captureStartMs",m.from).put("captureEndMs",m.to)
+                        .put("measuredAtMs",m.measuredAt).put("captureDurationMs",m.to-m.from)
+                        .put("measurementDurationMs",m.measuredAt-m.to)
+                        .put("topRatio",m.top).put("bottomRatio",m.bottom).put("bodyDelta",m.body)
+                        .put("qualifies",m.qualifies)
+                }))
+                .put("committedFrames",JSONArray(frames.map { f ->
+                    JSONObject().put("preDrawAtMs",f.preDrawAt).put("commitCallbackAtMs",f.at)
+                        .put("deliveredAtMs",f.deliveredAt).put("phase",f.phase?:JSONObject.NULL)
+                        .put("fraction",f.fraction?:JSONObject.NULL)
+                        .put("lensLayoutBounds",f.lensBounds?.let(::rectJson)?:JSONObject.NULL)
+                        .put("nominalOffsetPx",f.fraction?.let { value ->
+                            f.lensBounds?.height()?.let{height -> ((1f-value)*height).roundToInt()}
+                        }?:JSONObject.NULL)
+                        .put("sourceRevision",f.revision).put("prepared",f.prepared)
+                }))
+                .put("nearbyPreparedCommits",near.size)
+                .put("nearbyAllPrepared",near.isNotEmpty()&&near.all{it.prepared&&it.revision>=0})
+                .put("revisions",JSONArray(near.map{it.revision}))
+            if(motion!=null)diagnostic.put("topRatio",motion.top).put("bottomRatio",motion.bottom)
+                .put("bodyDelta",motion.body).put("captureStartMs",motion.from).put("captureEndMs",motion.to)
+            File(out,"$name-motion.json").writeText(diagnostic.toString(2))
+            assertNotNull("Physical intermediate rail frame missing: $name",motion)
             // Commit-adjacent actual native currentness and screen motion
             // corroborate each other; an opaque fallback with a prior stale
             // ready frame does not satisfy this gate. Not a GPU timestamp.
             assertTrue("No uninterrupted current native recording near physical slide witness",
                 near.isNotEmpty()&&near.all{it.prepared&&it.revision>=0})
-            File(out,"$name-motion.json").writeText(JSONObject()
-                .put("topRatio",motion.top).put("bottomRatio",motion.bottom).put("bodyDelta",motion.body)
-                .put("captureStartMs",motion.from).put("captureEndMs",motion.to)
-                .put("nearbyPreparedCommits",near.size)
-                .put("revisions",JSONArray(near.map{it.revision})).toString(2))
         }finally{
             task.cancel(true)
             main{

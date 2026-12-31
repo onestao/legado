@@ -1,14 +1,15 @@
-name: M3D Reader Selection Completion Gate (NOT RELEASE)
+name: M3D Reader Motion Test-only Pair Gate (NOT RELEASE)
 on:
   push:
     branches: [gate/m3d-native-device-integration-20261231]
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: m3d-native-device-integration
   cancel-in-progress: false
 jobs:
-  compile-and-unit:
+  compile-test-only:
     if: github.repository == 'onestao/legado' && github.ref_name == 'gate/m3d-native-device-integration-20261231'
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -18,117 +19,111 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 2
           persist-credentials: false
-      - name: Verify immutable candidate scope
+      - name: Verify exact test-only delta and previous qualified app
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 75a36f1eaae1a8ea4dae04006778bd3c7c1fef8b
-
+          test "$(git rev-parse HEAD^)" = 1c0a7279e2a254f8a4fb94b27602227072bdc0f2
+          test "$(git rev-parse 'HEAD^^{tree}')" = 4d38241d6715ddab4d54de671e8b99e59b5442e8
           mkdir -p m3d-integration-results
           git rev-parse HEAD HEAD^{tree} > m3d-integration-results/identity.txt
-          git diff --name-status 75a36f1eaae1a8ea4dae04006778bd3c7c1fef8b HEAD > m3d-integration-results/scope.txt
-          git diff --check 75a36f1eaae1a8ea4dae04006778bd3c7c1fef8b HEAD
-          # Before publishing candidate, root replaces this marker with exact reviewed
-          # path + blob identities. Fail closed until the scope is fully sealed.
-          test -f .github/scripts/m3d-reader-selection-expected.json
-          python3 - <<'PY'
-          import json, subprocess, pathlib
-          path = pathlib.Path('.github/scripts/m3d-reader-selection-expected.json')
-          expected = json.loads(path.read_text())
-          actual = subprocess.check_output(['git','diff','--name-only','75a36f1eaae1a8ea4dae04006778bd3c7c1fef8b','HEAD'],text=True).splitlines()
-          assert set(actual) == set(expected) | {str(path)}
-          for f, sha in expected.items():
-              got = subprocess.check_output(['git','rev-parse','HEAD:'+f],text=True).strip()
-              assert got == sha, f
-          PY
-      - uses: actions/setup-java@v4
-        id: native_qa_java
+          git diff --name-status HEAD^ HEAD > m3d-integration-results/scope.txt
+          git diff --check HEAD^ HEAD
+          python3 - <<'PY2'
+          import json,subprocess,pathlib
+          p=pathlib.Path('.github/scripts/m3d-reader-motion-expected.json')
+          a=json.loads(p.read_text())
+          got=subprocess.check_output(['git','diff','--name-only','HEAD^','HEAD'],text=True).splitlines()
+          assert set(got)==set(a)|{str(p)}
+          for name,sha in a.items(): assert subprocess.check_output(['git','rev-parse','HEAD:'+name],text=True).strip()==sha
+          PY2
+          gh api repos/onestao/legado/actions/runs/52873413247 > m3d-integration-results/qualified-app-run.json
+          gh api 'repos/onestao/legado/actions/runs/52873413247/artifacts?per_page=100' > m3d-integration-results/qualified-app-artifacts.json
+          python3 - <<'PY2'
+          import json,pathlib
+          p=pathlib.Path('m3d-integration-results')
+          r=json.loads((p/'qualified-app-run.json').read_text())
+          assert r['head_sha']=='1c0a7279e2a254f8a4fb94b27602227072bdc0f2' and r['conclusion']=='success' and r['status']=='completed'
+          assert r['head_branch']=='gate/m3d-native-device-integration-20261231' and r['path']=='.github/workflows/m3d-native-device-integration.yml'
+          d=json.loads((p/'qualified-app-artifacts.json').read_text())
+          assert len(d['artifacts'])==d['total_count']
+          a=[a for a in d['artifacts'] if a['name']=='m3d-app-integration-debug-pair-NOT-RELEASE']
+          assert len(a)==1 and a[0]['id']==18290964331 and a[0]['size_in_bytes']==65597948 and a[0]['digest']=='sha256:4d11d1c2ce6c7ddc859f6ee4d650678cd9e8cd916a2f32260abe8e3a88879ea0' and not a[0]['expired']
+          PY2
+      - uses: actions/download-artifact@v4
         with:
-          distribution: temurin
-          java-version: '21'
+          name: m3d-app-integration-debug-pair-NOT-RELEASE
+          path: verified-app-pair
+          run-id: 52873413247
+          github-token: ${{ github.token }}
+      - name: Verify previous app bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd verified-app-pair
+          sha256sum -c SHA256SUMS
+          test "$(stat -c '%s' app-debug.apk)" = 68627306
+          test "$(sha256sum app-debug.apk | cut -d' ' -f1)" = 2c12d0ab9525e52ec045a1909ea49f81551bd87ee1351b9a895946a00ea1d0a3
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
           cache: gradle
-      - name: Install exact build SDK; do not download emulator
+      - name: Install exact build SDK
         shell: bash
         run: |
           set -euo pipefail
           SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
           SM=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
           test -x "$SM"
-          if [ ! -f "$SDK_ROOT/platforms/android-37.0/android.jar" ] || [ ! -x "$SDK_ROOT/build-tools/37.0.0/aapt" ]; then
+          if [ ! -f "$SDK_ROOT/platforms/android-37.0/android.jar" ] || [ ! -x "$SDK_ROOT/build-tools/37.0.0/apksigner" ]; then
             "$SM" --sdk_root="$SDK_ROOT" "platforms;android-37.0" "build-tools;37.0.0"
           fi
           bash ./gradlew --version > m3d-integration-results/gradle-version.txt
           grep -Fxq "Gradle 9.3.1" m3d-integration-results/gradle-version.txt
-      - name: Resolve complete actual application graph
+      - name: Compile and assemble only changed Android instrumentation test
         shell: bash
         run: |
           set -euo pipefail
-          bash ./gradlew :app:dependencies --configuration appDebugRuntimeClasspath --console=plain > m3d-integration-results/runtime-graph.txt
-          ! grep -q 'FAILED' m3d-integration-results/runtime-graph.txt
-      - name: Compile reader selection continuation and exact regression tests
-        shell: bash
-        env:
-          NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
-          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
-        run: |
-          set -euo pipefail
-          # Candidate pure compile and existing plugin API tests, no release/signing keys.
-          # Include actual migrated-path unit tests in the same Gradle invocation.
-          # Additional theme tests are added after peer source review.
           IDENTITY=(-Pabi=x86_64 -PRELEASE_STORE_FILE=ci-debug.keystore -PRELEASE_STORE_PASSWORD=legado-ci-debug -PRELEASE_KEY_ALIAS=legado-ci-debug -PRELEASE_KEY_PASSWORD=legado-ci-debug)
-          NATIVE=(-PnativeQaResources=true "-Porg.gradle.java.installations.paths=$NATIVE_QA_JAVA_HOME")
           COMMON=(--continue --console=plain --no-daemon --max-workers=2 --build-cache --stacktrace '-Dorg.gradle.jvmargs=-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8')
-          FILTERS=(--tests "*ReaderSearchRouteContractTest" --tests "*ReaderMenuGlassControllerTest" --tests "*ReaderSearchNavigationCompletionTest")
-          set +e
-          bash ./gradlew :app:checkAppDebugAarMetadata :app:checkAppDebugDuplicateClasses :app:processAppDebugMainManifest :app:compileAppDebugKotlin :app:compileAppDebugJavaWithJavac :app:compileAppDebugAndroidTestKotlin :app:compileAppDebugAndroidTestJavaWithJavac :app:assembleAppDebug :app:assembleAppDebugAndroidTest :app:testAppDebugUnitTest "${FILTERS[@]}" "${IDENTITY[@]}" "${NATIVE[@]}" "${COMMON[@]}" 2>&1 | tee m3d-integration-results/compile.log
-          status=${PIPESTATUS[0]}
-          set -e
-          if (( status != 0 )) && grep -q 'Received status code 429 from server' m3d-integration-results/compile.log && grep -q 'nativeruntime-dist-compat-1.0.16.jar' m3d-integration-results/compile.log && test "$(grep -c '^> Task .* FAILED$' m3d-integration-results/compile.log)" = 1 && grep -qx '> Task :app:testAppDebugUnitTest FAILED' m3d-integration-results/compile.log; then
-            sleep 20
-            # Retry only exact unit task once in same runner, not application compile.
-            bash ./gradlew :app:testAppDebugUnitTest "${FILTERS[@]}" "${IDENTITY[@]}" "${NATIVE[@]}" "${COMMON[@]}" 2>&1 | tee m3d-integration-results/unit-retry.log
-          elif (( status != 0 )); then
-            exit "$status"
-          fi
-          printf '%s\n' 'READER_SELECTION_COMPLETION_COMPILED_NOT_DEVICE_OR_RELEASE' > m3d-integration-results/compile-status.txt
-      - name: Retain signed test pair and exact identity
-        if: always()
+          bash ./gradlew :app:compileAppDebugAndroidTestKotlin :app:compileAppDebugAndroidTestJavaWithJavac :app:assembleAppDebugAndroidTest "${IDENTITY[@]}" "${COMMON[@]}" 2>&1 | tee m3d-integration-results/compile.log
+          printf '%s
+' 'TEST_ONLY_COMPILED_WITH_EXACT_QUALIFIED_APP_NOT_DEVICE_OR_RELEASE' > m3d-integration-results/compile-status.txt
+      - name: Retain exact prior app and newly compiled signed test pair
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p m3d-integration-apks
-          mapfile -t app_apks < <(find app/build/outputs/apk/app/debug -maxdepth 1 -name '*.apk' -type f 2>/dev/null || true)
-          mapfile -t test_apks < <(find app/build/outputs/apk/androidTest/app/debug -maxdepth 1 -name '*.apk' -type f 2>/dev/null || true)
-          if (( ${#app_apks[@]} == 0 && ${#test_apks[@]} == 0 )); then exit 0; fi
-          test "${#app_apks[@]}" = 1 && test "${#test_apks[@]}" = 1
           SDK_ROOT=${ANDROID_SDK_ROOT:-$ANDROID_HOME}
-          "$SDK_ROOT/build-tools/37.0.0/apksigner" verify --print-certs "${app_apks[0]}" > m3d-integration-results/app-signature.txt
+          mkdir -p m3d-integration-apks
+          mapfile -t test_apks < <(find app/build/outputs/apk/androidTest/app/debug -maxdepth 1 -name '*.apk' -type f)
+          test "${#test_apks[@]}" = 1
+          app=verified-app-pair/app-debug.apk
+          test "$(sha256sum "$app" | cut -d' ' -f1)" = 2c12d0ab9525e52ec045a1909ea49f81551bd87ee1351b9a895946a00ea1d0a3
+          "$SDK_ROOT/build-tools/37.0.0/apksigner" verify --print-certs "$app" > m3d-integration-results/app-signature.txt
           "$SDK_ROOT/build-tools/37.0.0/apksigner" verify --print-certs "${test_apks[0]}" > m3d-integration-results/test-signature.txt
           test "$(grep -F 'certificate SHA-256 digest:' m3d-integration-results/app-signature.txt)" = "$(grep -F 'certificate SHA-256 digest:' m3d-integration-results/test-signature.txt)"
-          "$SDK_ROOT/build-tools/37.0.0/aapt" dump badging "${app_apks[0]}" > m3d-integration-results/app-badging.txt
+          grep -q d6441f18d3413a81c0e82e51f550c558c5d79213e921b02dec30bd3473d4f2b6 m3d-integration-results/app-signature.txt
+          "$SDK_ROOT/build-tools/37.0.0/aapt" dump badging "$app" > m3d-integration-results/app-badging.txt
+          "$SDK_ROOT/build-tools/37.0.0/aapt" dump badging "${test_apks[0]}" > m3d-integration-results/test-badging.txt
           grep -q "package: name='io.legado.app.tts.test'" m3d-integration-results/app-badging.txt
-          cp "${app_apks[0]}" m3d-integration-apks/app-debug.apk
+          grep -q "package: name='io.legado.app.tts.test.test'" m3d-integration-results/test-badging.txt
+          cp "$app" m3d-integration-apks/app-debug.apk
           cp "${test_apks[0]}" m3d-integration-apks/app-debug-androidTest.apk
           (cd m3d-integration-apks && sha256sum *.apk > SHA256SUMS)
-      - if: always()
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: m3d-app-integration-debug-pair-NOT-RELEASE
           path: m3d-integration-apks/
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 7
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: m3d-app-integration-results
-          path: |
-            m3d-integration-results/
-            modules/tts-plugin-api/build/test-results/
-            app/build/test-results/
+          path: m3d-integration-results/
           if-no-files-found: error
           retention-days: 7
