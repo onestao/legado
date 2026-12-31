@@ -1,4 +1,4 @@
-name: Legado P0ABC actual-device speaker witness compile (NOT RELEASE)
+name: Legado Actual speaker operator witness and reader opening detail (NOT RELEASE)
 on:
   push:
     branches: [gate/legado-combined-m3d-g4m-20261231]
@@ -23,12 +23,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 0c5fc2f98007572246ecb4389c58427209ddd68d
+          test "$(git rev-parse HEAD^)" = b9cff80e49f404e661461f2bb9440d5dda2cb1b7
 
           mkdir -p m3d-integration-results
           git rev-parse HEAD HEAD^{tree} > m3d-integration-results/identity.txt
-          git diff --name-status 0c5fc2f98007572246ecb4389c58427209ddd68d HEAD > m3d-integration-results/scope.txt
-          git diff --check 0c5fc2f98007572246ecb4389c58427209ddd68d HEAD
+          git diff --name-status b9cff80e49f404e661461f2bb9440d5dda2cb1b7 HEAD > m3d-integration-results/scope.txt
+          git diff --check b9cff80e49f404e661461f2bb9440d5dda2cb1b7 HEAD
           # Before publishing candidate, root replaces this marker with exact reviewed
           # path + blob identities. Fail closed until the scope is fully sealed.
           test -f .github/scripts/legado-bc-expected.json
@@ -36,7 +36,7 @@ jobs:
           import json, subprocess, pathlib
           path = pathlib.Path('.github/scripts/legado-bc-expected.json')
           expected = json.loads(path.read_text())
-          actual = subprocess.check_output(['git','diff','--name-only','0c5fc2f98007572246ecb4389c58427209ddd68d','HEAD'],text=True).splitlines()
+          actual = subprocess.check_output(['git','diff','--name-only','b9cff80e49f404e661461f2bb9440d5dda2cb1b7','HEAD'],text=True).splitlines()
           assert set(actual) == set(expected) | {str(path)}
           for f, sha in expected.items():
               got = subprocess.check_output(['git','rev-parse','HEAD:'+f],text=True).strip()
@@ -70,7 +70,7 @@ jobs:
           set -euo pipefail
           bash ./gradlew :app:dependencies --configuration appDebugRuntimeClasspath --console=plain > m3d-integration-results/runtime-graph.txt
           ! grep -q 'FAILED' m3d-integration-results/runtime-graph.txt
-      - name: Compile actual-device witness App and AndroidTest only
+      - name: Compile debug operator witness and reader opening summary regression
         shell: bash
         env:
           NATIVE_QA_JAVA_HOME: ${{ steps.native_qa_java.outputs.path }}
@@ -84,11 +84,11 @@ jobs:
           NATIVE=(-PnativeQaResources=true "-Porg.gradle.java.installations.paths=$NATIVE_QA_JAVA_HOME")
           COMMON=(--continue --console=plain --no-daemon --max-workers=2 --build-cache --stacktrace '-Dorg.gradle.jvmargs=-XX:+UseParallelGC -Xmx4g -Xms256m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8')
           set +e
-          bash ./gradlew :app:checkAppDebugAarMetadata :app:checkAppDebugDuplicateClasses :app:processAppDebugMainManifest :app:compileAppDebugKotlin :app:compileAppDebugJavaWithJavac :app:compileAppDebugAndroidTestKotlin :app:compileAppDebugAndroidTestJavaWithJavac :app:assembleAppDebug :app:assembleAppDebugAndroidTest "${IDENTITY[@]}" "${NATIVE[@]}" "${COMMON[@]}" 2>&1 | tee m3d-integration-results/compile.log
+          bash ./gradlew :app:checkAppDebugAarMetadata :app:checkAppDebugDuplicateClasses :app:processAppDebugMainManifest :app:compileAppDebugKotlin :app:compileAppDebugJavaWithJavac :app:compileAppDebugAndroidTestKotlin :app:compileAppDebugAndroidTestJavaWithJavac :app:assembleAppDebug :app:assembleAppDebugAndroidTest :app:testAppDebugUnitTest --tests "*ReaderMenuOpeningStageSummaryTest" "${IDENTITY[@]}" "${NATIVE[@]}" "${COMMON[@]}" 2>&1 | tee m3d-integration-results/compile.log
           status=${PIPESTATUS[0]}
           set -e
           if (( status != 0 )); then exit "$status"; fi
-          printf '%s\n' 'M3D_G4M_P0ABC_ACTUAL_WITNESS_COMPILED_ONLY_NOT_DEVICE_OR_RELEASE' > m3d-integration-results/compile-status.txt
+          printf '%s\n' 'M3D_G4M_DEBUG_SPEAKER_READER_DETAIL_COMPILED_NOT_DEVICE_OR_RELEASE' > m3d-integration-results/compile-status.txt
       - name: Retain signed test pair and exact identity
         if: always()
         shell: bash
@@ -111,14 +111,14 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: legado-abc-actual-witness-debug-pair-NOT-RELEASE
+          name: legado-debug-speaker-reader-detail-debug-pair-NOT-RELEASE
           path: m3d-integration-apks/
           if-no-files-found: ignore
           retention-days: 7
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: legado-abc-actual-witness-results
+          name: legado-debug-speaker-reader-detail-results
           path: |
             m3d-integration-results/
             modules/tts-plugin-api/build/test-results/

@@ -612,7 +612,8 @@ fun ReadMenuButtonGrid(
     onClick: (ReadMenuButtonConfig.ButtonRef) -> Unit,
     onLongClick: (ReadMenuButtonConfig.ButtonRef) -> Boolean,
     modifier: Modifier = Modifier,
-    inactivePrime:Boolean=false
+    inactivePrime:Boolean=false,
+    onViewportObserved: (() -> Unit)? = null
 ) {
     val hasFirstRow = firstRow.isNotEmpty()
     val hasSecondRow = secondRow.isNotEmpty()
@@ -622,6 +623,8 @@ fun ReadMenuButtonGrid(
     // common constraints once; keep the real font-scale/width thresholds
     // and paging behavior, but avoid a second nested subcomposition.
     BoxWithConstraints(modifier.fillMaxWidth()) {
+        // Debug first-observation hook only; never changes measurement or state.
+        onViewportObserved?.invoke()
         val perPage = readerMenuButtonsPerPage(maxWidth.value, LocalDensity.current.fontScale)
         Column(
             modifier = Modifier.fillMaxWidth(),

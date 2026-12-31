@@ -9,5 +9,12 @@
             android:name="io.legado.app.ui.book.read.epub.EpubDirectWebResourceTestActivity"
             android:exported="false"
             android:theme="@style/AppTheme.Light" />
+        <!-- Dedicated physical operator UI witness; debug only, shell/signature permission.
+             No data, provider or network access, and exact in-Activity fixture admission. -->
+        <activity
+            android:name="io.legado.app.ui.book.read.config.NativeSpeakerOperatorWitnessActivity"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:theme="@style/AppTheme.Light" />
     </application>
 </manifest>

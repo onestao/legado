@@ -68,4 +68,38 @@ class ReaderMenuOpeningStageSummaryTest {
             ))
         )
     }
+
+    @Test fun layoutDetailDistinguishesRealMeasuredAndNativeRecordStages() {
+        val marks = LongArray(READER_MENU_OPENING_DETAIL_COUNT) { 100L + it }
+        val line = readerMenuOpeningDetailSummary(
+            epoch = 3, marks = marks, bottomFirstSizeMs = 150, positivePlanMs = 160,
+            paletteCommittedMs = 170, top = ReaderMenuOpeningRecordDetail(180_000_000, 1_200_000,
+                181_500_000, 300_000, 2), bottom = ReaderMenuOpeningRecordDetail(182_000_000, 400_000,
+                182_000_000, 400_000, 1))
+        assertEquals("epoch=3 topMemoLookup=107 bottomMemoLookup=108" +
+            " topSolverEnter=100 topSolverReturn=101 bottomSolverEnter=102 bottomSolverReturn=103" +
+            " topViewportEnter=104 topHostEnter=105 topFirstSize=106" +
+            " bottomPanelEnter=109 bottomBodyEnter=110 bottomGridViewport=111 bottomHostEnter=112" +
+            " bottomFirstSize=150 globalLayoutFirstValid=113 pairedGeometryReady=114 pairedConfigureEnd=115" +
+            " positivePlan=160 paletteCommitted=170" +
+            " topFirstRecordStartNs=180000000 topFirstRecordDurationNs=1200000" +
+            " topAdmittedRecordStartNs=181500000 topAdmittedRecordDurationNs=300000 topRecordCaptures=2" +
+            " bottomFirstRecordStartNs=182000000 bottomFirstRecordDurationNs=400000" +
+            " bottomAdmittedRecordStartNs=182000000 bottomAdmittedRecordDurationNs=400000 bottomRecordCaptures=1",
+            line)
+    }
+
+    @Test fun missingOrUnadmittedNativeRecordNeverImputesZeroWork() {
+        val line = checkNotNull(readerMenuOpeningDetailSummary(1,
+            LongArray(READER_MENU_OPENING_DETAIL_COUNT) { -1L },
+            null,null,null,ReaderMenuOpeningRecordDetail(0,0,0,0,0),null))
+        val fields = line.split(' ').associate { token ->
+            token.substringBefore('=') to token.substringAfter('=').toLong()
+        }
+        assertEquals(1L,fields.getValue("epoch"))
+        assertEquals(30,fields.size)
+        assertEquals(setOf(-1L),fields.filterKeys { it != "epoch" }.values.toSet())
+        assertNull(readerMenuOpeningDetailSummary(1,LongArray(9),null,null,null,null,null))
+        assertNull(readerMenuOpeningDetailSummary(-1,LongArray(READER_MENU_OPENING_DETAIL_COUNT),null,null,null,null,null))
+    }
 }

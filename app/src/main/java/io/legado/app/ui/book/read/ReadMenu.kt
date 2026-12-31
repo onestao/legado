@@ -1383,14 +1383,16 @@ class ReadMenu @JvmOverloads constructor(
     // DEBUG-only fixed slots: top solver entry/return (0/1), bottom
     // solver entry/return (2/3), top viewport subcomposition (4),
     // top native-host composition (5), first positive top size (6),
-    // top/bottom memo lookup (7/8). First observations, not CPU time.
+    // top/bottom memo lookup (7/8), bottom actual panel/body/grid/native host
+    // (9..12), first valid global layout / actual paired geometry / configure
+    // return (13..15). First observations, not exclusive CPU time.
     // No style keys, book names, pixels, or mutable Compose state.
     private var openingExtraDetail: LongArray? = null
 
     private fun noteOpeningExtraDetail(epoch: Long, index: Int): Boolean {
         if (!io.legado.app.BuildConfig.DEBUG || !presentationStarted ||
             epoch != presentationEpoch || closeEpoch != null || firstVisibleFrame != null ||
-            openingPhase == ReaderMenuOpeningPhase.LEGACY_SOLID || index !in 0..8) return false
+            openingPhase == ReaderMenuOpeningPhase.LEGACY_SOLID || index !in 0 until READER_MENU_OPENING_DETAIL_COUNT) return false
         val marks = openingExtraDetail ?: return false
         if (marks[index] >= 0L) return false
         marks[index] = SystemClock.uptimeMillis()
@@ -1402,11 +1404,17 @@ class ReadMenu @JvmOverloads constructor(
             epoch != presentationEpoch || closeEpoch != null || firstVisibleFrame == null ||
             openingPhase == ReaderMenuOpeningPhase.LEGACY_SOLID) return
         val m = openingExtraDetail ?: return
-        android.util.Log.d("LegadoReaderMenuDetail",
-            "epoch=$epoch topMemoLookup=${m[7]} bottomMemoLookup=${m[8]} " +
-                "topSolverEnter=${m[0]} topSolverReturn=${m[1]} " +
-                "bottomSolverEnter=${m[2]} bottomSolverReturn=${m[3]} " +
-                "topViewportEnter=${m[4]} topHostEnter=${m[5]} topFirstSize=${m[6]}")
+        val stage = openingStageTrace
+        val proof = stage?.drawProof
+        fun timing(record: ReaderMenuOpeningRecording?): ReaderMenuOpeningRecordDetail? =
+            record?.debugTiming?.let {
+                ReaderMenuOpeningRecordDetail(it.firstStartedNs,it.firstDurationNs,
+                    it.admittedStartedNs,it.admittedDurationNs,it.successfulCaptures)
+            }
+        val line = readerMenuOpeningDetailSummary(epoch,m,stage?.bottomMeasure?.atMs,
+            stage?.positivePlanMs,proof?.paletteCommittedMs,timing(proof?.top),timing(proof?.bottom))
+            ?: return
+        android.util.Log.d("LegadoReaderMenuDetail",line)
     }
     internal val openingStagesForTest: OpeningStageTrace?
         get() = if (io.legado.app.BuildConfig.DEBUG) openingStageTrace else null
@@ -1646,7 +1654,7 @@ class ReadMenu @JvmOverloads constructor(
         presentationStartedMs = SystemClock.uptimeMillis()
         if (io.legado.app.BuildConfig.DEBUG) {
             openingStageTrace = OpeningStageTrace()
-            openingExtraDetail = LongArray(9) { -1L }
+            openingExtraDetail = LongArray(READER_MENU_OPENING_DETAIL_COUNT) { -1L }
         }
         firstVisibleMs = null
         firstVisibleTopRevision = null
@@ -2100,6 +2108,7 @@ class ReadMenu @JvmOverloads constructor(
                                 closeEpoch != null,presentationStartedMs,now) ?: 0L) <= 0L) {
                             remove()
                         } else {
+                            if (io.legado.app.BuildConfig.DEBUG) noteOpeningExtraDetail(expectedEpoch,13)
                             val top = measuredTop
                             val bottom = measuredBottom
                             val earlyPlan = readerMenuEarlyMeasuredPlan(openingPhase,menuDrawWithheld,
@@ -2110,9 +2119,12 @@ class ReadMenu @JvmOverloads constructor(
                                     closeEpoch != null,presentationStartedMs,SystemClock.uptimeMillis())
                                 remove()
                                 if (remaining != null && remaining > 0L) {
+                                    if (io.legado.app.BuildConfig.DEBUG) noteOpeningExtraDetail(expectedEpoch,14)
                                     controller.configure(expectedSource,topStrength,earlyPlan,bottomStrength)
-                                    if (io.legado.app.BuildConfig.DEBUG)
+                                    if (io.legado.app.BuildConfig.DEBUG) {
+                                        noteOpeningExtraDetail(expectedEpoch,15)
                                         noteOpeningAllocation(earlyPlan,false,false)
+                                    }
                                 }
                             }
                         }
@@ -2526,6 +2538,7 @@ class ReadMenu @JvmOverloads constructor(
                     if (mountBottomHost && bottomAppearance != null) {
                         {
                             val radius = style.panelRadius.coerceIn(24.dp, 32.dp)
+                            if (io.legado.app.BuildConfig.DEBUG) noteOpeningExtraDetail(compositionEpoch,12)
                             ReaderMenuGlassLayer(controller, ReaderMenuGlassSlot.BOTTOM, bottomStrength,
                                 style.surface, bottomAppearance.tint, radius,bottomTintPrepared,
                                 prepareUnboundChildForTest = prepareUnboundGlassChild,
@@ -2539,7 +2552,8 @@ class ReadMenu @JvmOverloads constructor(
                         }
                     } else null
                 ReadMenuBottomPanel(style = bottomStyle, backdrop = layer, foregroundModifier = foregroundMotion,
-                    reserveSystemBars = staged, platformStableBottomPx = stableBars?.bottom, directional = directional, prime=prime, onSize = size@{
+                    reserveSystemBars = staged, platformStableBottomPx = stableBars?.bottom, directional = directional,
+                    prime=prime, compositionEpoch=compositionEpoch, onSize = size@{
                     if(prime){retainedMenuOwner?.notePrimeSize(false,it.width,it.height);return@size}
                     retainedMenuOwner?.noteOpenSize(false,it.width,it.height)
                     if (io.legado.app.BuildConfig.DEBUG) noteOpeningMeasure(ReaderMenuGlassSlot.BOTTOM,it)
@@ -2559,8 +2573,10 @@ class ReadMenu @JvmOverloads constructor(
         platformStableBottomPx: Int?,
         directional: ReaderMenuDirectionalMotion? = null,
         prime:Boolean=false,
+        compositionEpoch: Long,
         onSize: (IntSize) -> Unit
     ) {
+        if (io.legado.app.BuildConfig.DEBUG && !prime) noteOpeningExtraDetail(compositionEpoch,9)
         val templateOnly = directReader && ReadBook.usesPageTemplate()
         val layout = remember(directReader,buttonLayout,replaceRulesSupported,templateOnly) {
             if (directReader) ReadMenuButtonConfig.forDirectReader(
@@ -2613,6 +2629,7 @@ class ReadMenu @JvmOverloads constructor(
             }
         ) {
             ReaderMenuScrollableBody(PaddingValues(horizontal=12.dp,vertical=10.dp),6.dp) {
+                if (io.legado.app.BuildConfig.DEBUG && !prime) noteOpeningExtraDetail(compositionEpoch,10)
                 if(prime)SideEffect{retainedMenuOwner?.notePrimeRail(false)}
                 // SeekBar 区域
                 ReadMenuSeekBarRow(
@@ -2694,6 +2711,9 @@ class ReadMenu @JvmOverloads constructor(
                         isNightTheme = AppConfig.isNightTheme,
                         style = style,
                         inactivePrime=prime,
+                        onViewportObserved = if (io.legado.app.BuildConfig.DEBUG && !prime) {
+                            { noteOpeningExtraDetail(compositionEpoch,11); Unit }
+                        } else null,
                         onClick = { ref -> handleMenuButtonClick(ref) },
                         onLongClick = { ref -> handleMenuButtonLongClick(ref) }
                     )
