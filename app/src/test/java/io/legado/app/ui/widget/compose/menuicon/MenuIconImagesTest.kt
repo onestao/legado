@@ -70,6 +70,7 @@ class MenuIconImagesTest {
         assertTrue(decoders.any { it is SvgDecoder.Factory })
         assertTrue(decoders.any { it is AnimatedImageDecoder.Factory })
         assertFalse(decoders.any { it is GifDecoder.Factory })
+        assertFalse(decoders.any { it is BoundedLegacyMenuGifDecoderFactory })
         // Inspect registry without creating or sending any network request.
         assertFalse(loader.components.fetcherFactories.any { (factory, _) ->
             factory.javaClass.name.startsWith("coil3.network.")
@@ -82,7 +83,8 @@ class MenuIconImagesTest {
         val loader = MenuIconDependencies.get(RuntimeEnvironment.getApplication())
         val decoders = loader.components.decoderFactories
         assertTrue(decoders.any { it is SvgDecoder.Factory })
-        assertTrue(decoders.any { it is GifDecoder.Factory })
+        assertTrue(decoders.any { it is BoundedLegacyMenuGifDecoderFactory })
+        assertFalse(decoders.any { it is GifDecoder.Factory })
         assertFalse(decoders.any { it is AnimatedImageDecoder.Factory })
     }
 

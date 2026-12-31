@@ -2,6 +2,8 @@ package io.legado.app.ui.widget.compose.menuicon
 
 import coil3.size.Precision
 import coil3.size.Scale
+import okio.Buffer
+import java.util.Base64
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -47,4 +49,48 @@ class MenuIconLocalAssetTest {
         assertTrue(menuIconMemoryKey(a, 36, 48, Scale.FILL).endsWith("|FILL|EXACT"))
         assertTrue(menuIconMemoryKey(a,36,48,Scale.FIT,Precision.INEXACT).endsWith("|FIT|INEXACT"))
     }
+
+    private fun tinyGif() = Base64.getDecoder().decode(
+        "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+    )
+
+    private fun gifHeader(width: Int, height: Int): ByteArray = tinyGif().also { bytes ->
+        bytes[6] = width.toByte(); bytes[7] = (width shr 8).toByte()
+        bytes[8] = height.toByte(); bytes[9] = (height shr 8).toByte()
+    }
+
+    private fun rejectsGif(bytes: ByteArray) {
+        val source = Buffer().write(bytes)
+        try { readBoundedLegacyMenuGifSnapshot(source); fail("unsafe GIF accepted") }
+        catch (_: IllegalArgumentException) { }
+        assertEquals(bytes.size.toLong(), source.size)
+    }
+
+    @Test fun legacyGifPeekAndSnapshotDoNotConsumeOriginalNormalGif() {
+        val bytes = tinyGif()
+        val source = Buffer().write(bytes)
+        assertTrue(isLegacyMenuGifSource(source))
+        assertArrayEquals(bytes, readBoundedLegacyMenuGifSnapshot(source))
+        assertArrayEquals(bytes, source.readByteArray())
+        val notGif = Buffer().writeUtf8("not an image")
+        assertFalse(isLegacyMenuGifSource(notGif))
+        assertEquals("not an image", notGif.readUtf8())
+    }
+
+    @Test fun legacyGifLogicalCanvasIsBoundedBeforeNativeDecode() {
+        requireLegacyMenuGifBounds(gifHeader(512, 512))
+        requireLegacyMenuGifBounds(gifHeader(1024, 256))
+        for ((w,h) in listOf(0 to 10, 10 to 0, 1025 to 1, 1 to 1025, 513 to 513, 65535 to 65535)) {
+            rejectsGif(gifHeader(w,h))
+        }
+    }
+
+    @Test fun legacyGifEncodedOversizeAndTruncationRejectWithoutReadingOriginal() {
+        rejectsGif(tinyGif().copyOf(12))
+        rejectsGif("not a GIF header".toByteArray())
+        rejectsGif(tinyGif().copyOf((MAX_LEGACY_MENU_GIF_BYTES + 1).toInt()))
+        val exactLimit = tinyGif().copyOf(MAX_LEGACY_MENU_GIF_BYTES.toInt())
+        assertEquals(exactLimit.size, readBoundedLegacyMenuGifSnapshot(Buffer().write(exactLimit)).size)
+    }
+
 }

@@ -4,7 +4,6 @@ import android.content.Context
 import android.os.Build
 import coil3.ImageLoader
 import coil3.gif.AnimatedImageDecoder
-import coil3.gif.GifDecoder
 import coil3.memory.MemoryCache
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
@@ -84,7 +83,7 @@ internal object MenuIconDependencies {
             .components {
                 add(SvgDecoder.Factory())
                 if (Build.VERSION.SDK_INT >= 28) add(AnimatedImageDecoder.Factory())
-                else add(GifDecoder.Factory())
+                else add(BoundedLegacyMenuGifDecoderFactory())
             }
             .memoryCache {
                 MemoryCache.Builder()
