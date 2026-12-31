@@ -36,6 +36,10 @@ import io.legado.app.lib.theme.primaryTextColor
 import io.legado.app.lib.theme.secondaryTextColor
 import io.legado.app.ui.login.SourceLoginActivity
 import io.legado.app.ui.main.MainFragmentInterface
+import io.legado.app.ui.main.MainActivity
+import io.legado.app.ui.main.MainPageForegroundSlot
+import io.legado.app.ui.main.foreground.setPageForegroundVisible
+import io.legado.app.ui.main.foreground.nativeTitleBarMaterial
 import io.legado.app.ui.main.MainPageHeaderLease
 import io.legado.app.ui.rss.article.ReadRecordDialog
 import io.legado.app.ui.rss.article.RssArticlesFragment
@@ -110,6 +114,7 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
     private var rssTopOverlaySpace = 0
     private var rssTopOverlayEnabled = false
     private var pendingRenderCurrentSort = false
+    private var foregroundRegistration: AutoCloseable? = null
     private var headerLease: MainPageHeaderLease? = null
     private var headerSortGeneration = 0L
 
@@ -129,6 +134,14 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
         initSearchView()
         initGroupData()
         applyRssMode()
+        foregroundRegistration = (activity as? MainActivity)?.registerMainPageForegroundSlots(
+            view, viewLifecycleOwner, listOf(
+                MainPageForegroundSlot(binding.titleBarAnchor, binding.titleBar,
+                    nativeTitleBarMaterial(binding.titleBar)),
+                MainPageForegroundSlot(binding.modernTopAnchor, binding.topBar,
+                    binding.topBar::setRouteMaterialOwned),
+            )
+        )
         headerLease?.connect()
     }
 
@@ -173,6 +186,8 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
     }
 
     override fun onDestroyView() {
+        foregroundRegistration?.close()
+        foregroundRegistration = null
         headerSortGeneration++
         headerLease?.close()
         headerLease = null
@@ -196,8 +211,8 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
         headerSortGeneration++
         pendingRenderCurrentSort = false
         usingModernRss = AppConfig.modernRssPage
-        binding.titleBar.isGone = usingModernRss
-        binding.topBar.isVisible = usingModernRss
+        setPageForegroundVisible(binding.titleBarAnchor, binding.titleBar, !usingModernRss)
+        setPageForegroundVisible(binding.modernTopAnchor, binding.topBar, usingModernRss)
         binding.topBar.showTags(false)
         binding.rssFragmentContainer.isGone = true
         binding.rssWebContainer.isGone = true
@@ -362,7 +377,7 @@ class RssFragment() : VMBaseFragment<RssViewModel>(R.layout.fragment_rss), MainF
             (topSpace - 28.dpToPx()).coerceAtLeast(0),
             topSpace + 56.dpToPx()
         )
-        binding.topBar.bringToFront()
+        binding.modernTopAnchor.bringToFront()
     }
 
     private fun scheduleModernRssTopBarOverlayUpdate() {

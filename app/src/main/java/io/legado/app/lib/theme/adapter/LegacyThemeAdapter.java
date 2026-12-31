@@ -11,7 +11,7 @@ public final class LegacyThemeAdapter {
     private LegacyThemeAdapter() {}
     public enum Slot { DAY, NIGHT }
     public enum Palette { EXISTING, SYSTEM, SEED }
-    public enum Surface { READER_TOP, READER_BOTTOM, PLAYER_DOCK, PLAYER_SHEET, MAIN_NAV }
+    public enum Surface { READER_TOP, READER_BOTTOM, PLAYER_DOCK, PLAYER_SHEET, MAIN_NAV, MAIN_TOP }
     public enum Blur { OFF, LOW, MEDIUM, HIGH }
     public enum Asset { BACKGROUND, BOOK_INFO_BACKGROUND, PANEL_BACKGROUND, BODY_FONT, TITLE_FONT }
     public enum AssetState { ABSENT, VERIFIED_LOCAL, DEFERRED }
@@ -77,6 +77,27 @@ public final class LegacyThemeAdapter {
     public static final class GlassSetting {
         public final Blur strength; public final int opacityPercent;
         private GlassSetting(Blur strength, int opacityPercent) { this.strength = strength; this.opacityPercent = opacityPercent; }
+    }
+    /** One shared scalar MAIN_TOP policy; package wallpaper and colors are separate data. */
+    public static final class MainTopProfile {
+        public final GlassSetting setting;
+        public final boolean explicit, legacyPackageCompatibility;
+        private MainTopProfile(GlassSetting setting, boolean explicit, boolean legacyPackageCompatibility) {
+            this.setting = setting; this.explicit = explicit;
+            this.legacyPackageCompatibility = legacyPackageCompatibility;
+        }
+    }
+    public static boolean customTopPackageSelected(Object rawSelection) {
+        String name = string(rawSelection);
+        return name != null && !name.trim().isEmpty() && !"default".equals(name);
+    }
+    public static MainTopProfile resolveMainTop(boolean customPackageSelected, Object rawBlur, Object rawOpacity) {
+        Blur explicitBlur = enumValue(Blur.class, rawBlur, null);
+        int explicitOpacity = percent(rawOpacity, -1);
+        boolean explicit = explicitBlur != null || explicitOpacity >= 0;
+        return new MainTopProfile(new GlassSetting(
+                explicitBlur != null ? explicitBlur : customPackageSelected ? Blur.OFF : Blur.LOW,
+                explicitOpacity >= 0 ? explicitOpacity : 39), explicit, customPackageSelected && !explicit);
     }
     public static final class Input {
         public final SlotData day, night;
@@ -191,6 +212,12 @@ public final class LegacyThemeAdapter {
         boolean hardware = in.sdk >= 33 && !eInk && !in.lowRam && bool(p.get("uiDesignGlass"), true);
         EnumMap<Surface, GlassSetting> glass = new EnumMap<>(Surface.class);
         for (Surface surface : Surface.values()) {
+            if (surface == Surface.MAIN_TOP) {
+                Object selection = p.get(active == Slot.NIGHT ? "topBarPackageNight" : "topBarPackageDay");
+                glass.put(surface, resolveMainTop(customTopPackageSelected(selection),
+                        p.get("uiGlassSurface.MAIN_TOP.blur"), p.get("uiGlassSurface.MAIN_TOP.opacity")).setting);
+                continue;
+            }
             boolean reader = surface == Surface.READER_TOP || surface == Surface.READER_BOTTOM;
             Surface effective = reader && bool(p.get("uiReaderGlassLinked"), true) ? Surface.READER_TOP : surface;
             String prefix = "uiGlassSurface." + effective.name();
@@ -206,7 +233,8 @@ public final class LegacyThemeAdapter {
         switch (key) {
             case "uiDesignEngine": case "uiDesignColorMode": case "uiDesignSeedArgb": case "uiDesignPaletteStyle":
             case "uiDesignGlass": case "uiDesignFontScale": case "uiDesignGlassBlurStrength":
-            case "uiReaderGlassOpacityPercent": case "uiReaderGlassLinked": return true;
+            case "uiReaderGlassOpacityPercent": case "uiReaderGlassLinked":
+            case "topBarPackageDay": case "topBarPackageNight": return true;
             default: for (Surface s : Surface.values()) {
                 String prefix = "uiGlassSurface." + s.name();
                 if (key.equals(prefix + ".blur") || key.equals(prefix + ".opacity")) return true;

@@ -224,11 +224,9 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     private val shibbolethImportRunnable = Runnable { readShibbolethFromClipboard() }
     private var bookshelfReselected: Long = 0
     private var exploreReselected: Long = 0
-    private var pagePosition = 0
-        set(value) {
-            field = value
-            refreshMainRootBack()
-        }
+    private val homeNavigation = MainHomeNavigationState(idBookshelf)
+    private val homeSelection get() = homeNavigation.selection
+    private val pagePosition get() = homeSelection.position
     private var sidebarDownX = 0f
     private var sidebarDownY = 0f
     private var sidebarGestureHandled = false
@@ -619,16 +617,80 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         return mainPageRenderOwner?.isCurrent(page, lease, requireInteraction) == true
     }
 
+    // D1: actual source-coordinate transactions only; no foreground is
+    // moved or stripped of its original material by declaring an anchor.
+    internal var mainHomeViewportTransaction: MainPageViewportTransaction? = null
+        private set
+    private val pendingMainForegroundSlots = linkedSetOf<PendingMainForegroundSlots>()
+
+    private inner class PendingMainForegroundSlots(
+        private val root: View,
+        private val owner: LifecycleOwner,
+        private val slots: List<MainPageForegroundSlot>
+    ) : AutoCloseable, DefaultLifecycleObserver {
+        private var closed = false
+        private var actual: AutoCloseable? = null
+
+        fun awaitOwner() {
+            pendingMainForegroundSlots.add(this)
+            owner.lifecycle.addObserver(this)
+        }
+
+        fun promote(renderOwner: MainPageRenderOwner) {
+            if (closed) return
+            pendingMainForegroundSlots.remove(this)
+            owner.lifecycle.removeObserver(this)
+            if (owner.lifecycle.currentState == Lifecycle.State.DESTROYED) {
+                close()
+                return
+            }
+            val handle = renderOwner.registerForegroundSlots(root, owner, slots)
+            if (closed) handle.close() else actual = handle
+        }
+
+        override fun onDestroy(owner: LifecycleOwner) = close()
+
+        override fun close() {
+            check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
+            if (closed) return
+            closed = true
+            pendingMainForegroundSlots.remove(this)
+            owner.lifecycle.removeObserver(this)
+            actual?.close()
+            actual = null
+        }
+    }
+
+    internal fun registerMainPageForegroundSlots(
+        page: View,
+        owner: LifecycleOwner,
+        slots: List<MainPageForegroundSlot>
+    ): AutoCloseable {
+        check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
+        mainPageRenderOwner?.let { return it.registerForegroundSlots(page, owner, slots) }
+        if (mainPageOwnerClosed || owner.lifecycle.currentState == Lifecycle.State.DESTROYED) return AutoCloseable {}
+        return PendingMainForegroundSlots(page, owner, slots.toList()).also { it.awaitOwner() }
+    }
+
+    internal fun isMainHomeViewportTransactionCurrent(transaction: MainPageViewportTransaction): Boolean {
+        check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
+        return mainPageRenderOwner?.isViewportTransactionCurrent(transaction) == true
+    }
+
     private fun installMainPageRenderOwner() {
         check(mainPageRenderOwner == null)
         val pager = binding.viewPagerMain
         val owner = MainPageRenderOwner(
             pager, binding.contentContainer, this,
             selectedRoot = {
-                pager.currentItem.takeIf { it in 0 until bottomMenuCount }
+                // A physical pager cursor is not a second selected route.
+                // During projection/reorder neither old numeric position nor
+                // an about-blocked route may receive interaction.
+                pagePosition.takeIf { !homeSelection.isProjecting && pager.currentItem == it }
                     ?.let { fragmentMap[getFragmentId(it)]?.view }
             },
-            canInteract = { hasWindowFocus() && homeChildNavigation?.isBlocking != true }
+            canInteract = { hasWindowFocus() && homeChildNavigation?.isBlocking != true },
+            onViewportTransaction = { mainHomeViewportTransaction = it }
         )
         mainPageRenderOwner = owner
         supportFragmentManager.registerFragmentLifecycleCallbacks(mainPageFragmentLifecycle, false)
@@ -638,12 +700,13 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             }
         }
         pendingMainPageObservers.toList().forEach { it.promote(owner) }
+        pendingMainForegroundSlots.toList().forEach { it.promote(owner) }
     }
 
     private val fragmentMap = hashMapOf<Int, Fragment>()
-    private var bottomMenuCount = MainBottomNavConfig.visibleItems().size
+    private val bottomMenuCount get() = homeSelection.routes.size
     private val EXIT_INTERVAL = 2000L
-    private val realPositions = arrayOf(idBookshelf, idExplore, idRss, idReadRecord, idMy)
+    private val realPositions get() = homeSelection.routes
     private val adapter by lazy {
         TabFragmentPageAdapter(supportFragmentManager)
     }
@@ -749,7 +812,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         installMainHomeMaterialCandidate()
         upBottomMenu()
         installMainPageRenderOwner()
-        initView()
+        initView(savedInstanceState)
         val callback = object : OnBackPressedCallback(false) {
             override fun handleOnBackStarted(backEvent: BackEventCompat) {
                 if (Build.VERSION.SDK_INT < 34) return
@@ -833,8 +896,11 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     private fun installHomeChildNavigation(savedInstanceState: Bundle?) {
         pendingHomeBookshelfIntent =
             savedInstanceState?.getBoolean("main_home_child_pending_bookshelf") ?: false
-        val host = MainHomeChildNavigation(this, motionEnabled = ::mainPageMotionEnabled) { blocked ->
+        val host = MainHomeChildNavigation(this, homeNavigation, motionEnabled = ::mainPageMotionEnabled) { blocked ->
             if (!isDestroyed && !isFinishing) {
+                // Revoke the exact HOME interaction receipt synchronously on
+                // modal entry, not one later pre-draw.
+                mainPageRenderOwner?.refresh()
                 refreshMainRootBack()
                 if (!blocked && pendingHomeBookshelfIntent) {
                     pendingHomeBookshelfIntent = false
@@ -888,7 +954,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
 
     private fun mainBackTarget(): MainBackTarget = MainBackTarget(
         route = mainBackRoute(),
-        pageId = realPositions.getOrNull(pagePosition),
+        pageId = homeSelection.selectedRouteId,
         folderId = (fragmentMap[idBookshelf2] as? BookshelfFragment2)
             ?.takeIf { it.rootBackViewReady && pagePosition == bookshelfPosition() && AppConfig.bookGroupStyle == 1 }
             ?.groupId,
@@ -917,9 +983,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     private fun commitMainBack(route: MainRootBackRoute) {
         when (route) {
             MainRootBackRoute.SIDEBAR -> closeSideNavigation()
-            MainRootBackRoute.TAB -> binding.viewPagerMain.setCurrentItem(
-                bookshelfPosition(), mainPageMotionEnabled()
-            )
+            MainRootBackRoute.TAB -> selectFragmentId(idBookshelf, mainPageMotionEnabled())
             MainRootBackRoute.FOLDER -> (fragmentMap[idBookshelf2] as? BookshelfFragment2)?.back()
             MainRootBackRoute.FOLDER_UNRESOLVED -> Unit
             MainRootBackRoute.DOUBLE_EXIT -> {
@@ -1161,9 +1225,11 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     private fun selectFragmentId(fragmentId: Int, smoothScroll: Boolean) {
-        realPositions.take(bottomMenuCount).indexOf(fragmentId)
-            .takeIf { it >= 0 }
-            ?.let { binding.viewPagerMain.setCurrentItem(it, smoothScroll && mainPageMotionEnabled()) }
+        val position = homeSelection.select(fragmentId) ?: return
+        binding.viewPagerMain.setCurrentItem(position, smoothScroll && mainPageMotionEnabled())
+        // A repeated selection need not generate a pager callback.
+        refreshMainRootBack()
+        mainPageRenderOwner?.refresh()
     }
 
     private fun bookshelfPosition(): Int {
@@ -1195,13 +1261,18 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         }
     }
 
-    private fun initView() = binding.run {
-        val initialPage = resolveHomePagePosition()
-        pagePosition = initialPage
+    private fun initView(savedInstanceState: Bundle?) = binding.run {
+        val savedRoute = savedInstanceState?.takeIf { it.containsKey("main_home_selected_route") }
+            ?.getInt("main_home_selected_route")
+        val initialPage = savedRoute?.let(homeSelection::select)
+            ?: checkNotNull(homeSelection.select(realPositions[resolveHomePagePosition()]))
         viewPagerMain.setEdgeEffectColor(primaryColor)
-        viewPagerMain.offscreenPageLimit = (bottomMenuCount - 1).coerceAtLeast(1)
-        viewPagerMain.adapter = adapter
-        viewPagerMain.setCurrentItem(initialPage, false)
+        homeSelection.project {
+            viewPagerMain.offscreenPageLimit = (bottomMenuCount - 1).coerceAtLeast(1)
+            viewPagerMain.adapter = adapter
+            viewPagerMain.setCurrentItem(initialPage, false)
+        }
+        mainPageRenderOwner?.refresh()
         viewPagerMain.addOnPageChangeListener(PageChangeCallback())
         bottomNavigationView.setOnNavigationItemSelectedListener(this@MainActivity)
         bottomNavigationView.setOnNavigationItemReselectedListener(this@MainActivity)
@@ -1284,9 +1355,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     private fun openBookshelfPage() = binding.run {
-        val position = bookshelfPosition()
-        pagePosition = position
-        viewPagerMain.setCurrentItem(position, false)
+        selectFragmentId(idBookshelf, false)
         bottomNavigationView.menu.findItem(R.id.menu_bookshelf)?.isChecked = true
         updateSideNavigationItems()
         if (isSidebarMode() && sideNavigationOpen) {
@@ -1972,10 +2041,10 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         if (index >= 0) {
             AppConfig.saveTabPosition = index
         }
-        val position = bookshelfPosition()
-        binding.viewPagerMain.setCurrentItem(position, false)
+        selectFragmentId(idBookshelf, false)
         binding.root.post {
-            when (val fragment = fragmentMap[getFragmentId(position)]) {
+            if (homeSelection.selectedRouteId != idBookshelf) return@post
+            when (val fragment = fragmentMap[getFragmentId(bookshelfPosition())]) {
                 is BookshelfFragment1 -> fragment.switchToGroupId(group.groupId)
                 is BookshelfFragment2 -> fragment.switchToGroupId(group.groupId)
             }
@@ -3020,10 +3089,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         AppConfig.mergedDiscoveryRssTarget =
             if (resolveDiscoveryNavTarget() == idRss) "explore" else "rss"
         upBottomMenu()
-        val targetPosition = realPositions.take(bottomMenuCount).indexOf(resolveDiscoveryNavTarget())
-        if (targetPosition >= 0) {
-            binding.viewPagerMain.setCurrentItem(targetPosition, mainPageMotionEnabled())
-        }
+        selectFragmentId(resolveDiscoveryNavTarget(), mainPageMotionEnabled())
     }
 
     private fun bindMergedDiscoveryLongClick() {
@@ -3171,6 +3237,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putInt("main_home_selected_route", homeSelection.selectedRouteId)
         outState.putBoolean("main_home_about_open", homeChildNavigation?.isAboutOpen == true)
         outState.putBoolean("main_home_child_pending_bookshelf", pendingHomeBookshelfIntent)
         if (AppConfig.autoRefreshBook) {
@@ -3178,9 +3245,24 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         }
     }
 
+    override fun onRestoreInstanceState(savedInstanceState: Bundle) {
+        // ViewPager retains its adapter/Fragment saved state, but its saved
+        // numeric cursor must not override the logical HOME route on reorder.
+        homeSelection.project {
+            super.onRestoreInstanceState(savedInstanceState)
+            binding.viewPagerMain.setCurrentItem(pagePosition, false)
+        }
+        binding.bottomNavigationView.menu.findItem(getBottomNavigationItemId(pagePosition))?.isChecked = true
+        publishMainChromeSnapshot()
+        updateSideNavigationItems()
+        refreshMainRootBack()
+        mainPageRenderOwner?.refresh()
+    }
+
     override fun onDestroy() {
         mainPageOwnerClosed = true
         pendingMainPageObservers.toList().forEach { it.close() }
+        pendingMainForegroundSlots.toList().forEach { it.close() }
         supportFragmentManager.unregisterFragmentLifecycleCallbacks(mainPageFragmentLifecycle)
         mainPageRenderOwner?.close()
         mainPageRenderOwner = null
@@ -3277,8 +3359,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             refreshAppearanceKit()
             if (it) {
                 binding.root.post {
-                    pagePosition = resolveHomePagePosition().coerceIn(0, bottomMenuCount - 1)
-                    binding.viewPagerMain.setCurrentItem(pagePosition, false)
+                    selectFragmentId(realPositions[resolveHomePagePosition().coerceIn(0, bottomMenuCount - 1)], false)
                 }
             }
         }
@@ -3290,26 +3371,23 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     private fun upBottomMenu() {
         mainPagerScrollActive = false
         mainChromeSnapshot = mainChromeSnapshot.copy(pagerProgress = null)
-        val previousRoute = realPositions.getOrNull(pagePosition)
         val visibleItems = MainBottomNavConfig.visibleItems()
         val mergedDiscovery = isDiscoveryRssMerged()
-        rebuildBottomNavigationMenu(binding.bottomNavigationView.menu, visibleItems, mergedDiscovery)
-        visibleItems.forEachIndexed { index, item ->
-            MainBottomNavConfig.spec(item.key)?.let { spec ->
-                realPositions[index] = spec.fragmentId
+        // Rebuild the physical pager catalogue under one logical selection.
+        // notifyDataSetChanged may synchronously emit an obsolete position.
+        val target = homeSelection.replaceRoutes(visibleItems.map { item ->
+            checkNotNull(MainBottomNavConfig.spec(item.key)).fragmentId
+        })
+        homeSelection.project {
+            rebuildBottomNavigationMenu(binding.bottomNavigationView.menu, visibleItems, mergedDiscovery)
+            adapter.notifyDataSetChanged()
+            if (binding.viewPagerMain.adapter != null) {
+                binding.viewPagerMain.offscreenPageLimit = (bottomMenuCount - 1).coerceAtLeast(1)
+                binding.viewPagerMain.setCurrentItem(target, false)
             }
         }
-        bottomMenuCount = visibleItems.size
-        val target = MainChromeNavigationPolicy.selectedPosition(previousRoute, realPositions.take(bottomMenuCount), idBookshelf)
-        // ViewPager is still the route owner. Rebuild can synchronously dispatch a page callback;
-        // reapply the logical destination afterwards rather than keeping an obsolete numeric index.
-        pagePosition = target
-        adapter.notifyDataSetChanged()
-        if (binding.viewPagerMain.adapter != null) {
-            binding.viewPagerMain.offscreenPageLimit = (bottomMenuCount - 1).coerceAtLeast(1)
-            binding.viewPagerMain.setCurrentItem(target, false)
-        }
-        pagePosition = target
+        refreshMainRootBack()
+        mainPageRenderOwner?.refresh()
         binding.bottomNavigationView.menu.findItem(getBottomNavigationItemId(target))?.isChecked = true
         applyBottomNavigationIcons()
         applyMergedDiscoveryIcon()
@@ -3359,10 +3437,9 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
     }
 
     fun selectAdjacentMainPage(direction: Int): Boolean {
-        val target = (binding.viewPagerMain.currentItem + direction)
-            .coerceIn(0, bottomMenuCount - 1)
-        if (target == binding.viewPagerMain.currentItem) return false
-        binding.viewPagerMain.setCurrentItem(target, mainPageMotionEnabled())
+        val target = (pagePosition + direction).coerceIn(0, bottomMenuCount - 1)
+        if (target == pagePosition) return false
+        selectFragmentId(realPositions[target], mainPageMotionEnabled())
         return true
     }
 
@@ -3394,7 +3471,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
             if (!mainPagerScrollActive) mainChromeSnapshot = mainChromeSnapshot.copy(pagerProgress = null)
         }
         override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {
-            if (!mainPagerScrollActive || !usesNativeMainChrome() || position !in 0 until bottomMenuCount) return
+            if (homeSelection.isProjecting || !mainPagerScrollActive || !usesNativeMainChrome() || position !in 0 until bottomMenuCount) return
             val next = (position + 1).coerceAtMost(bottomMenuCount - 1)
             val progress = MainChromeNavigationPolicy.progress(getBottomNavigationItemId(position), getBottomNavigationItemId(next), positionOffset)
             // Do not allocate new Drawable snapshots on every frame.
@@ -3404,7 +3481,9 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
         }
 
         override fun onPageSelected(position: Int) {
-            pagePosition = position
+            if (!homeSelection.acceptPagerSelection(position, binding.viewPagerMain.currentItem)) return
+            refreshMainRootBack()
+            mainPageRenderOwner?.refresh()
             binding.bottomNavigationView.menu.findItem(getBottomNavigationItemId(position))?.isChecked = true
             publishMainChromeSnapshot()
             updateSideNavigationItems()
@@ -3424,6 +3503,7 @@ class MainActivity : VMBaseActivity<ActivityMainBinding, MainViewModel>(),
 
         override fun getItemPosition(any: Any): Int {
             val position = (any as MainFragmentInterface).position
+                ?.takeIf { it in 0 until bottomMenuCount }
                 ?: return POSITION_NONE
             val fragmentId = getId(position)
             if ((fragmentId == idBookshelf1 && any is BookshelfFragment1)

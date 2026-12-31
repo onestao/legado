@@ -55,7 +55,14 @@ import io.legado.app.ui.widget.compose.rememberAppManagementPalette
 import io.legado.app.utils.openUrl
 import io.legado.app.utils.share
 
-private enum class MainHomeChildRoute : NavKey { HOME, ABOUT }
+internal enum class MainHomeChildRoute : NavKey { HOME, ABOUT }
+
+/** One HOME selection and the existing real Nav3 child back stack. The
+ * physical pager and child display consume the same route lifetime. */
+internal class MainHomeNavigationState(fallbackRouteId: Int) {
+    val selection = MainHomeRouteSelection(fallbackRouteId)
+    val stack = mutableStateListOf(MainHomeChildRoute.HOME)
+}
 
 /**
  * First real home child destination on the common Nav3 stack. HOME is the live,
@@ -65,10 +72,11 @@ private enum class MainHomeChildRoute : NavKey { HOME, ABOUT }
  */
 internal class MainHomeChildNavigation(
     context: Context,
+    private val navigation: MainHomeNavigationState,
     private val motionEnabled: () -> Boolean,
     private val onBlockedChanged: (Boolean) -> Unit
 ) : FrameLayout(context) {
-    private val stack = mutableStateListOf(MainHomeChildRoute.HOME)
+    private val stack get() = navigation.stack
     private val oldAccessibility = linkedMapOf<View, Int>()
     private var aboutMounted = false
     var isBlocking: Boolean = false

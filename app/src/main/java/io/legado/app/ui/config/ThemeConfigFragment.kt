@@ -48,6 +48,7 @@ import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
 import io.legado.app.help.LauncherIconHelp
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.config.TopBarConfig
 import io.legado.app.help.config.EpubLoadingTemplateStore
 import io.legado.app.lib.prefs.ColorPreference
 import io.legado.app.lib.theme.UiDesignColorMode
@@ -624,6 +625,7 @@ class ThemeConfigFragment : ComposeSettingFragment() {
                 surfaceBlurSetting(UiGlassSurface.READER_BOTTOM), surfaceOpacitySetting(UiGlassSurface.READER_BOTTOM),
                 surfaceBlurSetting(UiGlassSurface.PLAYER_DOCK), surfaceOpacitySetting(UiGlassSurface.PLAYER_DOCK),
                 surfaceBlurSetting(UiGlassSurface.PLAYER_SHEET), surfaceOpacitySetting(UiGlassSurface.PLAYER_SHEET),
+                surfaceBlurSetting(UiGlassSurface.MAIN_TOP), surfaceOpacitySetting(UiGlassSurface.MAIN_TOP),
                 surfaceBlurSetting(UiGlassSurface.MAIN_NAV), surfaceOpacitySetting(UiGlassSurface.MAIN_NAV),
                 SettingActionSpec(
                     key = UiDesignPreferences.SEED_ARGB,
@@ -797,6 +799,7 @@ class ThemeConfigFragment : ComposeSettingFragment() {
         UiGlassSurface.PLAYER_DOCK -> R.string.glass_player_dock
         UiGlassSurface.PLAYER_SHEET -> R.string.glass_player_sheet
         UiGlassSurface.MAIN_NAV -> R.string.glass_main_nav
+        UiGlassSurface.MAIN_TOP -> R.string.glass_main_top
     })
 
     private fun readerGlassLinkSetting(): SettingSwitchSpec {
@@ -817,14 +820,25 @@ class ThemeConfigFragment : ComposeSettingFragment() {
         UiDesignPreferences.isGlassHardwareAllowed(requireContext()) &&
             !(surface == UiGlassSurface.READER_BOTTOM && UiDesignPreferences.isReaderGlassLinked(requireContext()))
 
+    private fun currentMainTopProfile() = UiDesignPreferences.readMainTopGlassProfile(
+        requireContext(), TopBarConfig.activeDirName(AppConfig.isNightTheme) != TopBarConfig.DEFAULT_DIR_NAME
+    )
+
+    private fun currentSurfaceSettings(surface: UiGlassSurface) =
+        if (surface == UiGlassSurface.MAIN_TOP) currentMainTopProfile().settings
+        else UiDesignPreferences.readGlassSurface(requireContext(), surface)
+
     private fun surfaceBlurSetting(surface: UiGlassSurface): SettingChoiceSpec {
         val context = requireContext()
-        val settings = UiDesignPreferences.readGlassSurface(context, surface)
+        val topProfile = if (surface == UiGlassSurface.MAIN_TOP) currentMainTopProfile() else null
+        val settings = topProfile?.settings ?: currentSurfaceSettings(surface)
         return SettingChoiceSpec(
             key = UiDesignPreferences.surfaceStrengthKey(surface),
             title = getString(R.string.glass_surface_blur, surfaceLabel(surface)),
-            selectedValue = settings.strength.name,
-            options = listOf(
+            selectedValue = if (topProfile != null && !topProfile.explicit) "MAIN_TOP_AUTO" else settings.strength.name,
+            options = (if (topProfile != null) listOf(
+                SettingChoiceOption("MAIN_TOP_AUTO", getString(R.string.glass_main_top_auto))
+            ) else emptyList()) + listOf(
                 SettingChoiceOption(UiGlassBlurStrength.OFF.name, getString(R.string.ui_design_glass_blur_off)),
                 SettingChoiceOption(UiGlassBlurStrength.LOW.name, getString(R.string.ui_design_glass_blur_low)),
                 SettingChoiceOption(UiGlassBlurStrength.MEDIUM.name, getString(R.string.ui_design_glass_blur_medium)),
@@ -832,12 +846,17 @@ class ThemeConfigFragment : ComposeSettingFragment() {
             ),
             summary = getString(if (surface == UiGlassSurface.READER_BOTTOM && UiDesignPreferences.isReaderGlassLinked(context))
                 R.string.glass_linked_bottom else if (!UiDesignPreferences.isGlassHardwareAllowed(context))
-                R.string.glass_surface_unavailable else R.string.glass_surface_blur_summary),
+                R.string.glass_surface_unavailable else if (topProfile != null)
+                R.string.glass_main_top_profile_summary else R.string.glass_surface_blur_summary),
             enabled = surfaceSettingsEnabled(surface),
             onSelected = { raw ->
+                if (surface == UiGlassSurface.MAIN_TOP && raw == "MAIN_TOP_AUTO") {
+                    UiDesignPreferences.resetGlassSurface(context, surface)
+                    refreshSettings()
+                }
                 val strength = UiGlassBlurStrength.entries.firstOrNull { it.name == raw }
                 if (strength != null) {
-                    val current = UiDesignPreferences.readGlassSurface(context, surface)
+                    val current = currentSurfaceSettings(surface)
                     UiDesignPreferences.writeGlassSurface(context, surface, current.copy(strength = strength))
                     refreshSettings()
                 }
@@ -847,14 +866,15 @@ class ThemeConfigFragment : ComposeSettingFragment() {
 
     private fun surfaceOpacitySetting(surface: UiGlassSurface): SettingActionSpec {
         val context = requireContext()
-        val settings = UiDesignPreferences.readGlassSurface(context, surface)
+        val settings = currentSurfaceSettings(surface)
         val title = getString(R.string.glass_surface_opacity, surfaceLabel(surface))
         return SettingActionSpec(
             key = UiDesignPreferences.surfaceOpacityKey(surface),
             title = title,
             summary = if (surface == UiGlassSurface.READER_BOTTOM && UiDesignPreferences.isReaderGlassLinked(context))
                 getString(R.string.glass_linked_bottom)
-            else getString(R.string.glass_surface_opacity_summary, settings.opacityPercent),
+            else getString(if (surface == UiGlassSurface.MAIN_TOP) R.string.glass_main_top_opacity_summary
+                else R.string.glass_surface_opacity_summary, settings.opacityPercent),
             enabled = surfaceSettingsEnabled(surface),
             onClick = {
                 val permit = currentEntryPermit
@@ -871,7 +891,7 @@ class ThemeConfigFragment : ComposeSettingFragment() {
                     }
                     .show { opacity ->
                         if (permit?.invoke() == true) {
-                            val current = UiDesignPreferences.readGlassSurface(context, surface)
+                            val current = currentSurfaceSettings(surface)
                             UiDesignPreferences.writeGlassSurface(context, surface, current.copy(opacityPercent = opacity))
                             refreshSettings()
                         }

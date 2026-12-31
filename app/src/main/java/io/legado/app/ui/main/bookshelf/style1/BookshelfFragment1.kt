@@ -32,6 +32,8 @@ import io.legado.app.lib.theme.applyUiTitleTypeface
 import io.legado.app.lib.theme.primaryColor
 import io.legado.app.ui.book.search.SearchActivity
 import io.legado.app.ui.main.MainPageHeaderLease
+import io.legado.app.ui.main.MainActivity
+import io.legado.app.ui.main.MainPageForegroundSlot
 import io.legado.app.ui.main.bookshelf.BaseBookshelfFragment
 import io.legado.app.ui.main.bookshelf.style1.books.BooksFragment
 import io.legado.app.ui.widget.MainTopBarView
@@ -72,6 +74,7 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
     private val nativeGroups = mutableStateOf<List<ShelfGroupTab>>(emptyList())
     private val nativeSelectedGroup = mutableStateOf<Long?>(null)
     private var headerLease: MainPageHeaderLease? = null
+    private var foregroundRegistration: AutoCloseable? = null
 
     private fun headerCanRender() = headerLease?.canRender() == true
     private fun headerCanInteract() = headerLease?.canInteract() == true
@@ -125,6 +128,8 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
     }
 
     override fun onDestroyView() {
+        foregroundRegistration?.close()
+        foregroundRegistration = null
         headerLease?.close()
         headerLease = null
         val slot = binding.bookshelfGroupRail
@@ -161,6 +166,16 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
         initView()
         initBookGroupData()
         headerLease?.connect()
+        val bar = binding.topBar
+        foregroundRegistration = (activity as? MainActivity)?.registerMainPageForegroundSlots(
+            view, viewLifecycleOwner, listOf(
+                MainPageForegroundSlot(
+                    anchor = binding.bookshelfHeaderAnchor,
+                    foreground = binding.bookshelfHeaderForeground,
+                    setMaterialOwned = bar::setRouteMaterialOwned
+                )
+            )
+        )
     }
 
     private val selectedGroup: BookGroup?
@@ -287,7 +302,7 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
                     connect(
                         R.id.view_pager_bookshelf,
                         ConstraintSet.TOP,
-                        R.id.bookshelf_group_rail,
+                        R.id.bookshelf_header_anchor,
                         ConstraintSet.BOTTOM
                     )
                     setMargin(R.id.view_pager_bookshelf, ConstraintSet.TOP, contentMargin)
@@ -301,7 +316,9 @@ class BookshelfFragment1() : BaseBookshelfFragment(R.layout.fragment_bookshelf1)
             fragment.setTopOverlaySpace(topOverlaySpace, topOverlayEnabled)
         }
         binding.topBar.setBackdropBlur(null)
-        binding.topBar.bringToFront()
+        // In the incumbent overlay the permanent anchor is the original
+        // top-level drawing sibling; don't reorder a transferred foreground.
+        binding.bookshelfHeaderAnchor.bringToFront()
     }
 
     private fun scheduleTopBarOverlayUpdate() {

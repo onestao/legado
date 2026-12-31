@@ -77,4 +77,35 @@ class UiGlassSurfacePreferencesTest {
         assertEquals(original, P.read(context))
         assertTrue(P.glassSurfaceKeys.none { it in P.keys })
     }
+
+    @Test fun mainTopIndependentCompatibilityAndExplicitReset() {
+        val surface = Surface.MAIN_TOP
+        P.resetGlassSurface(context, surface)
+        P.writeGlassBlur(context, Strength.HIGH)
+        P.writeGlassSurface(context, Surface.MAIN_NAV, Value(Strength.MEDIUM, 67))
+        P.writeGlassSurface(context, Surface.READER_TOP, Value(Strength.HIGH, 91))
+        val legacy = P.readMainTopGlassProfile(context, customPackageSelected = true)
+        val builtin = P.readMainTopGlassProfile(context, customPackageSelected = false)
+        assertEquals(Value(Strength.OFF, 39), legacy.settings)
+        assertTrue(legacy.legacyPackageCompatibility)
+        assertFalse(legacy.explicit)
+        assertEquals(Value(Strength.LOW, 39), builtin.settings)
+        assertFalse(builtin.explicit)
+        assertFalse(prefs.contains(P.surfaceStrengthKey(surface)))
+        assertFalse(prefs.contains(P.surfaceOpacityKey(surface)))
+        P.writeGlassSurface(context, surface, Value(Strength.HIGH, 22))
+        val explicit = P.readMainTopGlassProfile(context, customPackageSelected = true)
+        assertTrue(explicit.explicit)
+        assertFalse(explicit.legacyPackageCompatibility)
+        assertEquals(Value(Strength.HIGH, 22), explicit.settings)
+        assertEquals(Value(Strength.MEDIUM, 67), P.readGlassSurface(context, Surface.MAIN_NAV))
+        P.setReaderGlassLinked(context, false)
+        P.writeGlassSurface(context, Surface.READER_BOTTOM, Value(Strength.OFF, 0))
+        assertEquals(Value(Strength.HIGH, 22), P.readMainTopGlassProfile(context, true).settings)
+        P.resetGlassSurface(context, surface)
+        assertEquals(legacy, P.readMainTopGlassProfile(context, true))
+        assertEquals(builtin, P.readMainTopGlassProfile(context, false))
+        assertFalse(prefs.contains(P.surfaceStrengthKey(surface)))
+        assertFalse(prefs.contains(P.surfaceOpacityKey(surface)))
+    }
 }

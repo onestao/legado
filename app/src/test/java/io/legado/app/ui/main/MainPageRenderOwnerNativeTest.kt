@@ -85,11 +85,57 @@ class MainPageRenderOwnerNativeTest {
         val firstReceipts = mutableListOf<MainPageRenderLease?>()
         val secondReceipts = mutableListOf<MainPageRenderLease?>()
         val illegalReceipts = mutableListOf<MainPageRenderLease?>()
+        // Witness the actual receipt boundary, not just the eventual integer.
+        // A programmatic jump after endFakeDrag can finish its original
+        // scroller at a different page before the requested jump is applied.
+        data class SecondReceiptWitness(
+            val receipt: MainPageRenderLease?,
+            val actualEligible: Boolean,
+            val revokedPriorStillCurrent: Boolean,
+            val scrollX: Int,
+            val currentItem: Int,
+            val details: String,
+        )
+        val secondWitnesses = mutableListOf<SecondReceiptWitness>()
+        fun witnessSecond(receipt: MainPageRenderLease?) {
+            val prior = secondReceipts.lastOrNull()
+            val sourceRect = Rect()
+            val pagerRect = Rect()
+            val pageRect = Rect()
+            val physicalSource = source.getGlobalVisibleRect(sourceRect)
+            val physicalPager = pager.getGlobalVisibleRect(pagerRect)
+            val physicalPage = second.getGlobalVisibleRect(pageRect)
+            val clipped = Rect(pageRect)
+            val positiveIntersection = physicalSource && physicalPager && physicalPage &&
+                clipped.intersect(sourceRect) && clipped.intersect(pagerRect) &&
+                clipped.width() > 0 && clipped.height() > 0
+            val validRoot = source.isAttachedToWindow && pager.isAttachedToWindow &&
+                second.isAttachedToWindow && second.parent === pager &&
+                source.windowToken != null && second.windowToken == source.windowToken &&
+                source.isShown && pager.isShown && second.isShown &&
+                source.windowVisibility == View.VISIBLE && pager.windowVisibility == View.VISIBLE &&
+                second.windowVisibility == View.VISIBLE &&
+                activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                secondOwner.registry.currentState.isAtLeast(Lifecycle.State.STARTED)
+            secondWitnesses += SecondReceiptWitness(
+                receipt = receipt,
+                actualEligible = validRoot && positiveIntersection,
+                revokedPriorStillCurrent = receipt == null && prior != null &&
+                    owner.isCurrent(second, prior, requireInteraction = false),
+                scrollX = pager.scrollX,
+                currentItem = pager.currentItem,
+                details = "rootValid=$validRoot source=$physicalSource/$sourceRect " +
+                    "pager=$physicalPager/$pagerRect page=$physicalPage/$pageRect " +
+                    "intersection=$positiveIntersection/$clipped " +
+                    "activity=${activity.lifecycle.currentState} pageState=${secondOwner.registry.currentState}",
+            )
+            secondReceipts += receipt
+        }
         try {
             // A child cannot self-admit even if the observer claims a lifecycle.
             owner.observe(firstChild, firstOwner, { illegalReceipts.add(it) })
             owner.observe(first, firstOwner, { firstReceipts.add(it) })
-            owner.observe(second, secondOwner, { secondReceipts.add(it) })
+            owner.observe(second, secondOwner, ::witnessSecond)
             assertNull(firstReceipts.last())
             owner.register(first, firstOwner)
             owner.register(second, secondOwner)
@@ -185,6 +231,9 @@ class MainPageRenderOwnerNativeTest {
             assertEquals(visible.generation, firstOverlap.generation)
             assertFalse(firstOverlap.interactive)
             assertFalse(secondOverlap.interactive)
+            assertTrue(owner.isCurrent(second, secondOverlap, requireInteraction = false))
+            assertFalse(owner.isCurrent(second, secondOverlap, requireInteraction = true))
+            val secondOverlapWitnessIndex = secondWitnesses.size
             assertFalse(owner.isCurrent(first, visible, requireInteraction = true))
             assertTrue(owner.isCurrent(first, visible, requireInteraction = false))
             val overlapDamage = source.glassDamageEvents
@@ -209,8 +258,47 @@ class MainPageRenderOwnerNativeTest {
             assertNull(firstReceipts.last())
             assertFalse(owner.isCurrent(first, visible, requireInteraction = false))
             val currentSecond = requireNotNull(secondReceipts.last())
-            assertEquals(secondOverlap.generation, currentSecond.generation)
-            assertTrue(currentSecond.interactive)
+            val settlementWitnesses = secondWitnesses.drop(secondOverlapWitnessIndex)
+            val settlementDiagnostic = diagnostic() + "\nsecond overlap=$secondOverlap\n" +
+                settlementWitnesses.joinToString("\n")
+            var activeSecond: MainPageRenderLease? = secondOverlap
+            var lastGeneration = secondOverlap.generation
+            var overlapRevoked = false
+            for (entry in settlementWitnesses) {
+                val receipt = entry.receipt
+                if (receipt == null) {
+                    // A new generation is allowed ONLY after actual loss of the
+                    // real page's viewport/lifecycle/attachment authority. A
+                    // transient null while still physically eligible is a defect.
+                    assertNotNull(settlementDiagnostic, activeSecond)
+                    assertFalse(settlementDiagnostic, entry.actualEligible)
+                    assertFalse(settlementDiagnostic, entry.revokedPriorStillCurrent)
+                    activeSecond = null
+                    overlapRevoked = true
+                } else {
+                    assertTrue(settlementDiagnostic, entry.actualEligible)
+                    if (activeSecond == null) {
+                        assertTrue(settlementDiagnostic, receipt.generation > lastGeneration)
+                    } else {
+                        assertEquals(settlementDiagnostic, activeSecond.generation, receipt.generation)
+                    }
+                    lastGeneration = receipt.generation
+                    activeSecond = receipt
+                }
+            }
+            assertEquals(settlementDiagnostic, currentSecond, activeSecond)
+            if (overlapRevoked) {
+                assertNotEquals(settlementDiagnostic, secondOverlap.generation, currentSecond.generation)
+                assertFalse(settlementDiagnostic, owner.isCurrent(second, secondOverlap, requireInteraction = false))
+            } else {
+                // Uninterrupted geometry/interaction transitions still MUST
+                // preserve the exact original render generation.
+                assertEquals(settlementDiagnostic, secondOverlap.generation, currentSecond.generation)
+                assertTrue(settlementDiagnostic, owner.isCurrent(second, secondOverlap, requireInteraction = false))
+            }
+            assertTrue(settlementDiagnostic, currentSecond.interactive)
+            assertTrue(settlementDiagnostic, owner.isCurrent(second, currentSecond, requireInteraction = true))
+            assertFalse(settlementDiagnostic, owner.isCurrent(second, secondOverlap, requireInteraction = true))
 
             pager.setCurrentItem(0, false)
             secondOwner.registry.currentState = Lifecycle.State.STARTED

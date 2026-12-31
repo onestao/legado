@@ -12,7 +12,7 @@ import androidx.fragment.app.FragmentActivity
 import io.legado.app.R
 import io.legado.app.ui.config.AppearanceSettingsRoutes
 import io.legado.app.ui.config.AppearanceSection
-import io.legado.app.ui.config.ConfigActivity
+import io.legado.app.ui.config.appearanceHeaderKeys
 import io.legado.app.ui.config.AppearanceThemeEditorGroup
 import io.legado.app.ui.config.AppearanceKitActivity
 import io.legado.app.ui.config.ThemeConfigFragment
@@ -25,6 +25,7 @@ import io.legado.app.ui.config.compose.compactSettingEntries
 import io.legado.app.ui.config.compose.findSettingTargetIndex
 import io.legado.app.ui.config.compose.dispatchSettingSearchTarget
 import org.xmlpull.v1.XmlPullParser
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.ComposeView
@@ -91,7 +92,9 @@ class NativeMyExploreInteractionTest {
         val calls=mutableListOf<String>()
         val query=mutableStateOf("")
         val presentation=MyPagePresentation("")
+        var appliedQuery: String? = null
         val web=mutableStateOf(MyWebServiceUiState(false,"Off"))
+        val drawBitmap = Bitmap.createBitmap(width, 720, Bitmap.Config.ARGB_8888)
         val sections=listOf(
             MySettingsSectionModel("Rules", listOf(MySettingsRowModel("bookSourceManage","Sources"),MySettingsRowModel("dictRuleManage","Dictionary","Configure dictionary rules"))),
             MySettingsSectionModel("Services",listOf(MySettingsRowModel("webService","Web","",MySettingsRowKind.WebService))),
@@ -105,14 +108,29 @@ class NativeMyExploreInteractionTest {
             UiDesignPreferences.write(activity,UiDesignPreferences.read(activity).copy(engine=engine,
                 colorMode=UiDesignColorMode.SEED,seedArgb=0xff6750a4.toInt(),glass=false,uiFontScale=if(fontScale==1f) 0 else (fontScale*10).toInt()))
             host.setContent { LegadoComposeTheme {
-                MySettingsScreen(sections,search,query.value,"Light",presentation,true,1L,web.value,MyWebServiceUiState(false,"Off"),
+                val currentQuery = query.value
+                SideEffect { appliedQuery = currentQuery }
+                MySettingsScreen(sections,search,currentQuery,"Light",presentation,true,1L,web.value,MyWebServiceUiState(false,"Off"),
                     {},{calls+="switch";web.value=web.value.copy(checked=it)},{calls+="details"},
                     {},{}, {key,target->calls+="$key:${target?.key ?: ""}"})
             }}
-            fun settle() {repeat(12){
-                Snapshot.sendApplyNotifications();shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+            fun pump() {
+                Snapshot.sendApplyNotifications()
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
                 root.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(720,View.MeasureSpec.EXACTLY));root.layout(0,0,width,720)
-            }}
+                root.draw(Canvas(drawBitmap))
+                Snapshot.sendApplyNotifications()
+            }
+            fun settle() { repeat(12) { pump() } }
+            fun awaitRendered(label: String, condition: () -> Boolean) {
+                repeat(120) {
+                    pump()
+                    if (condition()) return
+                }
+                fail("Missing real My UI $label; requested=${query.value}, applied=$appliedQuery tags=" +
+                    checkNotNull(findRoot(host)).semanticsOwner.getAllSemanticsNodes(true)
+                        .mapNotNull { it.config.getOrNull(SemanticsProperties.TestTag) })
+            }
             fun nodeTag(tag:String)=checkNotNull(findRoot(host)).semanticsOwner.getAllSemanticsNodes(true)
                 .firstOrNull{it.config.getOrNull(SemanticsProperties.TestTag)==tag}
             fun click(tag:String) {
@@ -146,20 +164,34 @@ class NativeMyExploreInteractionTest {
             click("my-row:bookSourceManage"); click("my-row:webService"); click("my-switch:webService")
             assertEquals(listOf("bookSourceManage:","details","switch"),calls)
             assertTrue(web.value.checked)
-            presentation.changeQuery("Unique nested result");query.value="Unique nested result";settle()
+            fun changeQuery(next: String, expectedTag: String, absentTag: String?) {
+                assertTrue(presentation.changeQuery(next))
+                query.value = next
+                // First require a committed recomposition of the requested query,
+                // then observe the real lazy layout/semantics, not a model-only result.
+                awaitRendered("query commit $next") { appliedQuery == next }
+                awaitRendered("query layout $next") {
+                    nodeTag(expectedTag)?.boundsInRoot?.width?.let { it > 0f } == true &&
+                        (absentTag == null || nodeTag(absentTag) == null)
+                }
+                if (absentTag != null) assertNull(nodeTag(absentTag))
+            }
+            val matching = buildVisibleSections(sections,search,"Unique nested result",web.value,MyWebServiceUiState(false,"Off"),"Light")
+            assertEquals(listOf("bookSourceManage"), matching.flatMap { it.rows }.map { it.row.key })
+            changeQuery("Unique nested result", "my-row:bookSourceManage", "my-row:webService")
             assertNull(nodeTag("my-row:webService"))
             click("my-row:bookSourceManage")
             assertEquals("bookSourceManage:target",calls.last())
-            presentation.changeQuery("");query.value="";settle()
+            changeQuery("", "my-row:webService", null)
             assertNotNull(nodeTag("my-row:webService"))
-            presentation.changeQuery("RSS source");query.value="RSS source"; settle()
+            changeQuery("RSS source", "my-row:rssSourceManage", "my-row:webService")
             assertTrue(checkNotNull(nodeTag("my-row:rssSourceManage")).boundsInRoot.width > 0f)
             frame(root,"my-rss-${engine.name}")
-            presentation.changeQuery("AI options");query.value="AI options"; settle()
+            changeQuery("AI options", "my-row:ai_setting", "my-row:rssSourceManage")
             assertTrue(checkNotNull(nodeTag("my-row:ai_setting")).boundsInRoot.width > 0f)
             frame(root,"my-ai-${engine.name}")
         } finally {
-            host.disposeComposition();owner.pause().stop().destroy()
+            drawBitmap.recycle(); host.disposeComposition();owner.pause().stop().destroy()
             AppConfig.themeMode=oldMode;AppConfig.isEInkMode=oldInk
             prefs.edit().also { e -> keys.forEach {e.remove(it)}
                 saved.forEach{(k,v)->when(v){
@@ -184,6 +216,7 @@ class NativeMyExploreInteractionTest {
         val root = FrameLayout(activity).apply { id = View.generateViewId() }
         activity.setContentView(root)
         val fragment = ThemeConfigFragment()
+        val drawBitmap = Bitmap.createBitmap(420, 820, Bitmap.Config.ARGB_8888)
         try {
             AppConfig.isEInkMode = false
             prefs.edit().putString(PreferKey.themeMode, "1").commit()
@@ -217,13 +250,78 @@ class NativeMyExploreInteractionTest {
             assertEquals("no duplicate preference across overview and sections", realCategoryKeys.size, realCategoryKeys.toSet().size)
             assertTrue(UiDesignPreferences.READER_GLASS_OPACITY in realCategoryKeys)
             assertTrue(UiDesignPreferences.GLASS_BLUR in realCategoryKeys)
+            fun pumpAppearance() {
+                Snapshot.sendApplyNotifications()
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                activity.supportFragmentManager.executePendingTransactions()
+                root.measure(View.MeasureSpec.makeMeasureSpec(420, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(820, View.MeasureSpec.EXACTLY))
+                root.layout(0, 0, 420, 820)
+                root.draw(Canvas(drawBitmap))
+                Snapshot.sendApplyNotifications()
+            }
+            fun appearanceNodes(merged: Boolean = true) =
+                findRoot(fragment.requireView())?.semanticsOwner?.getAllSemanticsNodes(merged).orEmpty()
+            fun action(label: String) = appearanceNodes().firstOrNull { node ->
+                node.boundsInRoot.height > 0f &&
+                    node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } &&
+                    node.config.getOrNull(SemanticsActions.OnClick)?.action != null
+            }
+            fun awaitAppearance(label: String, condition: () -> Boolean) {
+                repeat(180) {
+                    pumpAppearance()
+                    if (condition()) return
+                }
+                fail("Missing actual appearance $label; activity title=${activity.title}, " +
+                    "texts=${appearanceNodes(false).flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }}")
+            }
+            val overviewPage = fragment.destinationPageSpec(null)
+            val headerKeys = appearanceHeaderKeys(overviewPage, engine, false)
+            val bodyEntries = compactSettingEntries(overviewPage.copy(sections = overviewPage.sections.map {
+                it.copy(items = it.items.filterNot { item -> item.key in headerKeys })
+            }))
+            fun scrollAppearance(index: Int) {
+                val scroll = appearanceNodes().firstOrNull { it.config.getOrNull(SemanticsActions.ScrollToIndex)?.action != null }
+                    ?: error("Missing actual appearance scroll action")
+                assertTrue(checkNotNull(scroll.config.getOrNull(SemanticsActions.ScrollToIndex)?.action)(index))
+            }
+            val overviewTitle = activity.getString(R.string.appearance_settings)
+            awaitAppearance("overview ready") { activity.title.toString() == overviewTitle &&
+                appearanceNodes().any { it.config.getOrNull(SemanticsActions.ScrollToIndex)?.action != null } }
             destinations.zip(AppearanceSection.entries).forEach { (item, expected) ->
-                (item as SettingActionSpec).onClick()
-                val intent = checkNotNull(shadowOf(activity).nextStartedActivity)
-                assertEquals(ConfigActivity::class.java.name, intent.component?.className)
-                assertEquals(ConfigTag.THEME_CONFIG, intent.getStringExtra("configTag"))
-                assertEquals(expected.name, intent.getStringExtra(AppearanceSettingsRoutes.SECTION_EXTRA))
-                assertNull(intent.getStringExtra("targetKey"))
+                assertTrue(item is SettingActionSpec)
+                val label = item.title.toString()
+                if (action(label) == null) {
+                    val index = findSettingTargetIndex(bodyEntries, item.key)
+                    assertTrue("Category is in actual overview body", index >= 0)
+                    scrollAppearance(index + if (headerKeys.isNotEmpty()) 1 else 0)
+                }
+                awaitAppearance("category $label") { action(label) != null }
+                assertTrue(checkNotNull(action(label)?.config?.getOrNull(SemanticsActions.OnClick)?.action)())
+                val sectionTitle = activity.getString(expected.titleRes)
+                awaitAppearance("actual section $sectionTitle") {
+                    activity.title.toString() == sectionTitle &&
+                        appearanceNodes().any { node ->
+                            node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == sectionTitle }
+                        } && appearanceNodes().any {
+                            it.config.getOrNull(SemanticsActions.ScrollToIndex)?.action != null
+                        }
+                }
+                assertSame(fragment, activity.supportFragmentManager.findFragmentById(root.id))
+                assertNull("Category navigation must stay in the same activity", shadowOf(activity).nextStartedActivity)
+                // The current entry's actual active semantics owner is ready.
+                // NavDisplay owns a committed stack pop.
+                activity.onBackPressedDispatcher.onBackPressed()
+                awaitAppearance("overview after Back") {
+                    activity.title.toString() == overviewTitle &&
+                        appearanceNodes().any { it.config.getOrNull(SemanticsActions.ScrollToIndex)?.action != null }
+                }
+                assertFalse(activity.isFinishing)
+                assertNull("Returning to overview must not launch another activity", shadowOf(activity).nextStartedActivity)
+            }
+            scrollAppearance(0)
+            awaitAppearance("overview header restored") {
+                appearanceNodes(false).any { it.config.getOrNull(SemanticsProperties.TestTag) == "appearance-palette-preview" }
             }
             assertTrue(audioManagementMyRow(activity).searchAliases.contains("胶囊"))
             val section = appearanceMySection(activity)
@@ -346,6 +444,7 @@ class NativeMyExploreInteractionTest {
             }
             frame(root, "appearance-${engine.name}-top")
         } finally {
+            drawBitmap.recycle()
             (fragment.view as? ComposeView)?.disposeComposition()
             owner.pause().stop().destroy()
             AppConfig.isEInkMode = oldInk

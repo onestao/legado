@@ -6,22 +6,39 @@
     android:clipChildren="false"
     android:clipToPadding="false">
 
-    <io.legado.app.ui.widget.MainTopBarView
-        android:id="@+id/top_bar"
+    <!-- Permanent authored measured anchor. The real foreground remains
+         its direct child until the route explicitly adopts it. -->
+    <FrameLayout
+        android:id="@+id/bookshelf_header_anchor"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
+        android:clipChildren="false"
+        android:clipToPadding="false"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent" />
+        app:layout_constraintTop_toTopOf="parent">
 
-    <android.widget.FrameLayout
-        android:id="@+id/bookshelf_group_rail"
-        android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        android:visibility="gone"
-        app:layout_constraintTop_toBottomOf="@id/top_bar"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintEnd_toEndOf="parent" />
+        <LinearLayout
+            android:id="@+id/bookshelf_header_foreground"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:clipChildren="false"
+            android:clipToPadding="false"
+            android:orientation="vertical">
+
+            <io.legado.app.ui.widget.MainTopBarView
+                android:id="@+id/top_bar"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+
+            <android.widget.FrameLayout
+                android:id="@+id/bookshelf_group_rail"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:visibility="gone" />
+
+        </LinearLayout>
+    </FrameLayout>
 
     <io.legado.app.ui.widget.LockableViewPager
         android:id="@+id/view_pager_bookshelf"
@@ -31,6 +48,6 @@
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/bookshelf_group_rail" />
+        app:layout_constraintTop_toBottomOf="@id/bookshelf_header_anchor" />
 
 </androidx.constraintlayout.widget.ConstraintLayout>

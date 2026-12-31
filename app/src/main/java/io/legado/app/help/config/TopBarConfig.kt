@@ -105,6 +105,29 @@ object TopBarConfig {
         )
     }
 
+    /** Value projection only; do not serialise or overwrite the raw package from it. */
+    internal fun presentationTokens(config: Config): MainTopTokens = MainTopTokens(
+        config.name, config.style,
+        config.tagBarColor, config.tagBarAlpha, config.tagSelectedColor, config.tagSelectedAlpha,
+        config.wallpaperPath, config.wallpaperCropLeft, config.wallpaperCropTop,
+        config.wallpaperCropRight, config.wallpaperCropBottom, config.wallpaperAlpha,
+        config.backgroundColor, config.cornerScale, config.expandFiltersByDefault,
+        config.hideFilterToggleWhenExpanded, config.showSearchInDefaultStyle, config.updatedAt
+    )
+
+    /** Uses the same actual legacy parser/normalizer, never rewrites the bytes.
+     * A wrong-slot or unparseable package is deferred, not relabelled built-in. */
+    internal fun parsePresentationTokens(raw: String, expectedNight: Boolean): MainTopTokens? =
+        runCatching {
+            val config = GSON.fromJsonObject<Config>(raw).getOrNull() ?: return null
+            if (config.isNightMode != expectedNight) return null
+            val normalized = normalizeConfig(config)
+            if (listOf(normalized.wallpaperCropLeft, normalized.wallpaperCropTop,
+                    normalized.wallpaperCropRight, normalized.wallpaperCropBottom,
+                    normalized.cornerScale).any { it != null && !it.isFinite() }) return null
+            presentationTokens(normalized)
+        }.getOrNull()
+
     fun currentConfig(context: Context, isNight: Boolean = AppConfig.isNightTheme): Config {
         return currentEntry(context, isNight).config
     }
