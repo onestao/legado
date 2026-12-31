@@ -1,16 +1,16 @@
-name: P0-B Semantic Isolation Preinstall Diagnostic (LEGACY HOLD, NOT RELEASE)
+name: P0-B Semantic Radio-Init Defect Repair (Preinstall Only, LEGACY HOLD, NOT RELEASE)
 on:
   push:
-    branches: [gate/p0-b-semantic-preinstall-20261231]
+    branches: [gate/p0-b-semantic-radio-init-repair-20261231]
 permissions:
   actions: read
   contents: read
 concurrency:
-  group: p0-b-semantic-preinstall
+  group: p0-b-semantic-radio-init-repair
   cancel-in-progress: false
 jobs:
   legacy-migration:
-    if: github.repository == 'onestao/legado' && github.ref_name == 'gate/p0-b-semantic-preinstall-20261231'
+    if: github.repository == 'onestao/legado' && github.ref_name == 'gate/p0-b-semantic-radio-init-repair-20261231'
     name: ${{ matrix.fixture }} fresh API36 preinstall-only diagnostic
     runs-on: ubuntu-24.04
     strategy:
@@ -50,13 +50,14 @@ jobs:
         run: |
           set -euo pipefail
           test "$TEST_IMAGE_ADMISSION" = QUALIFIED_INDEPENDENTLY
-          O="$GITHUB_WORKSPACE/m3d-$M3D_FIXTURE-semantic-preinstall-results"; mkdir "$O"
+          O="$GITHUB_WORKSPACE/m3d-$M3D_FIXTURE-semantic-radio-init-results"; mkdir "$O"
           test "$(git -C gate-source rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C gate-source rev-parse HEAD^)" = 824b34ddbfdc7ba617e084161fa3817c411f5490
-          test "$(git -C gate-source diff --name-only HEAD^ HEAD | sort | paste -sd ',')" = ".github/scripts/run-p0-b-semantic-device.sh,.github/scripts/run-p0-b-semantic-inner.sh,.github/scripts/semantic-egress/collect-semantic-egress.sh,.github/scripts/semantic-egress/read-link-kind.c,.github/scripts/semantic-egress/stage-semantic-probe.sh,.github/scripts/semantic-egress/verify-host-sockets.py,.github/scripts/semantic-egress/verify-semantic-egress.py,.github/workflows/p0-b-semantic-preinstall-diagnostic.yml"
+          test "$(git -C gate-source rev-parse HEAD^)" = bf906cb4a81b2191ad653544b5bef8c100815cf9
+          test "$(git -C gate-source diff --name-only HEAD^ HEAD | sort | paste -sd ',')" = ".github/scripts/run-p0-b-semantic-inner.sh,.github/scripts/semantic-egress/verify-radio-state.py,.github/workflows/p0-b-semantic-preinstall-diagnostic.yml"
           git -C gate-source diff --check HEAD^ HEAD
           test "$(git -C gate-source hash-object .github/scripts/run-p0-b-semantic-device.sh)" = be45ecdee27d1a7cd215eca40e54f74ddb0698a3
-          test "$(git -C gate-source hash-object .github/scripts/run-p0-b-semantic-inner.sh)" = d925364ab835d005101b6a9547d6c6d3a9fd322e
+          test "$(git -C gate-source hash-object .github/scripts/run-p0-b-semantic-inner.sh)" = 8add2a8b216f19919b378095a9abe2f3f9970217
+          test "$(git -C gate-source hash-object .github/scripts/semantic-egress/verify-radio-state.py)" = 671cf9091ed0e914b564e28d833d81ca1bdfb04f
           test "$(git -C gate-source hash-object .github/scripts/semantic-egress/collect-semantic-egress.sh)" = ccd80463c250c21c750e26046f2f7068012c8c3d
           test "$(git -C gate-source hash-object .github/scripts/semantic-egress/read-link-kind.c)" = b72769d52a8536272a1c5491fcbf6a22079795ca
           test "$(git -C gate-source hash-object .github/scripts/semantic-egress/stage-semantic-probe.sh)" = 9e065abc8f81fe0fa5a0c50f473b83e23f2bc0dc
@@ -113,7 +114,7 @@ jobs:
         run: |
           set -euo pipefail
           P="$GITHUB_WORKSPACE/verified-pair"
-          O="$GITHUB_WORKSPACE/m3d-$M3D_FIXTURE-semantic-preinstall-results"
+          O="$GITHUB_WORKSPACE/m3d-$M3D_FIXTURE-semantic-radio-init-results"
           G="$GITHUB_WORKSPACE/gate-source/.github/scripts"
           test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_SHA"
           test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_SOURCE_TREE"
@@ -126,7 +127,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: m3d-${{ matrix.fixture }}-semantic-preinstall-evidence-LEGACY-HOLD-NOT-RELEASE
-          path: m3d-${{ matrix.fixture }}-semantic-preinstall-results/
+          name: m3d-${{ matrix.fixture }}-semantic-radio-init-evidence-LEGACY-HOLD-NOT-RELEASE
+          path: m3d-${{ matrix.fixture }}-semantic-radio-init-results/
           if-no-files-found: error
           retention-days: 7

@@ -95,34 +95,6 @@ printf '%s\n' "$mig_boot" > "$OUT/boot-id.txt"
 test "$(mig_read am get-current-user)" = 0
 timeout 8 "${A[@]}" shell input keyevent 82 >/dev/null
 test "$(mig_read am get-started-user-state 0)" = RUNNING_UNLOCKED
-mig_snapshot before
-# Real service calls only; no settings write as substitute for actual radio
-# predicates, and no route/interface mutation.
-timeout 8 "${A[@]}" shell svc wifi disable >/dev/null
-timeout 8 "${A[@]}" shell svc data disable >/dev/null
-settled=0
-for attempt in {1..5};do
-    mig_snapshot "settle-$attempt"
-    if [[ "$mig_snapshot_radio" == 1 ]];then settled=1; break;fi
-    ((attempt==5)) || sleep 1
-done
-test "$settled" = 1
-# The old gate must still fail on actual all-table default. This lane is not
-# a retry of that old acceptance contract and never records a literal PASS.
-test "$mig_snapshot_default" = 1
-printf '%s\n' HOLD_LITERAL_ALL_TABLE_DEFAULT_PRESENT > "$OUT/device-status.txt"
-printf '%s\n' HOLD_MIGRATION_DEFAULT_ROUTE_PRESENT > "$OUT/migration-hold.txt"
-# No installed application prerequisite. Record only exact package-prefix
-# absence; no arbitrary private data pull, no owner marker, no method call.
-packages=$(timeout 12 "${A[@]}" shell pm list packages | tr -d '\r')
-grep -E '^package:io\.legado\.app(\.|$)' <<< "$packages" > "$OUT/existing-legado-packages.txt" || true
-test ! -s "$OUT/existing-legado-packages.txt"
-unset packages
-SEMANTIC_EPHEMERAL_GATE=1
-SEMANTIC_BOOT_ID=$mig_boot
-source "$GATE_DIR/semantic-egress/stage-semantic-probe.sh"
-source "$GATE_DIR/semantic-egress/collect-semantic-egress.sh"
-phase semantic-probe-preinstall-only
 # One independent bounded inventory preserves every supported observation
 # even if another required predicate is unavailable. Diagnostic observations
 # cannot authorize anything: semantic_no_external_egress re-reads live facts.
@@ -153,8 +125,82 @@ inventory host-inet-sockets ss -H -a -n -t -u -p
 inventory host-unix-sockets ss -H -a -n -x -p
 inventory adb-forward adb forward --list
 inventory adb-reverse "${A[@]}" reverse --list
+inventory guest-phone-help "${A[@]}" shell cmd phone help
+
+# Record actual default-route HOLD before any radio test can exit. Snapshot
+# rows below retain both families; this is not a semantic PASS.
+mig_snapshot before
+if [[ "$mig_snapshot_default" == 1 ]];then
+    printf '%s\n' HOLD_LITERAL_ALL_TABLE_DEFAULT_PRESENT > "$OUT/device-status.txt"
+    printf '%s\n' HOLD_MIGRATION_DEFAULT_ROUTE_PRESENT > "$OUT/migration-hold.txt"
+fi
+# The comparison is restricted to a known one-modem image. Capture direct
+# phone service and independent registry in temporary private host files.
+# Never copy whole telephony dumps to artifact; retain only allowlisted fields.
+radio_state() (
+    set -euo pipefail
+    local label=$1 mode=$2 tmp
+    umask 077
+    tmp=$(mktemp -d "$HOME/radio-proof.XXXXXX")
+    trap 'rc=$?; set +e; rm -f -- "$tmp/phone" "$tmp/registry" || rc=1; rmdir "$tmp" || rc=1; if ((rc!=0)); then printf "%s\\n" HOLD_RADIO_SERVICE_PROOF_OR_CAPTURE_FAILED > "$OUT/radio-service-$label-status.txt"; fi; exit "$rc"' EXIT
+    timeout 15 "${A[@]}" shell dumpsys -t 12 phone | head -c 4194305 > "$tmp/phone"
+    timeout 15 "${A[@]}" shell dumpsys -t 12 telephony.registry | head -c 4194305 > "$tmp/registry"
+    test "$(wc -c < "$tmp/phone")" -le 4194304
+    test "$(wc -c < "$tmp/registry")" -le 4194304
+    python3 "$GATE_DIR/semantic-egress/verify-radio-state.py" "$tmp/phone" "$tmp/registry" "$mode" > "$OUT/radio-service-$label.txt" 2>&1
+)
+# Only if the runtime independently exposes the supported service layout do
+# we restore the previous genuine radio sequence. No config write otherwise.
+phase radio-init-source-shape
+radio_state before shape
+grep -Fx SOURCE_SHAPE_OBSERVED_NOT_OFF_PROOF "$OUT/radio-service-before.txt"
+grep -Fx $'guest-phone-help\t0' "$D/status.tsv"
+grep -Eq '^[[:space:]]*data disable: disable mobile data connectivity[[:space:]]*$' "$D/guest-phone-help.txt"
+# Restore established sequence exactly for the known fresh synthetic guest.
+# A system setting change is configuration only, NOT telephony proof.
+for key in wifi_on mobile_data;do
+    v=$(mig_read settings get global "$key")
+    case "$key:$v" in wifi_on:0|wifi_on:1|wifi_on:2|wifi_on:3|wifi_on:null|mobile_data:0|mobile_data:1|mobile_data:null) ;; *) mig_hold HOLD_MIGRATION_UNKNOWN_RADIO;; esac
+    printf '%s=%s\n' "$key" "$v" >> "$OUT/radio-before.txt"
+    if [[ "$v" != 0 ]];then
+        if [[ "$key" == wifi_on ]];then
+            timeout 8 "${A[@]}" shell svc wifi disable
+            timeout 8 "${A[@]}" shell settings put global wifi_on 0
+        else
+            timeout 8 "${A[@]}" shell settings put global mobile_data 0
+            timeout 8 "${A[@]}" shell svc data disable
+        fi
+    fi
+done
+settled=0
+for attempt in {1..5};do
+    mig_snapshot "settle-$attempt"
+    if [[ "$mig_snapshot_radio" == 1 ]];then settled=1; break;fi
+    ((attempt==5)) || sleep 1
+done
+# The setting and real service predicates must both pass. Capture service
+# proof even when a setting remains nonzero; no retry on missing evidence.
+phase radio-init-actual-service-proof
+radio_state after off
+grep -Fx VERIFIED_SINGLE_MODEM_DIRECT_DATA_OFF_AND_REGISTRY_DISCONNECTED_RADIO_OFF "$OUT/radio-service-after.txt"
+test "$settled" = 1
+test "$mig_snapshot_default" = 1
+grep -Fx HOLD_LITERAL_ALL_TABLE_DEFAULT_PRESENT "$OUT/device-status.txt"
+# No installed application prerequisite. Record only exact package-prefix
+# absence; no arbitrary private data pull, no owner marker, no method call.
+packages=$(timeout 12 "${A[@]}" shell pm list packages | tr -d '\r')
+grep -E '^package:io\.legado\.app(\.|$)' <<< "$packages" > "$OUT/existing-legado-packages.txt" || true
+test ! -s "$OUT/existing-legado-packages.txt"
+unset packages
+SEMANTIC_EPHEMERAL_GATE=1
+SEMANTIC_BOOT_ID=$mig_boot
+source "$GATE_DIR/semantic-egress/stage-semantic-probe.sh"
+source "$GATE_DIR/semantic-egress/collect-semantic-egress.sh"
+phase semantic-probe-preinstall-only
+radio_state preprobe off
 semantic_probe_if_needed
 semantic_no_external_egress
+radio_state postproof off
 # Also bind every actual semantic host proof to the *outer* newly created
 # namespace. A shared but wrong namespace is not accepted.
 for evidence in "$OUT"/semantic-no-egress.*;do
