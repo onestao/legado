@@ -1,6 +1,7 @@
 package io.legado.app.ui.main
 
 import android.app.Application
+import android.graphics.Point
 import android.graphics.Rect
 import android.os.Looper
 import android.view.View
@@ -38,7 +39,11 @@ class MainPageRenderOwnerNativeTest {
     }
 
     @Test fun actualPagerOverlapRevocationAndDamageClassification() {
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
+        // Mirror the normal Activity launch: content, pager adapter and root
+        // registration must exist before the first visible window traversal.
+        // setup() already makes the window visible; calling it on an empty
+        // Activity and then visible() again does not exercise that lifecycle.
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).create()
         val activity = controller.get()
         val source = MainGlassContentLayout(activity).apply { id = R.id.content_container }
         val pager = ViewPager(activity)
@@ -76,7 +81,8 @@ class MainPageRenderOwnerNativeTest {
                     container.removeView(any as View)
                 }
             }
-            shadowOf(Looper.getMainLooper()).idle()
+            controller.start().postCreate(null).resume().postResume().visible()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
             // Use the actual attached decor's physical metrics/normal Android
             // measurement pass rather than assigning simulated page bounds.
             val decor = activity.window.decorView
@@ -88,13 +94,44 @@ class MainPageRenderOwnerNativeTest {
             assertTrue(pager.width > 0 && pager.height > 0)
             assertSame(pager, first.parent)
             assertSame(pager, second.parent)
+            // A null receipt alone cannot distinguish an invalid test
+            // window from a registered root rejected by production admission.
+            // Record actual geometry and lifecycle without replacing either.
+            fun describe(view: View): String {
+                val rect = Rect()
+                val offset = Point()
+                val shownRect = view.getGlobalVisibleRect(rect, offset)
+                return "${view.javaClass.simpleName}: attached=${view.isAttachedToWindow}," +
+                    " shown=${view.isShown}, windowVisibility=${view.windowVisibility}," +
+                    " token=${view.windowToken != null}, sourceToken=${view.windowToken == source.windowToken}," +
+                    " size=${view.width}x${view.height}, bounds=${view.left},${view.top},${view.right},${view.bottom}," +
+                    " visibleRect=$shownRect/$rect, offset=$offset," +
+                    " laidOut=${view.isLaidOut}, layoutRequested=${view.isLayoutRequested}"
+            }
+            fun diagnostic(): String = listOf(
+                "activity=${activity.lifecycle.currentState} first=${firstOwner.registry.currentState}" +
+                    " second=${secondOwner.registry.currentState} scroll=${pager.scrollX}",
+                describe(decor), describe(source), describe(pager), describe(first), describe(second),
+                "receipts=${firstReceipts.lastOrNull()}/${secondReceipts.lastOrNull()}"
+            ).joinToString("\n")
+            assertEquals(diagnostic(), Lifecycle.State.RESUMED, activity.lifecycle.currentState)
+            assertTrue(diagnostic(), source.windowToken != null)
+            assertTrue(diagnostic(), first.isAttachedToWindow && second.isAttachedToWindow)
+            assertEquals(diagnostic(), source.windowToken, first.windowToken)
+            assertEquals(diagnostic(), source.windowToken, second.windowToken)
+            assertEquals(diagnostic(), View.VISIBLE, source.windowVisibility)
+            assertEquals(diagnostic(), View.VISIBLE, pager.windowVisibility)
+            assertEquals(diagnostic(), View.VISIBLE, first.windowVisibility)
+            assertTrue(diagnostic(), source.isShown && pager.isShown && first.isShown)
+            assertTrue(diagnostic(), source.getGlobalVisibleRect(Rect()))
+            assertTrue(diagnostic(), pager.getGlobalVisibleRect(Rect()))
+            assertTrue(diagnostic(), first.getGlobalVisibleRect(Rect()))
+            assertFalse(diagnostic(), second.getGlobalVisibleRect(Rect()))
             owner.refresh()
-            val visible = requireNotNull(firstReceipts.last())
-            assertTrue(visible.interactive)
-            assertNull(secondReceipts.last())
+            val visible = requireNotNull(firstReceipts.last()) { diagnostic() }
+            assertTrue(diagnostic(), visible.interactive)
+            assertNull(diagnostic(), secondReceipts.last())
             assertNull(illegalReceipts.last())
-            assertTrue(first.getGlobalVisibleRect(Rect()))
-            assertFalse(second.getGlobalVisibleRect(Rect()))
 
             // Test exactly the production classifier reachable from native HW
             // invalidation. Stable clipped root is ignored; current and unknown
