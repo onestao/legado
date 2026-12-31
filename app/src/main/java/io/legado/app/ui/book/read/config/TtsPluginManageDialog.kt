@@ -79,6 +79,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -1444,9 +1445,21 @@ internal fun TtsVoicePackSpeakersDialog(
     val previewUnavailable = remember(engine.engineCode, catalogVersion, metadataVersion) {
         pluginSpeakerPreviewUnavailable(engine.engineCode)
     }
+    val dynamicView = remember(engine.engineCode, catalogVersion, metadataVersion, speakers) {
+        TtsPluginManager.dynamicCatalogView(engine.engineCode)
+    }
     val management = remember(engine.engineCode, speakers, metadataVersion) {
         pluginSpeakerManagementItems(speakers, TtsEngineMetadataStore.pluginSpeakerStatuses(engine.engineCode))
     }
+    fun isPending(item: PluginSpeakerManagementItem): Boolean =
+        item.speaker != null && dynamicView?.status(item.code)?.let {
+            it != TtsPluginManager.DynamicVoiceStatus.VERIFIED
+        } == true
+    val reviewOwner = remember(engine.engineCode) { TtsPluginManager.newLegacyReviewOwner() }
+    var pendingReview by remember(engine.engineCode) { mutableStateOf<TtsPluginManager.LegacyVoiceReview?>(null) }
+    var reviewSelected by remember(engine.engineCode) { mutableStateOf(emptySet<String>()) }
+    var reviewAccountConfirmed by remember(engine.engineCode) { mutableStateOf(false) }
+    DisposableEffect(reviewOwner) { onDispose { TtsPluginManager.revokeLegacyReview(reviewOwner) } }
     var query by rememberSaveable(engine.engineCode) { mutableStateOf("") }
     var statusFilter by rememberSaveable(engine.engineCode) { mutableStateOf(PluginSpeakerStatus.ENABLED.name) }
     var tuningTarget by remember { mutableStateOf<TtsVoicePackSpeaker?>(null) }
@@ -1465,9 +1478,9 @@ internal fun TtsVoicePackSpeakersDialog(
         if (wasPlaying) VoiceSamplePlayer.stopCurrent()
     }
     DisposableEffect(engine.engineCode) { onDispose { stopPreview() } }
-    LaunchedEffect(management, previewCode, previewUnavailable) {
+    LaunchedEffect(management, previewCode, previewUnavailable, dynamicView) {
         if (previewCode != null && (previewUnavailable != null || management.none {
-                it.code == previewCode && it.speaker != null && it.status != PluginSpeakerStatus.REMOVED
+                it.code == previewCode && it.speaker != null && it.status != PluginSpeakerStatus.REMOVED && !isPending(it)
             })) stopPreview()
     }
     LaunchedEffect(management, tuningTarget) {
@@ -1483,10 +1496,11 @@ internal fun TtsVoicePackSpeakersDialog(
     val tagsByCode = remember(speakers) {
         speakers.associate { it.code to parseSpeakerTags(it.tagsJson) }
     }
-    val filtered = remember(management, query, statusFilter, tagsByCode) {
+    val filtered = remember(management, query, statusFilter, tagsByCode, dynamicView) {
         val term = query.trim()
         management.filter { item ->
-            item.status.name == statusFilter && (term.isEmpty() ||
+            (if (statusFilter == "PENDING") isPending(item)
+            else item.status.name == statusFilter && !isPending(item)) && (term.isEmpty() ||
                 item.name.contains(term, ignoreCase = true) || item.code.contains(term, ignoreCase = true) ||
                 item.speaker?.let { it.desc.contains(term, ignoreCase = true) || it.groupName.contains(term, ignoreCase = true) } == true ||
                 tagsByCode[item.code].orEmpty().any { it.contains(term, ignoreCase = true) })
@@ -1527,6 +1541,9 @@ internal fun TtsVoicePackSpeakersDialog(
     fun preview(item: PluginSpeakerManagementItem) {
         val sp = item.speaker ?: return
         if (operationBusy || item.status == PluginSpeakerStatus.REMOVED) return
+        if (TtsPluginManager.dynamicToneStatus(engine.engineCode, item.code)?.let {
+                it != TtsPluginManager.DynamicVoiceStatus.VERIFIED
+            } == true) { message = "来源未核对，无法试听"; return }
         if (previewCode == item.code) { stopPreview(); return }
         pluginSpeakerPreviewUnavailable(engine.engineCode)?.let { message = it; return }
         // VoiceSamplePlayer itself transfers/cancels the single preview session; do not
@@ -1574,12 +1591,14 @@ internal fun TtsVoicePackSpeakersDialog(
                 AppChromeSearch(query = query, hint = "搜索名称 / ID / 标签 / 描述",
                     palette = pagePalette, onQueryChange = { if (query != it) stopPreview(); query = it })
                 val statuses = listOf(
-                    PluginSpeakerStatus.ENABLED to "可用",
-                    PluginSpeakerStatus.DISABLED to "已停用",
-                    PluginSpeakerStatus.REMOVED to "已移除"
-                )
-                val labels = statuses.map { (status, label) -> "$label (${management.count { it.status == status }})" }
-                val selectedStatus = statuses.indexOfFirst { it.first.name == statusFilter }.coerceAtLeast(0)
+                    PluginSpeakerStatus.ENABLED.name to "可用",
+                    PluginSpeakerStatus.DISABLED.name to "已停用",
+                    PluginSpeakerStatus.REMOVED.name to "已移除"
+                ) + if (management.any(::isPending)) listOf("PENDING" to "待核对") else emptyList()
+                val labels = statuses.map { (status, label) -> "$label (${management.count {
+                    if (status == "PENDING") isPending(it) else !isPending(it) && it.status.name == status
+                }})" }
+                val selectedStatus = statuses.indexOfFirst { it.first == statusFilter }.coerceAtLeast(0)
                 // A busy mutation keeps the existing status selected and blocks changes.
                 // Native tabs otherwise replace three heavy, independently framed buttons.
                 if (operationBusy) {
@@ -1592,9 +1611,31 @@ internal fun TtsVoicePackSpeakersDialog(
                 } else {
                     AudioManagementTabs(labels, selectedStatus, colors.toAudioPalette()) { index ->
                         statuses.getOrNull(index)?.let { (status, _) ->
-                            if (statusFilter != status.name) { stopPreview(); statusFilter = status.name }
+                            if (statusFilter != status) { stopPreview(); statusFilter = status }
                         }
                     }
+                }
+                if (statusFilter == "PENDING" && management.any(::isPending)) {
+                    Text("旧版音色已保留，当前来源未核对，不能试听或配音。核对仅查询当前音源一次。",
+                        color = colors.subText, fontSize = 12.sp)
+                    TextButton(enabled = !operationBusy && management.any {
+                        it.speaker != null && dynamicView?.status(it.code) == TtsPluginManager.DynamicVoiceStatus.UNKNOWN
+                    }, onClick = {
+                        operationBusy = true
+                        scope.launch {
+                            try {
+                                val receipt = TtsPluginManager.beginLegacyVoiceReview(reviewOwner, engine.engineCode)
+                                reviewSelected = emptySet()
+                                reviewAccountConfirmed = false
+                                pendingReview = receipt
+                            } catch (cancelled: CancellationException) { throw cancelled }
+                            catch (_: Exception) { message = "未能安全核对历史音色；请检查当前音源、账户和配置，原目录已保留" }
+                            finally { operationBusy = false }
+                        }
+                    }) { Text("核对历史音色") }
+                }
+                LaunchedEffect(statuses, statusFilter) {
+                    if (statuses.none { it.first == statusFilter }) statusFilter = PluginSpeakerStatus.ENABLED.name
                 }
                 if (previewUnavailable != null) {
                     Text(previewUnavailable, color = colors.subText, fontSize = 12.sp)
@@ -1621,7 +1662,8 @@ internal fun TtsVoicePackSpeakersDialog(
                             PluginSpeakerManagementRow(
                                 item = item, tags = tagsByCode[item.code].orEmpty(), colors = colors.copy(page = colors.card),
                                 busy = operationBusy, previewing = previewCode == item.code,
-                                previewUnavailable = previewUnavailable,
+                                previewUnavailable = if (isPending(item)) "来源未核对" else previewUnavailable,
+                                pendingReview = isPending(item),
                                 onPreview = { preview(item) },
                                 onTune = { stopPreview(); tuningTarget = item.speaker },
                                 onToggle = { mutate(item) },
@@ -1633,6 +1675,61 @@ internal fun TtsVoicePackSpeakersDialog(
                 }
             }
         }
+    }
+
+    pendingReview?.let { review ->
+        val dismissReview = {
+            TtsPluginManager.cancelLegacyReview(reviewOwner, review)
+            pendingReview = null
+            reviewSelected = emptySet()
+            reviewAccountConfirmed = false
+        }
+        AlertDialog(
+            onDismissRequest = { if (!operationBusy) dismissReview() },
+            title = { Text("确认历史音色来源") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("当前音源：${review.currentSource}。这些 ID、名称与可核对参数相符，但无法证明旧账户与当前账户相同。确认后仅所选历史音色恢复来源资格，旧绑定可能恢复播放；不会修改配音方案、调音或停用状态。跳过 ${review.skipped} 个无法核对的历史音色。")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(reviewAccountConfirmed, onCheckedChange = { reviewAccountConfirmed = it },
+                            enabled = !operationBusy)
+                        Text("我确认当前账户就是这些历史音色原先使用的账户")
+                    }
+                    TextButton(enabled = !operationBusy, onClick = {
+                        reviewSelected = if (reviewSelected.size == review.candidates.size) emptySet()
+                            else review.candidates.mapTo(hashSetOf()) { it.rowId }
+                    }) { Text(if (reviewSelected.size == review.candidates.size) "取消全选" else "全选可核对音色") }
+                    LazyColumn(Modifier.heightIn(max = 232.dp)) {
+                        itemsIndexed(review.candidates, key = { _, item -> item.rowId }) { _, item ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(item.rowId in reviewSelected, enabled = !operationBusy, onCheckedChange = {
+                                    reviewSelected = if (it) reviewSelected + item.rowId else reviewSelected - item.rowId
+                                })
+                                Text("${item.name} · ${item.code}", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !operationBusy && reviewAccountConfirmed && reviewSelected.isNotEmpty(), onClick = {
+                    val selected = reviewSelected.toSet()
+                    val acknowledged = reviewAccountConfirmed
+                    operationBusy = true
+                    scope.launch {
+                        try {
+                            val verified = withContext(Dispatchers.IO) {
+                                TtsPluginManager.confirmLegacyVoiceReview(reviewOwner, review, selected, acknowledged)
+                            }
+                            message = "已核对 $verified 个音色；原有配音与停用状态已保留"
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { message = "核对已失效或来源有变更，请重新核对" }
+                        finally { dismissReview(); operationBusy = false }
+                    }
+                }) { Text("确认所选 (${reviewSelected.size})") }
+            },
+            dismissButton = { TextButton(enabled = !operationBusy, onClick = dismissReview) { Text("取消") } }
+        )
     }
 
     removeTarget?.let { item ->
@@ -1728,6 +1825,7 @@ internal fun PluginSpeakerManagementRow(
     busy: Boolean,
     previewing: Boolean,
     previewUnavailable: String? = null,
+    pendingReview: Boolean = false,
     onPreview: () -> Unit,
     onTune: () -> Unit,
     onToggle: () -> Unit,
@@ -1736,8 +1834,8 @@ internal fun PluginSpeakerManagementRow(
     val sp = item.speaker
     var menuOpen by remember(item.code, item.status) { mutableStateOf(false) }
     val hasPreview = sp != null && item.status != PluginSpeakerStatus.REMOVED
-    val canPreview = hasPreview && previewUnavailable == null
-    val canTune = sp != null && item.status == PluginSpeakerStatus.ENABLED
+    val canPreview = hasPreview && previewUnavailable == null && !pendingReview
+    val canTune = sp != null && item.status == PluginSpeakerStatus.ENABLED && !pendingReview
     val canRestore = item.status != PluginSpeakerStatus.ENABLED
     val hasMenu = sp != null && item.status != PluginSpeakerStatus.REMOVED
     val hasAvatar = !sp?.avatarPath.isNullOrBlank()
@@ -1751,9 +1849,10 @@ internal fun PluginSpeakerManagementRow(
             accent = readableSettingColor(colors.accent, colors.page)
         )
     }
-    val meta = remember(sp, item.name, item.code, tags, item.status) {
+    val meta = remember(sp, item.name, item.code, tags, item.status, pendingReview) {
         buildList {
             if (sp == null) add("不在当前音色目录中")
+            if (pendingReview) add("来源未核对")
             if (item.status == PluginSpeakerStatus.DISABLED) add("已停用")
             if (item.status == PluginSpeakerStatus.REMOVED) add("已移除")
             sp?.groupName?.takeIf { it.isNotBlank() }?.let { add(it) }
@@ -1787,7 +1886,7 @@ internal fun PluginSpeakerManagementRow(
                     readableSettingColor(rowColors.accent, backing.compositeOver(colors.page)) else disabledTint
                 CompactSpeakerAction(
                     label = (if (previewing) "停止试听 " else "试听 ") + item.name +
-                        (previewUnavailable?.let { " · $it" } ?: ""),
+                        ((previewUnavailable ?: "来源未核对".takeIf { pendingReview })?.let { " · $it" } ?: ""),
                     enabled = !busy && canPreview, foreground = tint, backing = backing, onClick = onPreview
                 ) { color ->
                     Icon(

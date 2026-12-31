@@ -141,6 +141,11 @@ object SpeechRouteAvailability {
                         status = RouteAvailabilityStatus.PLUGIN_UNAVAILABLE,
                         badgeLabel = "来源未核对", detail = "历史音色已保留，请选择已核对的音色"
                     )
+                    dynamicStatus == TtsPluginManager.DynamicVoiceStatus.VERIFIED &&
+                        !TtsPluginManager.dynamicStyleAllowed(code, route.toneID, route.emotionTag) -> RouteAvailability(
+                        status = RouteAvailabilityStatus.SPEAKER_MISSING,
+                        badgeLabel = "风格不可用", detail = "当前动态音色不支持此风格"
+                    )
                     checkBlocked && safeIsBlocked(route) -> RouteAvailability(
                         status = RouteAvailabilityStatus.SPEAKER_BLOCKED,
                         badgeLabel = "已失效",

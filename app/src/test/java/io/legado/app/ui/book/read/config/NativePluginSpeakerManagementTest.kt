@@ -161,6 +161,27 @@ class NativePluginSpeakerManagementTest {
         }
     }
 
+    @Test fun legacyPendingSpeakerCannotTriggerAuditionOrTuning() {
+        var previews = 0
+        var tunes = 0
+        withHost(UiDesignEngine.MATERIAL_EXPRESSIVE, false, false, content = {
+            PluginSpeakerManagementRow(
+                PluginSpeakerManagementItem("legacy", voice("legacy", "历史音色"), PluginSpeakerStatus.ENABLED),
+                emptyList(), rememberTtsPluginColors(), busy = false, previewing = false,
+                pendingReview = true, onPreview = { previews++ }, onTune = { tunes++ },
+                onToggle = {}, onRemove = {})
+        }) {
+            val label = "试听 历史音色 · 来源未核对"
+            await("pending source audition disabled") { description(label) != null }
+            val action = requiredDescription(label)
+            assertTrue(SemanticsProperties.Disabled in action.config)
+            assertNull(description("调音 历史音色"))
+            assertEquals(0, previews)
+            assertEquals(0, tunes)
+            assertNotNull(description("管理 历史音色"))
+        }
+    }
+
     @Test fun materialSpeakerMenuDisable() = verifyMenu(PluginSpeakerStatus.ENABLED, "停用", "toggle")
     @Test fun materialSpeakerMenuLocalRemove() = verifyMenu(PluginSpeakerStatus.DISABLED, "从本地目录移除", "remove")
 

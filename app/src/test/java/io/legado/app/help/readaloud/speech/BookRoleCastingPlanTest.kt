@@ -1,5 +1,6 @@
 package io.legado.app.help.readaloud.speech
 
+import android.app.Application
 import io.legado.app.data.entities.BookCharacter
 import io.legado.app.help.knowledge.KnowledgeCastingCatalogScope
 import io.legado.app.help.knowledge.KnowledgeCastingGroup
@@ -11,7 +12,12 @@ import io.legado.app.help.knowledge.KnowledgeVoiceHint
 import io.legado.app.help.knowledge.KnowledgeVoiceWorkflow
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], application = Application::class, manifest = Config.NONE)
 class BookRoleCastingPlanTest {
     private val book = "offline-fixture-book"
     private fun row(id: Long, name: String = "role$id", gender: String = "male") =

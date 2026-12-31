@@ -310,6 +310,14 @@ internal object VoiceSamplePlayer {
         onPhase: (PreviewPhase) -> Unit = {}
     ) {
         require(route.engineType == SpeechRoute.ENGINE_HTTP || route.engineType == SpeechRoute.ENGINE_PLUGIN)
+        // Unknown legacy dynamic tones cannot interrupt a currently playing sample or narration.
+        if (route.engineType == SpeechRoute.ENGINE_PLUGIN) {
+            val dynamicStatus = TtsPluginManager.dynamicToneStatus(route.engineValue, route.toneID)
+            check(dynamicStatus == null || (dynamicStatus == TtsPluginManager.DynamicVoiceStatus.VERIFIED &&
+                TtsPluginManager.dynamicStyleAllowed(route.engineValue, route.toneID, route.emotionTag))) {
+                "动态音色来源或风格未核对，无法试听"
+            }
+        }
         val myJob = currentCoroutineContext()[Job]
         val myGeneration: Long
         val previousJob: Job?

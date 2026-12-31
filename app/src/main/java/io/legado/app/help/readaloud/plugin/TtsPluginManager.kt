@@ -115,9 +115,176 @@ object TtsPluginManager {
     private val dynamicPublicationLock = Any()
     @Volatile private var dynamicProviderEpoch: Any = Any()
     private val dynamicRefreshLeases = DynamicSpeakerCatalogSafety.Leases()
+    private val legacyReceipts = LegacyDynamicVoiceReview.Receipts<LegacyReceipt>(
+        android.os.SystemClock::elapsedRealtime)
+    internal class LegacyReviewOwner internal constructor(internal val owner: LegacyDynamicVoiceReview.Receipts.Owner)
+    internal data class LegacyVoiceCandidate(val rowId: String, val code: String, val name: String)
+    internal class LegacyVoiceReview internal constructor(
+        internal val ticket: LegacyDynamicVoiceReview.Receipts.Ticket,
+        val currentSource: String, val candidates: List<LegacyVoiceCandidate>, val skipped: Int
+    ) { override fun toString() = "LegacyVoiceReview(REDACTED)" }
+    private class LegacyCapture(
+        val owner: DynamicOwner, val engine: TtsVoicePackEngine, val before: TtsDynamicCatalogSource?,
+        val source: DynamicSpeakerCatalogSafety.SourceIncarnation, val generation: Long,
+        val policyVersion: Long, val rows: List<TtsVoicePackSpeaker>,
+        val ticket: LegacyDynamicVoiceReview.Receipts.Ticket
+    )
+    private class LegacyMatch(val row: TtsVoicePackSpeaker, val descriptor: TtsSpeakerDescriptor)
+    private class LegacyReceipt(val capture: LegacyCapture, val matches: Map<String, LegacyMatch>)
+    internal fun newLegacyReviewOwner() = LegacyReviewOwner(legacyReceipts.owner())
+    internal fun revokeLegacyReview(owner: LegacyReviewOwner) = synchronized(dynamicPublicationLock) {
+        legacyReceipts.revoke(owner.owner)
+    }
+    internal fun cancelLegacyReview(owner: LegacyReviewOwner, review: LegacyVoiceReview) = synchronized(dynamicPublicationLock) {
+        legacyReceipts.cancel(owner.owner, review.ticket)
+    }
+    private fun legacyCaptureCurrent(capture: LegacyCapture): Boolean {
+        val dao = appDb.ttsPluginDao
+        val code = capture.engine.engineCode
+        val installed = _pluginsFlow.value.singleOrNull { it.packageName == capture.owner.pkg } ?: return false
+        return installed.factoryClass == capture.owner.factoryClass && installed.status == TtsPluginStatus.LOADED &&
+            installed.versionCode == capture.owner.version &&
+            installed.certSha256.equals(capture.owner.cert, true) &&
+            dao.matchingDynamicEngineRows(code).singleOrNull() == capture.engine &&
+            dao.matchingDynamicSources(code).let { it.size <= 1 && it.singleOrNull() == capture.before } &&
+            ownerCurrent(capture.owner) && ownerMatchesEngine(code, capture.owner, capture.engine) &&
+            dynamicNoPack(code, capture.engine) && dao.dynamicGeneration() == capture.generation &&
+            TtsEngineMetadataStore.version.value == capture.policyVersion
+    }
+    /** Review one real returned catalog, not one network request per row. Never publishes a tone. */
+    internal suspend fun beginLegacyVoiceReview(owner: LegacyReviewOwner, engineCode: String): LegacyVoiceReview {
+        require(!isFileEngineCode(engineCode))
+        val resolved = resolveLoadedEngine(engineCode) ?: throw TtsPluginException("未找到可用插件")
+        val provider = resolved.provider as? TtsDynamicSpeakerProvider
+            ?: throw TtsPluginException("当前插件不支持动态核对")
+        val stamp = dynamicOwner(engineCode, resolved)
+            ?: throw TtsPluginException("当前音源无法安全核对")
+        val capture = appDb.runInTransaction(Callable {
+            synchronized(dynamicPublicationLock) {
+                val dao = appDb.ttsPluginDao
+                val engine = dao.matchingDynamicEngineRows(engineCode).singleOrNull()
+                    ?.takeIf { it.engineCode == engineCode }
+                    ?: throw TtsPluginException("音源实例不唯一")
+                // No guessed importer ID, no repaired invalid/foreign marker after known account change.
+                require(engine.sourcePluginId == stamp.pluginId || engine.sourcePluginId == stamp.pkg) {
+                    "历史音源归属不明确，不能核对旧绑定"
+                }
+                val sources = dao.matchingDynamicSources(engineCode)
+                val oldSource = sources.singleOrNull()
+                require(sources.isEmpty() || (sources.size == 1 && oldSource?.engineCode == engineCode &&
+                    sourceMatches(oldSource, stamp))) { "旧来源已变更，不能重新激活旧绑定" }
+                require(ownerCurrent(stamp) && ownerMatchesEngine(engineCode, stamp, engine) &&
+                    dynamicNoPack(engineCode, engine)) { "当前音源不可核对" }
+                val view = catalogViewUnderFence(engineCode, stamp)
+                val allRows = dao.speakersByEngine(engineCode)
+                require(allRows.all { it.engineCode == engineCode } &&
+                    allRows.map { it.code.lowercase(java.util.Locale.ROOT) }.toSet().size == allRows.size) {
+                    "历史音色标识不唯一"
+                }
+                val rows = allRows.filter { view.status(it.code) == DynamicVoiceStatus.UNKNOWN }
+                require(rows.isNotEmpty()) { "没有待核对的历史音色" }
+                val source = DynamicSpeakerCatalogSafety.SourceIncarnation(oldSource?.sourceId
+                    ?: UUID.randomUUID().toString().replace("-", ""))
+                LegacyCapture(stamp, engine, oldSource, source, checkNotNull(dao.dynamicGeneration()),
+                    TtsEngineMetadataStore.version.value, rows, legacyReceipts.begin(owner.owner, engineCode))
+            }
+        })
+        var published = false
+        try {
+            val fields = effectiveProviderConfigFields(resolved.provider)
+            val stored = capture.engine.configJson.trim().ifEmpty { "{}" }
+            val storedObject = runCatching { JsonParser.parseString(stored).asJsonObject }.getOrNull()
+                ?: throw TtsPluginException("历史配置无法核对")
+            require(fields.map { it.key }.toSet().size == fields.size &&
+                storedObject.entrySet().all { (key, value) -> key in fields.map { it.key } &&
+                    value.isJsonPrimitive && value.asJsonPrimitive.isString }) { "历史配置包含未知字段，不能核对" }
+            val config = fields.associate { it.key to it.defaultValue } + parseConfigJson(stored)
+            require(fields.none { it.required && (!storedObject.has(it.key) || config[it.key]?.trim().isNullOrEmpty()) }) {
+                "引擎缺少明确保存的必填配置"
+            }
+            require(dynamicProviderEpoch === stamp.epoch && appDb.ttsPluginDao.dynamicGeneration() == capture.generation)
+            val signal = TtsCancellationSignal()
+            val fetched = withTimeout(20_000L) {
+                coroutineScope {
+                    val completed = AtomicBoolean(false)
+                    val cancellation = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
+                        try { awaitCancellation() } finally { if (!completed.get()) signal.cancel() }
+                    }
+                    try { withContext(Dispatchers.IO) { provider.fetchSpeakers(config, null, signal) } }
+                    finally { completed.set(true); cancellation.cancel() }
+                }
+            }.map { it.copy(tags = it.tags.toList(), styles = it.styles.toList()) }
+            currentCoroutineContext().ensureActive()
+            require(fetched.all { it.code.isNotBlank() && it.code == it.code.trim() && it.code.none(Char::isISOControl) } &&
+                fetched.map { it.code.lowercase(java.util.Locale.ROOT) }.toSet().size == fetched.size) {
+                "当前音色标识不唯一"
+            }
+            val byCode = fetched.associateBy { it.code }
+            val matches = capture.rows.mapNotNull { row ->
+                byCode[row.code]?.takeIf { LegacyDynamicVoiceReview.compatible(row, it) }?.let { row.id to LegacyMatch(row, it) }
+            }.toMap()
+            require(matches.isNotEmpty()) { "当前返回没有可安全核对的历史音色；原目录已保留" }
+            return withContext(Dispatchers.IO) {
+                currentCoroutineContext().ensureActive()
+                appDb.runInTransaction(Callable {
+                    synchronized(dynamicPublicationLock) {
+                        require(legacyCaptureCurrent(capture) && legacyReceipts.publish(capture.ticket, LegacyReceipt(capture, matches))) {
+                            "核对已过期或音源已变更"
+                        }
+                        published = true
+                        LegacyVoiceReview(capture.ticket, capture.engine.name.ifBlank { engineCode },
+                            java.util.Collections.unmodifiableList(matches.values.map { LegacyVoiceCandidate(it.row.id, it.row.code, it.row.name) }),
+                            capture.rows.size - matches.size)
+                    }
+                })
+            }
+        } finally {
+            if (!published) synchronized(dynamicPublicationLock) { legacyReceipts.cancel(owner.owner, capture.ticket) }
+        }
+    }
+    /** No provider call/refetch; all selected identities must match the same one-shot receipt. */
+    internal fun confirmLegacyVoiceReview(owner: LegacyReviewOwner, review: LegacyVoiceReview,
+        selectedRowIds: Set<String>, sameAccountConfirmed: Boolean): Int {
+        val selected = selectedRowIds.toSet()
+        val count = appDb.runInTransaction(Callable {
+            withSpeakerPolicyCommit { synchronized(dynamicPublicationLock) {
+                val receipt = legacyReceipts.consume(owner.owner, review.ticket)
+                    ?: throw TtsPluginException("核对已过期或已取消，请重新核对")
+                require(LegacyDynamicVoiceReview.selectionAllowed(receipt.matches.keys, selected, sameAccountConfirmed)) {
+                    "请明确确认当前账户与所选音色"
+                }
+                val capture = receipt.capture
+                require(legacyCaptureCurrent(capture)) { "音源或历史音色已变化，请重新核对" }
+                val dao = appDb.ttsPluginDao
+                val code = capture.engine.engineCode
+                val view = catalogViewUnderFence(code, capture.owner)
+                val matches = selected.map { checkNotNull(receipt.matches[it]) }
+                require(matches.all {
+                    dao.matchingDynamicSpeakerRows(code, it.row.code).singleOrNull() == it.row &&
+                        view.status(it.row.code) == DynamicVoiceStatus.UNKNOWN &&
+                        LegacyDynamicVoiceReview.compatible(it.row, it.descriptor)
+                }) { "历史音色已变化，请重新核对" }
+                val existing = dao.dynamicPresence(code).filter {
+                    it.sourceId == capture.source.id && (it.speakerCode in view.verified || it.speakerCode in view.missing)
+                }
+                val stamp = capture.owner
+                dao.upsertDynamicSource(TtsDynamicCatalogSource(code, capture.source.id, stamp.pkg, stamp.pluginId,
+                    stamp.cert, stamp.version, stamp.updated, true, true))
+                dao.clearDynamicPresence(code)
+                dao.insertDynamicPresence(existing + matches.map {
+                    TtsDynamicCatalogPresence(code, it.row.code, capture.source.id, it.row.id, false)
+                })
+                check(dao.advanceDynamicGeneration() == 1)
+                matches.size
+            } }
+        })
+        bumpCatalogVersion()
+        ReadAloudConfigChangeNotifier.notifySpeech()
+        return count
+    }
 
     private data class DynamicOwner(val epoch: Any, val pkg: String, val pluginId: String,
-        val canonical: String, val cert: String, val version: Long, val updated: Long)
+        val canonical: String, val cert: String, val version: Long, val updated: Long, val factoryClass: String)
     internal enum class DynamicVoiceStatus { VERIFIED, UNKNOWN, MISSING }
     internal data class DynamicCatalogView(val verified: Set<String>, val missing: Set<String>, val sourceId: String?) {
         fun status(code: String) = when {
@@ -139,7 +306,7 @@ object TtsPluginManager {
             if (_pluginsFlow.value.firstOrNull { it.packageName == loaded.packageName }
                     ?.configActivityClass?.isNotBlank() == true) return@synchronized null
             DynamicOwner(dynamicProviderEpoch, loaded.packageName, loaded.pluginId,
-                resolved.canonicalEngineCode, loaded.certSha256, loaded.versionCode, loaded.installedUpdatedAt)
+                resolved.canonicalEngineCode, loaded.certSha256, loaded.versionCode, loaded.installedUpdatedAt, loaded.factoryClass)
         }
     }
     // Local package and host-owned configuration proof, not attestation of arbitrary APK internals.
@@ -238,6 +405,9 @@ object TtsPluginManager {
         })
     }
     internal fun dynamicToneStatus(code: String, tone: String): DynamicVoiceStatus? = dynamicToneProof(code, tone)?.status
+    internal fun dynamicStyleAllowed(code: String, tone: String, style: String): Boolean =
+        style.isBlank() || appDb.ttsPluginDao.matchingDynamicSpeakerRows(code, tone).singleOrNull()
+            ?.takeIf { it.engineCode == code }?.let { LegacyDynamicVoiceReview.styleAllowed(it, style) } == true
     private data class DynamicAdmission(val owner: DynamicOwner, val code: String, val tone: String,
         val sourceId: String, val generation: Long)
     private fun requireDynamicAdmission(admission: DynamicAdmission?) {
@@ -1061,6 +1231,7 @@ object TtsPluginManager {
                     ?: UUID.randomUUID().toString().replace("-", ""))
                 val scope = DynamicSpeakerCatalogSafety.Scope(engineCode, owner.pkg, owner.epoch, source,
                     generation, generation, generation)
+                legacyReceipts.invalidate(engineCode)
                 Triple(dynamicRefreshLeases.begin(scope), scope, engine)
             }
         })
@@ -1216,10 +1387,12 @@ object TtsPluginManager {
         pitchOverride: Float? = null,
         volumeOverride: Float? = null,
         resolvedSpeed: Float? = null,
-        maxAttempts: Int = MAX_RETRY_ATTEMPTS
+        maxAttempts: Int = MAX_RETRY_ATTEMPTS,
+        beforeProviderAttempt: (() -> Unit)? = null
     ): ByteArray = synthesizeToBytesWithReceipt(
         route, text, speechRate, externalCancellation, scope, speedOverride, pitchOverride,
-        volumeOverride, resolvedSpeed, maxAttempts
+        volumeOverride, resolvedSpeed, maxAttempts,
+        beforeProviderAttempt = beforeProviderAttempt
     ).bytes
 
     internal fun synthesizeToBytesWithReceipt(
@@ -1234,7 +1407,8 @@ object TtsPluginManager {
         resolvedSpeed: Float? = null,
         maxAttempts: Int = MAX_RETRY_ATTEMPTS,
         expectedFileIdentity: FileTtsCacheIdentity? = null,
-        expectedFilePublicationEpoch: Long? = null
+        expectedFilePublicationEpoch: Long? = null,
+        beforeProviderAttempt: (() -> Unit)? = null
     ): HostSynthesisReceipt {
         require(maxAttempts in 1..MAX_RETRY_ATTEMPTS)
         fun requireExpected() {
@@ -1263,10 +1437,12 @@ object TtsPluginManager {
         return try {
             val fileResult = fileEntry?.let { entry ->
                 FileTtsHostAdapter.withAttempt(entry, signal) {
-                    executeFileWithRetry(provider as FileTtsEngineProvider, prepared.request, signal, entry, maxAttempts)
+                    executeFileWithRetry(provider as FileTtsEngineProvider, prepared.request, signal, entry, maxAttempts, beforeProviderAttempt)
                 }
             }
-            val audio = fileResult?.audio ?: executeWithRetry(provider, prepared.request, signal, maxAttempts) { requireDynamicAdmission(prepared.dynamicAdmission) }
+            val audio = fileResult?.audio ?: executeWithRetry(provider, prepared.request, signal, maxAttempts,
+                beforeAttempt = { requireDynamicAdmission(prepared.dynamicAdmission) },
+                beforeProviderAttempt = beforeProviderAttempt)
             signal.throwIfCancelled()
             val bytes = when (audio) {
                 is TtsAudioData.Encoded -> audio.bytes
@@ -1294,7 +1470,9 @@ object TtsPluginManager {
         speedOverride: Float? = null,
         pitchOverride: Float? = null,
         volumeOverride: Float? = null,
-        resolvedSpeed: Float? = null
+        resolvedSpeed: Float? = null,
+        maxAttempts: Int = MAX_RETRY_ATTEMPTS,
+        beforeProviderAttempt: (() -> Unit)? = null
     ): Boolean {
         val receipt = synthesizeToBytesWithReceipt(
             route = route,
@@ -1305,7 +1483,9 @@ object TtsPluginManager {
             speedOverride = speedOverride,
             pitchOverride = pitchOverride,
             volumeOverride = volumeOverride,
-            resolvedSpeed = resolvedSpeed
+            resolvedSpeed = resolvedSpeed,
+            maxAttempts = maxAttempts,
+            beforeProviderAttempt = beforeProviderAttempt
         )
         val bytes = receipt.bytes
         if (bytes.isEmpty()) return false
@@ -1336,10 +1516,14 @@ object TtsPluginManager {
         speechRate: Int,
         externalCancellation: TtsCancellationSignal? = null,
         scope: String = SCOPE_READ_ALOUD,
-        resolvedSpeed: Float? = null
+        resolvedSpeed: Float? = null,
+        maxAttempts: Int = MAX_RETRY_ATTEMPTS,
+        beforeProviderAttempt: (() -> Unit)? = null
     ): InputStream {
+        require(maxAttempts in 1..MAX_RETRY_ATTEMPTS)
         if (isFileEngineCode(route.engineValue)) {
-            val receipt = synthesizeToBytesWithReceipt(route, text, speechRate, externalCancellation, scope, resolvedSpeed = resolvedSpeed)
+            val receipt = synthesizeToBytesWithReceipt(route, text, speechRate, externalCancellation, scope,
+                resolvedSpeed = resolvedSpeed, maxAttempts = maxAttempts, beforeProviderAttempt = beforeProviderAttempt)
             val identity = requireNotNull(receipt.fileIdentity)
             return withFileCacheIdentityCurrent(route.engineValue, identity, receipt.filePublicationEpoch) {
                 ByteArrayInputStream(receipt.bytes)
@@ -1348,7 +1532,8 @@ object TtsPluginManager {
         val prepared = prepareSynthesis(route, text, speechRate, null, null, null, resolvedSpeed, scope)
         val provider = prepared.provider
         if (provider !is TtsStreamingEngineProvider) {
-            val bytes = synthesizeToBytes(route, text, speechRate, externalCancellation, scope, resolvedSpeed = resolvedSpeed)
+            val bytes = synthesizeToBytes(route, text, speechRate, externalCancellation, scope,
+                resolvedSpeed = resolvedSpeed, maxAttempts = maxAttempts, beforeProviderAttempt = beforeProviderAttempt)
             return ByteArrayInputStream(bytes)
         }
         val signal = externalCancellation ?: TtsCancellationSignal()
@@ -1387,6 +1572,8 @@ object TtsPluginManager {
             }
             try {
                 requireDynamicAdmission(prepared.dynamicAdmission)
+                signal.throwIfCancelled()
+                beforeProviderAttempt?.invoke()
                 provider.synthesizeStream(prepared.request, sink, signal)
                 stream.complete()
             } catch (t: Throwable) {
@@ -1407,7 +1594,9 @@ object TtsPluginManager {
         speedOverride: Float? = null,
         pitchOverride: Float? = null,
         volumeOverride: Float? = null,
-        resolvedSpeed: Float? = null
+        resolvedSpeed: Float? = null,
+        maxAttempts: Int = MAX_RETRY_ATTEMPTS,
+        beforeProviderAttempt: (() -> Unit)? = null
     ): Boolean {
         val signal = TtsCancellationSignal()
         val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
@@ -1425,7 +1614,9 @@ object TtsPluginManager {
                     speedOverride = speedOverride,
                     pitchOverride = pitchOverride,
                     volumeOverride = volumeOverride,
-                    resolvedSpeed = resolvedSpeed
+                    resolvedSpeed = resolvedSpeed,
+                    maxAttempts = maxAttempts,
+                    beforeProviderAttempt = beforeProviderAttempt
                 )
             }
         } finally {
@@ -1438,7 +1629,9 @@ object TtsPluginManager {
         text: String,
         speechRate: Int,
         scope: String = SCOPE_READ_ALOUD,
-        resolvedSpeed: Float? = null
+        resolvedSpeed: Float? = null,
+        maxAttempts: Int = MAX_RETRY_ATTEMPTS,
+        beforeProviderAttempt: (() -> Unit)? = null
     ): InputStream {
         val signal = TtsCancellationSignal()
         val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
@@ -1452,7 +1645,9 @@ object TtsPluginManager {
                     speechRate = speechRate,
                     externalCancellation = signal,
                     scope = scope,
-                    resolvedSpeed = resolvedSpeed
+                    resolvedSpeed = resolvedSpeed,
+                    maxAttempts = maxAttempts,
+                    beforeProviderAttempt = beforeProviderAttempt
                 )
             }
         } finally {
@@ -1511,12 +1706,17 @@ object TtsPluginManager {
         request: TtsSynthesisRequest,
         signal: TtsCancellationSignal,
         maxAttempts: Int = MAX_RETRY_ATTEMPTS,
-        beforeAttempt: () -> Unit = {}
+        beforeAttempt: () -> Unit = {},
+        beforeProviderAttempt: (() -> Unit)? = null
     ): TtsAudioData {
         var attempt = 0
         while (true) {
             signal.throwIfCancelled()
             beforeAttempt()
+            signal.throwIfCancelled()
+            // SDK dispatch may have sent a request; this callback is NOT wire/cost evidence.
+            // A caller veto (exception) escapes before any dispatch or host retry.
+            beforeProviderAttempt?.invoke()
             try {
                 return provider.synthesize(request, signal).also { beforeAttempt() }
             } catch (cancelled: TtsPluginCancelledException) {
@@ -1543,7 +1743,8 @@ object TtsPluginManager {
         request: TtsSynthesisRequest,
         signal: TtsCancellationSignal,
         entry: FileTtsHostRegistry.Entry,
-        maxAttempts: Int
+        maxAttempts: Int,
+        beforeProviderAttempt: (() -> Unit)? = null
     ): FileTtsSynthesisResult {
         var attempt = 0
         while (true) {
@@ -1551,6 +1752,8 @@ object TtsPluginManager {
             if (!isFileCacheIdentityCurrent(request.engineCode, entry.record.cacheIdentity, entry.epoch)) {
                 throw TtsPluginCancelledException("文件插件已变更")
             }
+            signal.throwIfCancelled()
+            beforeProviderAttempt?.invoke()
             try {
                 val receipt = provider.synthesizeWithMetadata(request, signal)
                 signal.throwIfCancelled()
@@ -1665,6 +1868,10 @@ object TtsPluginManager {
         val speakerEntity = runCatching {
             if (route.toneID.isNotBlank()) appDb.ttsPluginDao.getSpeaker(engineCode, route.toneID) else null
         }.getOrNull()
+        if (dynamicAdmission != null && (speakerEntity == null ||
+            !LegacyDynamicVoiceReview.styleAllowed(speakerEntity, route.emotionTag))) {
+            throw NoStackTraceException("动态音色不支持此风格")
+        }
         val builtInSpeaker = if (dynamicAdmission == null && speakerEntity == null && route.toneID.isNotBlank()) {
             runCatching { provider.builtInSpeakers().firstOrNull { it.code == route.toneID } }.getOrNull()
         } else {
@@ -1772,6 +1979,7 @@ object TtsPluginManager {
                 versionCode = raw.versionCode,
                 certSha256 = raw.certSha256,
                 installedUpdatedAt = installedBefore.lastUpdateTime,
+                factoryClass = raw.factoryClass,
                 providers = providers,
                 importers = importers,
                 engineCodes = loadedCodes
@@ -2086,6 +2294,7 @@ object TtsPluginManager {
         val versionCode: Long,
         val certSha256: String,
         val installedUpdatedAt: Long,
+        val factoryClass: String,
         val providers: List<TtsEngineProvider>,
         val importers: List<TtsVoicePackImporter>,
         val engineCodes: List<String>
